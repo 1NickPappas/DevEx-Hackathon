@@ -1,0 +1,11 @@
+# Formal methods component (Blaster)
+# Part of DevEx-Hackathon
+
+build:
+    @blaster compile spec/
+
+test:
+    @blaster verify spec/
+
+clean:
+    @rm -rf build/
