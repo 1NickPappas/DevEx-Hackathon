@@ -13,7 +13,7 @@ DevEx-Hackathon/
 ├── devnet/                     # Yaci DevKit (TypeScript)
 ├── formal-methods/             # Blaster (blaster-spec)
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
-├── spec/                       # Protocol specification (plain Markdown)
+├── openspec/                   # OpenSpec specs and change proposals (spec-driven)
 └── README.md
 ```
 
@@ -30,6 +30,10 @@ just clean    # Remove build artifacts
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
 
 When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically; with no local devnet it falls back to Demeter's Blockfrost-compatible API (needs `DEMETER_API_KEY`). You never wire this by hand — it follows the presence of `INDEXER_URL` in `.env`.
+
+## Spec-driven development (OpenSpec)
+
+Specs and change proposals are managed with [OpenSpec](https://github.com/Fission-AI/OpenSpec) under `openspec/`: capabilities in `openspec/specs/`, in-flight proposals in `openspec/changes/`. Start a change with `/openspec-propose "your idea"`; archiving a change folds it back into the main specs.
 
 ## On-chain: Aiken
 

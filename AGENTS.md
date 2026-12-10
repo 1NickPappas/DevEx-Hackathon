@@ -33,7 +33,7 @@ DevEx-Hackathon/
 ├── devnet/                     # Yaci DevKit — local throwaway chain
 ├── formal-methods/             # Blaster — specification & verification
 ├── blueprint/                  # CIP-57 Plutus blueprint (plutus.json lands here after on-chain build)
-├── spec/                       # Protocol specification (plain Markdown, not executed)
+├── openspec/                   # OpenSpec: specs/ and changes/ (spec-driven workflow)
 └── README.md
 ```
 
@@ -73,13 +73,15 @@ A local throwaway chain for development and integration tests. Its `dev` is a **
 
 Specification & verification. `just verify` runs the checks; it is part of the aggregated `just test`. Official docs: https://example.com/blaster
 
-## Specification (`spec/`)
+## Specification (OpenSpec)
 
-`spec/` holds the protocol's specification as plain Markdown: actors, assets, validators, transactions and invariants. It is the statement of intent the code is reviewed against. **Read the relevant spec before changing a validator or transaction, and update it in the same change.** If the code and the spec disagree, flag it rather than silently picking one.
+This project is spec-driven with [OpenSpec](https://github.com/Fission-AI/OpenSpec). Specifications live under `openspec/`: settled capabilities in `openspec/specs/`, in-flight change proposals in `openspec/changes/` (completed ones archived under `openspec/changes/archive/`). The OpenSpec skills are installed under `.agents/skills/`.
+
+**Work through OpenSpec:** propose a change, apply it, then archive it — archiving folds the change into the main specs. Read the relevant spec before changing a validator or transaction, and update it in the same change. If the code and the spec disagree, flag it rather than silently picking one.
 
 ## The worked example
 
-Every generated project ships the **same** worked example — a **gift card**: a one-shot minting policy that mints a unique token gated by a specific UTxO, plus a `redeem` validator that releases a locked gift when the token is burned. On- and off-chain sides share the same parameter ABI through the blueprint, which is why the project builds and its tests pass out of the box. Use it as the template for real logic; replace it, don't accrete around it. Its human-readable specification, when present, is under [`spec/`](spec/).
+Every generated project ships the **same** worked example — a **gift card**: a one-shot minting policy that mints a unique token gated by a specific UTxO, plus a `redeem` validator that releases a locked gift when the token is burned. On- and off-chain sides share the same parameter ABI through the blueprint, which is why the project builds and its tests pass out of the box. Use it as the template for real logic; replace it, don't accrete around it.
 
 ## Cardano knowledge: use cardano-dev-skills
 
