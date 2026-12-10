@@ -38,5 +38,12 @@ create token lovelace: _install
 redeem txhash: _install
     npx tsx src/cli.ts redeem {{txhash}}
 
+# Deploy the DAO (Settings instance + stake validator) and create a
+# token-weighted stake position on the local Yaci devnet, via
+# @contracts-library/meshjs. Needs a devnet running (`just -f devnet/Justfile dev`).
+# See scripts/dao/play.ts.
+dao-play: _install
+    npx tsx scripts/dao/play.ts
+
 clean:
     @rm -rf node_modules dist

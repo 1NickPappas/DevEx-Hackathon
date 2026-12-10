@@ -73,6 +73,27 @@ A local throwaway chain for development and integration tests. Its `dev` is a **
 
 Specification & verification. `just verify` runs the checks; it is part of the aggregated `just test`. Official docs: https://example.com/blaster
 
+## Contracts Library (DAO) — deploy & play
+
+The project consumes IOG's [**ContractsLibrary**](https://github.com/input-output-hk/contracts-library) (beta, unaudited) for reusable DAO / Settings / upgradeability validation logic.
+
+- **On-chain** — the dependency `input-output-hk/contracts-library-aiken` is pinned in `on-chain/aiken.toml`. `on-chain/validators/dao_smoke.ak` is a thin wrapper that imports the library's DAO predicates (`contracts_library/dao/…`) and calls them; never copy the logic.
+- **Off-chain** — `@contracts-library/meshjs` (pinned in `off-chain/package.json`, together with `@meshsdk/core-cst`) builds the DAO transactions. `off-chain/scripts/dao/` holds a Yaci harness (`devnet.ts`, `fixtures.ts`) and `play.ts`, which deploys a **Settings** instance carrying the DAO's `DaoSettings` (thresholds, timings, sibling validator hashes) and then creates a **token-weighted stake position** — the DAO's entry action.
+
+Deploy and play it against a local devnet:
+
+```bash
+just -f devnet/Justfile dev          # start Yaci (writes INDEXER_URL / YACI_ADMIN_URL into .env)
+just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
+```
+
+Notes:
+
+- **Bump the two packages together.** `contracts-library-aiken` (aiken.toml) and `@contracts-library/meshjs` (package.json) are one library-wide version; a mismatch silently desyncs on-chain and off-chain. Both are currently `0.2.0`.
+- **`@meshsdk/core-cst` is required** by the off-chain harness: Yaci's provider does not implement cost models and MeshJS's defaults break the script-data hash on newer nodes (Yaci 0.12 / node 11 / PV11), so the harness reads the devnet's live cost models and evaluates scripts locally (Scalus).
+- **`dao-play` is a devnet script**, under `scripts/` — it is not compiled into the off-chain library `dist/`.
+- A full DAO is three validators (`stake`, `proposal`, `vote`) plus per-option effect scripts; only the Settings instance and the `stake` position are wired here. Proposing/voting additionally resolve the Settings UTxO by reference input.
+
 ## Specification (OpenSpec)
 
 This project is spec-driven with [OpenSpec](https://github.com/Fission-AI/OpenSpec). Specifications live under `openspec/`: settled capabilities in `openspec/specs/`, in-flight change proposals in `openspec/changes/` (completed ones archived under `openspec/changes/archive/`). The OpenSpec skills are installed under `.agents/skills/`.
