@@ -18,7 +18,7 @@ compiled handler has five top-level lambdas -
 arguments.
 
 `validate_datum` (`on-chain/lib/treasury/settings.ak`) admits a datum iff it is
-`TreasurySettings`-shaped and `apply_delay >= min_apply_delay = 3_600_000` and
+`TreasurySettings`-shaped and `apply_delay >= min_apply_delay = 60_000` and
 `0 <= fee.rate_bps <= max_fee_bps = 5_000`. As its `[!CAUTION]` says, a value of
 the wrong shape *fails the transaction* instead of returning `False` - so an
 ill-shaped datum is a rejection, never an acceptance.
@@ -134,8 +134,8 @@ def txId : ByteString := "tx_id_placeholder_32_bytes!!!!!!"
 /-- The redeemer's `out_ix`: the settings output is the first output. -/
 def outIx : Int := 0
 
-/-- `treasury/settings.min_apply_delay`: 1 hour, in milliseconds. -/
-def minApplyDelay : Int := 3_600_000
+/-- `treasury/settings.min_apply_delay`: 1 minute, in milliseconds. -/
+def minApplyDelay : Int := 60_000
 
 /-- `treasury/settings.max_fee_bps`: 50%, in basis points. -/
 def maxFeeBps : Int := 5_000

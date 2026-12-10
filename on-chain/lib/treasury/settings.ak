@@ -23,8 +23,13 @@ use cardano/transaction.{OutputReference, Transaction}
 use contracts_library/settings/reference
 use contracts_library/settings/types.{Close, SettingsDatum, SpendRedeemer}
 
-/// The smallest timelock a policy may declare (1 hour, in milliseconds).
-pub const min_apply_delay: Int = 3_600_000
+/// The smallest timelock a policy may declare (1 minute, in milliseconds).
+///
+/// This floors the *deployment's* choice, it is not a recommendation: a real
+/// treasury should declare hours or days. It is one minute here so that the
+/// community's delayed-apply round is demonstrable on a devnet, where chain
+/// time tracks wall clock. Raising it is a one-constant change.
+pub const min_apply_delay: Int = 60_000
 
 /// The largest fee rate, in basis points (50%).
 pub const max_fee_bps: Int = 5_000
