@@ -70,6 +70,12 @@ flats: build
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_withdraw.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_withdraw.flat"
 	done
+	for f in {{artifacts}}/*.spend.uplc; do
+	  base="$(basename "$f" .spend.uplc)"; module="${base%%.*}"
+	  case "$module" in treasury_vote) ;; *) continue ;; esac
+	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_spend.flat"
+	  echo "  encode $f -> {{scripts}}/${module}_spend.flat"
+	done
 
 # Re-check every theorem against the current flats.
 verify: flats _deps
