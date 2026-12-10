@@ -69,9 +69,28 @@ Transaction building & submission. It **consumes** `blueprint/plutus.json` and r
 
 A local throwaway chain for development and integration tests. Its `dev` is a **provider** of the `.env` connection vars. Official docs: https://devkit.yaci.xyz
 
-### Formal methods — Blaster (`formal-methods/`, blaster-spec)
+### Formal methods — Lean-Blaster (`formal-methods/`, Lean 4 + Z3)
 
-Specification & verification. `just verify` runs the checks; it is part of the aggregated `just test`. Official docs: https://example.com/blaster
+Specification & verification of the **compiled UPLC** of our on-chain validators, via IOG's [Lean-Blaster](https://github.com/input-output-hk/Lean-blaster) — an SMT backend for Lean 4 that discharges goals with Z3. `formal-methods/Formal/DaoSmoke/Close.lean` proves properties of the `dao_smoke` mint handler:
+
+- `close_accepts` — **completeness**: burning exactly one stake NFT is accepted;
+- `close_rejects_empty` — **robustness**: a mint with no token under the policy is rejected.
+
+```bash
+cd formal-methods
+just z3      # install the pinned Z3 4.15.2 (macOS arm64) into ~/.local   [once]
+just deps    # fetch Blaster / PlutusCore / CardanoLedgerApi via lake      [once]
+just verify  # aiken build -u -> encode UPLC to Scripts/*.flat -> lake build
+```
+
+`just verify` is wired into the aggregated `just test`. Toolchain: **elan** manages Lean `v4.24.0` (see `lean-toolchain`); Z3 must be **4.15.2** (the version Lean-Blaster targets). On Nix, `nix develop` provides both (`flake.nix`).
+
+Notes:
+
+- Proofs run against the **actual compiled bytecode**: `aiken build -u` dumps UPLC, `aiken uplc encode --hex` makes flat, and Lean `#import_uplc` loads it; `Formal/Common.lean`'s `validatorAccepts` runs it through the CEK machine and checks it halts with unit.
+- `dao_smoke` is **parameterized** (two type parameters), so the compiled program has three top-level lambdas; `Close.lean` applies both parameters as `Data` before the script context.
+- `Scripts/`, `on-chain/artifacts/` and `.lake/` are generated (gitignored). `blaster` closes goals with `blasterProven` (SMT-verified, no proof term) — an accepted, warned state.
+- The cardano-init `formal-methods` scaffold was a **placeholder** (a `blaster` CLI that does not exist); this component replaces it with the real Lean-Blaster pipeline.
 
 ## Contracts Library (DAO) — deploy & play
 

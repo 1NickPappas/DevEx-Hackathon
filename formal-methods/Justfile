@@ -1,11 +1,74 @@
-# Formal methods component (Blaster)
+# Formal methods component - Lean 4 + Lean-Blaster (SMT/Z3) proofs of the
+# on-chain validators' compiled UPLC.
 # Part of DevEx-Hackathon
+#
+# Pipeline: compile the Aiken validators and dump their UPLC (`aiken build -u`),
+# encode each handler to flat bytes under Scripts/, then re-check the Lean
+# (Lean-Blaster) proofs against that *actual compiled bytecode*.
+#
+# Toolchain (see AGENTS.md):
+#   * elan        - manages the Lean toolchain named in ./lean-toolchain (v4.24.0).
+#   * Z3 4.15.2   - the solver Lean-Blaster targets. `just z3` installs it
+#                   (macOS arm64); or use the Nix flake (`nix develop`).
+#   * aiken       - on PATH.
+onchain := "../on-chain"
+artifacts := onchain / "artifacts"
+scripts := "Scripts"
 
+# Prepend the pinned Z3 and elan to PATH (override with Z3_BIN / ELAN_BIN).
+z3_bin := env_var_or_default("Z3_BIN", home_directory() / ".local" / "z3-4.15.2" / "bin")
+elan_bin := env_var_or_default("ELAN_BIN", home_directory() / ".elan" / "bin")
+export PATH := z3_bin + ":" + elan_bin + ":" + env_var("PATH")
+
+# Full pipeline: build -> flats -> verify.
+default: verify
+
+# Download the pinned Z3 4.15.2 (macOS arm64) into ~/.local, if missing.
+z3:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	dest="{{ home_directory() }}/.local/z3-4.15.2"
+	if [ -x "$dest/bin/z3" ]; then echo "z3 already installed: $dest/bin/z3"; "$dest/bin/z3" --version; exit 0; fi
+	mkdir -p "{{ home_directory() }}/.local"
+	cd "{{ home_directory() }}/.local"
+	curl -sL -o z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-4.15.2/z3-4.15.2-arm64-osx-13.7.6.zip"
+	unzip -q z3.zip && rm z3.zip && mv z3-4.15.2-arm64-osx-13.7.6 z3-4.15.2
+	"$dest/bin/z3" --version
+
+# Fetch the Lean dependencies (Blaster, PlutusCore, CardanoLedgerApi). Once.
+deps:
+	lake update
+
+# Fetch the Lean deps on first run (no manifest yet), else no-op.
+_deps:
+	#!/usr/bin/env bash
+	set -euo pipefail
+	if [ ! -f lake-manifest.json ]; then lake update; fi
+
+# Compile validators and dump textual UPLC under ../on-chain/artifacts/.
 build:
-    @blaster compile spec/
+	cd {{onchain}} && aiken build -u
 
-test:
-    @blaster verify spec/
+# Encode each artifacts/<module>.<validator>.mint.uplc into
+# Scripts/<module>_mint.flat (hex), for the handlers we verify.
+flats: build
+	#!/usr/bin/env bash
+	set -euo pipefail
+	mkdir -p {{scripts}}
+	shopt -s nullglob
+	for f in {{artifacts}}/*.mint.uplc; do
+	  base="$(basename "$f" .mint.uplc)"; module="${base%%.*}"
+	  case "$module" in dao_smoke) ;; *) continue ;; esac
+	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_mint.flat"
+	  echo "  encode $f -> {{scripts}}/${module}_mint.flat"
+	done
+
+# Re-check every theorem against the current flats.
+verify: flats _deps
+	lake build
+
+# Entry point used by the root Justfile's aggregated `test`.
+test: verify
 
 clean:
-    @rm -rf build/
+	rm -rf {{artifacts}} {{scripts}} .lake

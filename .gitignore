@@ -2,8 +2,14 @@
 /target/
 build/
 dist/
+
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
+
+# Formal-methods (Lean + UPLC) build outputs
+.lake/
+formal-methods/Scripts/
+on-chain/artifacts/
 
 # Dependencies
 node_modules/
