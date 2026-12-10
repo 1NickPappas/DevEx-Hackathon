@@ -29,6 +29,15 @@ Every spend from the treasury MUST be authorized by at least M of the N configur
 - **WHEN** a spend is submitted with at least M operator approvals
 - **THEN** the transaction is accepted, subject to the remaining bounds
 
+### Requirement: Operators are governable and replaceable
+
+The community MUST be able to add or remove operators and to rotate the service provider, so an operator's mandate is revocable on-chain.
+
+#### Scenario: Rotating an operator
+
+- **WHEN** the community approves removing an operator and adding another
+- **THEN** spends signed by the old operator are rejected and the new operator's are accepted
+
 ### Requirement: Recipient allow-list
 
 A spend MUST send value only to recipients whose payment credential is in the community-set allow-list, or back to the treasury itself.

@@ -26,32 +26,41 @@
 - [ ] 4.2 Implement the forwarding liquidity adapter that delegates to the registry's active hash; verify an unregistered own-hash and an absent delegate are both rejected
 - [ ] 4.3 Verify a governed registry change repoints the adapter without moving treasury UTxOs (test)
 
-## 5. Off-chain builders and runbook (MeshJS)
+## 5. Service fees and multi-tenant deployment (on-chain + off-chain)
 
-- [ ] 5.1 Build deploy transactions for all four contracts against a Yaci devnet; verify all four addresses are produced
-- [ ] 5.2 Build the operator spend (deploy to the approved DEX order) and the governance round (propose → delay → apply); verify both against Yaci
-- [ ] 5.3 Build the lending-leg deployment; verify it against Yaci
-- [ ] 5.4 Verify the blocked cases off-chain: an over-cap spend and an unapproved-recipient spend both fail with the expected validator error
-- [ ] 5.5 Document the operator runbook (deploy, rebalance, govern) in `.agents/standards.md`; verify each documented command runs as written
+- [ ] 5.1 Add a service-fee restriction to the wallet: a fee may pay only the allow-listed beneficiary and MUST stay within the community-set caps; verify a fee to a non-approved address and an over-cap fee are both rejected (unit tests)
+- [ ] 5.2 Wire the fee terms (management rate, performance rate, benchmark, beneficiary) into the settings instance; verify an unauthorized fee-term change is rejected
+- [ ] 5.3 Build the fee-charge transaction (management + performance) against Yaci; verify the fee output is identifiable and the performance fee is zero at or below the benchmark
+- [ ] 5.4 Make deployment multi-tenant: a per-client deploy script standing up settings + wallet + DAO + registry with per-instance parameters; verify two instances deploy independently against Yaci
+- [ ] 5.5 Document the fee model and the multi-tenant deploy in `.agents/standards.md`; verify each documented command runs as written
 
-## 6. DeFi integration on preprod
+## 6. Off-chain builders and runbook (MeshJS)
 
-- [ ] 6.1 Obtain integrable contracts/addresses for the lending venue (FluidTokens target, falling back to any venue with published contracts); record the hashes
-- [ ] 6.2 Deploy the four contracts to preprod and record the addresses in `docs/`; verify with a read-only query
-- [ ] 6.3 Execute a DEX liquidity deployment (Minswap V2 order with our script as `success_receiver`); verify the LP-token UTxO lands at our script
-- [ ] 6.4 Execute a lending deployment; verify the position UTxO returns to our script
-- [ ] 6.5 Update `README.md` and `AGENTS.md` for the new components; verify all doc links resolve
+- [ ] 6.1 Build deploy transactions for all four contracts against a Yaci devnet; verify all four addresses are produced
+- [ ] 6.2 Build the operator spend (deploy to the approved DEX order) and the governance round (propose → delay → apply); verify both against Yaci
+- [ ] 6.3 Build the lending-leg deployment; verify it against Yaci
+- [ ] 6.4 Verify the blocked cases off-chain: an over-cap spend and an unapproved-recipient spend both fail with the expected validator error
+- [ ] 6.5 Document the operator runbook (deploy, rebalance, govern) in `.agents/standards.md`; verify each documented command runs as written
 
-## 7. Formal verification of the forks
+## 7. DeFi integration on preprod
 
-- [ ] 7.1 Prove the settings datum predicate (valid accepted, zero-delay and unbounded rejected) with Lean-Blaster; `just verify` green
-- [ ] 7.2 Prove the cancel-cutoff fork (before accepted, inside rejected); `just verify` green
-- [ ] 7.3 Prove the per-asset cap fork (within accepted, over rejected); `just verify` green
+- [ ] 7.1 Obtain integrable contracts/addresses for the lending venue (FluidTokens target, falling back to any venue with published contracts); record the hashes
+- [ ] 7.2 Deploy the four contracts to preprod and record the addresses in `docs/`; verify with a read-only query
+- [ ] 7.3 Execute a DEX liquidity deployment (Minswap V2 order with our script as `success_receiver`); verify the LP-token UTxO lands at our script
+- [ ] 7.4 Execute a lending deployment; verify the position UTxO returns to our script
+- [ ] 7.5 Onboard one pilot treasury on preprod (deploy, fund, delegate stake, one governed rebalance); verify the fee charge is recorded and the demo script passes
+- [ ] 7.6 Update `README.md` and `AGENTS.md` for the new components; verify all doc links resolve
 
-## 8. Integration checks
+## 8. Formal verification of the forks
 
-- [ ] 8.1 Run the full pipeline on a clean checkout (`just build && just test`) and verify it is green
-- [ ] 8.2 Run the demo script end-to-end on preprod: baseline yield visible, allowed rebalance succeeds, over-cap and unapproved spends blocked, timelocked cap change queued
+- [ ] 8.1 Prove the settings datum predicate (valid accepted, zero-delay and unbounded rejected) with Lean-Blaster; `just verify` green
+- [ ] 8.2 Prove the cancel-cutoff fork (before accepted, inside rejected); `just verify` green
+- [ ] 8.3 Prove the per-asset cap fork (within accepted, over rejected); `just verify` green
+
+## 9. Integration checks
+
+- [ ] 9.1 Run the full pipeline on a clean checkout (`just build && just test`) and verify it is green
+- [ ] 9.2 Run the demo script end-to-end on preprod: baseline yield visible, allowed rebalance succeeds, over-cap and unapproved spends blocked, timelocked cap change queued, fee charged
 
 ## Workflow follow-up
 

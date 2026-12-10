@@ -110,6 +110,33 @@ The upgradeability registry is a **separate `settings` instance** (its own NFT),
 - **Why:** the registry's `current` is registry-shaped (`Map<ScriptHash, ScriptHash>`), while the bounds instance holds treasury policy; sharing couples two unrelated governance lifecycles and forces one `Close` policy on both.
 - **Alternative:** one instance for both — fewer deployments, but a single `Close` would brick forwarders and policy/registry changes would share a timelock.
 
+### D13 — Revenue is a governed, capped, allow-listed service fee
+
+The treasury pays the operator a **management fee** (annual rate on AUM) and a **performance fee** (share of yield above a benchmark), realized as a bounded spend to an **allow-listed beneficiary** and enforced by a fee restriction script; the rates, benchmark and beneficiary live in the settings instance.
+
+- **Why:** the precedent set is explicit — kpk charges **≈0.5%/yr** for exactly this proposition (ENS Endowment), and nobody charges for the *primitive* (`docs/reports/business-precedents.md`). The fee must be on-chain bounded for the same reason the treasury is: so the community can prove what the operator can take.
+- **Alternatives considered:** (a) off-chain invoicing / governance-approved withdrawals — simpler but not a *product* fee and not enforceable; (b) a fee switch on venue fees — we own no venue.
+
+### D14 — Multi-tenant deployment
+
+Each client is an independent set of instances (settings + wallet + DAO + registry), stood up by one parameterized deploy flow; the beneficiary is per-instance.
+
+- **Why:** treasury-as-a-service means many clients; instances must not share a settings UTxO or a governance lifecycle.
+- **Alternative:** a shared multi-tenant contract — one blast radius, and the library's contracts are single-instance by design (one NFT per settings).
+
+### D15 — The operator mandate is revocable
+
+The community can rotate operators and the service provider on-chain (`UpdatePermissions`), and can close the wallet.
+
+- **Why:** "you can leave" is what makes charging for operation without custody sellable — it is the property kpk sells. A mandate that cannot be revoked is a custody risk by another name.
+- **Trade-off:** rotation costs a governance round (propose → delay → apply); acceptable against the risk it removes.
+
+### D16 — The core is a public good
+
+The composed contracts ship open-source with no licence fee; revenue comes only from the managed service and hosted operations.
+
+- **Why:** Safe and Zodiac both proved that charging for the permissions primitive is not viable — Zodiac's contracts are free and keep working after cancellation, while Zodiac SaaS and Safe Pro charge for *operations around* them (`docs/reports/business-precedents.md` §4). It is also how we win the primitive.
+
 ## Risks / Trade-offs
 
 - **Unaudited dependency** → pin `contracts-library-aiken` and `@contracts-library/meshjs` together (0.2.0); scope an audit before mainnet.
