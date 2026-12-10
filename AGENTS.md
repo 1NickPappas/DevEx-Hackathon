@@ -70,17 +70,23 @@ A local throwaway chain for development and integration tests. Its `dev` is a **
 
 ### Formal methods — Lean-Blaster (`formal-methods/`, Lean 4 + Z3)
 
-Verification of the **compiled UPLC** of our on-chain validators, via IOG's [Lean-Blaster](https://github.com/input-output-hk/Lean-blaster) — an SMT backend for Lean 4 that discharges goals with Z3. `formal-methods/Formal/DaoSmoke/Close.lean` proves two properties of the `dao_smoke` mint handler:
+Verification of the **compiled UPLC** of our on-chain validators, via IOG's [Lean-Blaster](https://github.com/input-output-hk/Lean-blaster) — an SMT backend for Lean 4 that discharges goals with Z3. Each module builds one **concrete** `ScriptContext` and asserts that the compiled handler accepts or rejects it:
 
-- `close_accepts` — **completeness**: burning exactly one stake NFT is accepted;
-- `close_rejects_empty` — **robustness**: a mint with no token under the policy is rejected.
+| module | handler | theorems |
+|---|---|---|
+| `Formal/DaoSmoke/Close.lean` | `dao_smoke` mint | `close_accepts` — completeness: burning exactly one stake NFT is accepted; `close_rejects_empty` — robustness: a mint with no token under the policy is rejected |
+| `Formal/Treasury/AssetPeriodLimit/Cap.lean` | `asset_period_limit` withdraw | `within_cap_accepts` — a spend leaving the accumulated total at or under `max_spend` is accepted; `over_cap_rejects` — one pushing it over is rejected; `params_zero_interval_rejects` — a zero period length fails `params_valid` |
 
 Toolchain: **elan** manages Lean `v4.24.0` (`lean-toolchain`); Z3 must be **4.15.2** (the version Lean-Blaster targets). On Nix, `nix develop` provides both (`flake.nix`). Run it with `just verify` — see [`.agents/standards.md`](.agents/standards.md).
 
 Notes:
 
 - Proofs run against the **actual compiled bytecode**: `aiken build -u` dumps UPLC, `aiken uplc encode --hex` makes flat, and Lean `#import_uplc` loads it; `Formal/Common.lean`'s `validatorAccepts` runs it through the CEK machine and checks it halts with unit.
-- `dao_smoke` is **parameterized** (two type parameters), so the compiled program has three top-level lambdas; `Close.lean` applies both parameters as `Data` before the script context.
+- **Calling convention.** A compiled *multipurpose* handler takes `(params…, ctx)` and nothing else: the handler's own `redeemer` / `own_policy` / `account` arguments are read out of the `ScriptContext` (`scriptContextRedeemer`, `scriptContextScriptInfo`), not passed on the CEK stack. `dao_smoke` has two type parameters, so its program has three top-level lambdas; a six-parameter withdraw validator is applied as six `Data` parameters followed by `toTerm ctx`. Passing too few trips `Free Index N` — that is how to confirm the arity.
+- **Pick the cheapest context that carries the logic.** A `mint` handler needs little beyond `txInfoMint` and one output. A delegated `withdraw` (withdraw-0) script additionally needs `scriptContextScriptInfo := .RewardingScript <own credential>`, an NFT-bearing wallet input **and** an NFT-bearing continuation output (a UTxO without the wallet token is skipped by `sum_at_credential`), an inline `WalletDatum` whose `spenders` key is the script's own hash, and both validity bounds `Finite` inside one period — the period is derived from the *lower* bound. `txInfoWdrl` is a ledger-level trigger and is never read by the handler.
+- **Fixture gotcha: association maps must be in canonical ascending-byte key order.** Aiken's `dict.get_or_else` exits as soon as the key under the cursor is already `>=` the searched key, so a map written out of order silently resolves lookups to their default — quantities read as `0`, `get` returns `None`, and the proofs become vacuous. The ledger always emits sorted maps; hand-written fixtures must respect it too.
+- **A green `rejects` theorem is weak evidence.** Any decode or logic failure satisfies `¬ (run = .Halt (.VCon Const.Unit))`, so a rejection proof holds even when the context is malformed. Always pair it with an `accepts` theorem on an in-bounds twin — the acceptance proof is what pins the semantics down.
+- **Cross-check against the real interpreter.** Feed the same handler and the same `Data` to Aiken — `aiken uplc eval on-chain/artifacts/<module>.<validator>.withdraw.uplc <params…> <ctx>`, which prints `(con unit ())` for an accepted context. When the CEK machine and Aiken disagree, one of them is wrong.
 - `Scripts/`, `on-chain/artifacts/` and `.lake/` are generated (gitignored). `blaster` closes goals with `blasterProven` (SMT-verified, no proof term) — an accepted, warned state.
 - The cardano-init `formal-methods` scaffold was a **placeholder** (a `blaster` CLI that does not exist); this component replaces it with the real Lean-Blaster pipeline.
 

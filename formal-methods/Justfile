@@ -50,7 +50,9 @@ build:
 	cd {{onchain}} && aiken build -u
 
 # Encode each artifacts/<module>.<validator>.mint.uplc into
-# Scripts/<module>_mint.flat (hex), for the handlers we verify.
+# Scripts/<module>_mint.flat (hex), and each
+# artifacts/<module>.<validator>.withdraw.uplc into Scripts/<module>_withdraw.flat
+# (hex), for the handlers we verify.
 flats: build
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -61,6 +63,12 @@ flats: build
 	  case "$module" in dao_smoke) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_mint.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_mint.flat"
+	done
+	for f in {{artifacts}}/*.withdraw.uplc; do
+	  base="$(basename "$f" .withdraw.uplc)"; module="${base%%.*}"
+	  case "$module" in asset_period_limit) ;; *) continue ;; esac
+	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_withdraw.flat"
+	  echo "  encode $f -> {{scripts}}/${module}_withdraw.flat"
 	done
 
 # Re-check every theorem against the current flats.

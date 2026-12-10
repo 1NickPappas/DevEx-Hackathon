@@ -3,7 +3,8 @@
 ////
 //// Differences from the reference `settings`:
 //// * the datum predicate is ours (`treasury/settings.validate_datum`): it
-////   rejects a zero-second apply delay and an unbounded spending cap;
+////   rejects a sub-floor `apply_delay` (so a timelock can never be removed)
+////   and an out-of-band service-fee rate;
 //// * the timelock applied to a proposal is the **current policy's**
 ////   `apply_delay`, so the community can change the delay over time while
 ////   `validate_datum` keeps it above `min_apply_delay`;

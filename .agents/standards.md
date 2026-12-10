@@ -48,6 +48,13 @@ just deps    # fetch Blaster / PlutusCore / CardanoLedgerApi via lake           
 just verify  # aiken build -u -> encode UPLC to Scripts/*.flat -> lake build
 ```
 
+Cross-check a proof against Aiken's own interpreter on the same compiled handler
+and the same `Data` — `(con unit ())` means the context is accepted:
+
+```bash
+cd ../on-chain && aiken uplc eval artifacts/<module>.<validator>.withdraw.uplc <params...> <ctx>
+```
+
 ## Aiken UPLC (feeds the formal pipeline)
 
 ```bash
