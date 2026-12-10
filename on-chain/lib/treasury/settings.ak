@@ -37,12 +37,11 @@ pub type AssetCap {
 pub type FeeTerms {
   /// Who the fee is paid to; must also appear in `recipients`.
   beneficiary: Credential,
-  /// Annual management fee on the treasury's assets, in basis points.
-  management_rate_bps: Int,
-  /// Share of yield above `benchmark_bps`, in basis points.
-  performance_rate_bps: Int,
-  /// The yield benchmark below which no performance fee is charged, in bps.
-  benchmark_bps: Int,
+  /// The share of the value the treasury moves that may be charged as a fee, in
+  /// basis points. `0` means no fee is ever chargeable. Rates that depend on
+  /// realized yield or on a fiat valuation are computed off-chain; this bound
+  /// is what caps their result, and no oracle is consulted on-chain.
+  rate_bps: Int,
 }
 
 /// The bounds a treasury wallet enforces, read from the settings UTxO.
@@ -80,11 +79,8 @@ pub fn validate_datum(data: Data) -> Bool {
       settings.asset_caps,
       fn(cap) { cap.cap > 0 && cap.cap <= max_epoch_cap },
     ),
-    settings.fee.management_rate_bps >= 0,
-    settings.fee.management_rate_bps <= max_fee_bps,
-    settings.fee.performance_rate_bps >= 0,
-    settings.fee.performance_rate_bps <= max_fee_bps,
-    settings.fee.benchmark_bps >= 0,
+    settings.fee.rate_bps >= 0,
+    settings.fee.rate_bps <= max_fee_bps,
   }
 }
 

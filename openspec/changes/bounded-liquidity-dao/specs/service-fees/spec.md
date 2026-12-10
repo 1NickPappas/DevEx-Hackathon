@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lets a treasury pay its operator a governed, capped service fee — a management fee on assets and a performance fee on yield above a benchmark — so a third party can be paid for operating the treasury without ever holding custody of it.
+Lets a treasury pay its operator a governed service fee — a share of the value the treasury actually moves — so a third party can be paid for operating the treasury without ever holding custody of it, and without the treasury depending on any off-chain data feed.
 
 ## ADDED Requirements
 
@@ -20,32 +20,35 @@ A service fee MUST be paid only to a beneficiary in the community-set allow-list
 - **WHEN** a fee is charged to an address that is not the approved beneficiary
 - **THEN** the transaction is rejected on-chain
 
-### Requirement: Management fee on assets
+### Requirement: A charge is capped by the governed rate applied to what moved
 
-The system SHALL support a management fee expressed as an annual rate on the treasury's assets, charged to the beneficiary.
+A service fee MUST be charged per transaction as a share of the value the treasury actually moved in that transaction: for **every** asset the beneficiary receives, the amount received MUST NOT exceed `rate_bps` of that asset's net outflow from the treasury, so **no movement means no fee**. The rate is community-set and governed.
 
-#### Scenario: Management fee accrues
+The comparison MUST be exact integer arithmetic (no rounding in the treasury's favour or the operator's).
 
-- **WHEN** the configured management period elapses and the fee is charged
-- **THEN** the beneficiary receives the rate applied to the treasury's assets
+#### Scenario: Charge within the governed rate
 
-### Requirement: Performance fee on yield above a benchmark
+- **WHEN** a charge is at most the governed share of the treasury's outflow for every asset the beneficiary receives
+- **THEN** the transaction is accepted
 
-The system SHALL support a performance fee on yield above a community-set benchmark, and the fee MUST be zero when yield is at or below that benchmark.
+#### Scenario: Charge above the governed rate
 
-#### Scenario: Yield above the benchmark
+- **WHEN** a charge exceeds the governed share of the treasury's outflow for any asset the beneficiary receives
+- **THEN** the transaction is rejected on-chain
 
-- **WHEN** realized yield exceeds the benchmark
-- **THEN** the beneficiary receives the configured share of the excess
+#### Scenario: No movement, no fee
 
-#### Scenario: Yield at or below the benchmark
+- **WHEN** the treasury moves nothing of an asset
+- **THEN** the beneficiary MUST NOT receive that asset as a fee
 
-- **WHEN** realized yield does not exceed the benchmark
-- **THEN** no performance fee is charged
+#### Scenario: ADA is bounded like any other asset
+
+- **WHEN** the beneficiary receives ada as a fee
+- **THEN** the ada received MUST satisfy the same rate bound against the treasury's ada outflow
 
 ### Requirement: Fees are capped
 
-The fee charged in any period MUST NOT exceed the community-set caps for the management fee and the performance fee.
+In addition to the per-transaction rate bound, the total fee charged in any period MUST NOT exceed the community-set caps.
 
 #### Scenario: Over the cap
 
@@ -54,7 +57,7 @@ The fee charged in any period MUST NOT exceed the community-set caps for the man
 
 ### Requirement: Fee terms are governed and timelocked
 
-The fee rates and the beneficiary MUST be changeable only through the governance path (propose → mandatory delay → apply).
+The fee rate and the beneficiary MUST be changeable only through the governance path (propose → mandatory delay → apply).
 
 #### Scenario: Changing the fee rate
 
@@ -63,9 +66,23 @@ The fee rates and the beneficiary MUST be changeable only through the governance
 
 ### Requirement: Fee charges are auditable
 
-Each fee charge MUST be identifiable in its transaction (a dedicated output or event), so the community can account for every unit paid.
+Each fee charge MUST be identifiable in its transaction (a dedicated output to the beneficiary), so the community can account for every unit paid.
 
 #### Scenario: Auditing a fee
 
 - **WHEN** a fee is charged
 - **THEN** the transaction contains an identifiable fee output to the beneficiary
+
+### Requirement: Yield- and valuation-based fees stay off-chain
+
+Any fee whose size depends on realized yield against a benchmark, or on a fiat valuation of the treasury, MUST be computed off-chain. **No oracle is consulted on-chain**: the on-chain rule is the rate bound of this capability, and it bounds whatever the off-chain computation produces.
+
+#### Scenario: Performance fee
+
+- **WHEN** the operator charges a performance fee computed off-chain
+- **THEN** the on-chain rate bound still applies, and no benchmark or price is read on-chain
+
+#### Scenario: No oracle dependency
+
+- **WHEN** the treasury charges any fee
+- **THEN** the transaction MUST validate with only on-chain data (its own inputs, outputs and the settings UTxO)

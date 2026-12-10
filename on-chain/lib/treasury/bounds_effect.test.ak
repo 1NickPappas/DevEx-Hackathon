@@ -51,12 +51,7 @@ fn treasury_settings(ada_cap: Int) -> TreasurySettings {
     asset_caps: [
       AssetCap { policy: settings_policy, name: "USDCx", cap: 10_000_000 },
     ],
-    fee: FeeTerms {
-      beneficiary: VerificationKey(owner),
-      management_rate_bps: 50,
-      performance_rate_bps: 1_500,
-      benchmark_bps: 300,
-    },
+    fee: FeeTerms { beneficiary: VerificationKey(owner), rate_bps: 500 },
   }
 }
 

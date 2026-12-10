@@ -16,12 +16,7 @@ const vk = #"22222222222222222222222222222222222222222222222222222222"
 const usdcx = #"00000000000000000000000000000000000000000000000000000000"
 
 fn fee() -> FeeTerms {
-  FeeTerms {
-    beneficiary: VerificationKey(vk),
-    management_rate_bps: 50,
-    performance_rate_bps: 1_500,
-    benchmark_bps: 300,
-  }
+  FeeTerms { beneficiary: VerificationKey(vk), rate_bps: 500 }
 }
 
 fn sane() -> TreasurySettings {
@@ -87,12 +82,7 @@ test rejects_an_out_of_band_fee() {
   !admissible(
     TreasurySettings {
       ..sane(),
-      fee: FeeTerms {
-        beneficiary: VerificationKey(vk),
-        management_rate_bps: 6_000,
-        performance_rate_bps: 1_500,
-        benchmark_bps: 300,
-      },
+      fee: FeeTerms { beneficiary: VerificationKey(vk), rate_bps: 6_000 },
     },
   )
 }

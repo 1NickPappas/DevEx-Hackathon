@@ -31,9 +31,9 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 ## 5. Service fees and multi-tenant deployment (on-chain + off-chain)
 
-- [ ] 5.1 Add a service-fee restriction to the wallet: a fee may pay only the allow-listed beneficiary and MUST stay within the community-set caps; verify a fee to a non-approved address and an over-cap fee are both rejected (unit tests)
-- [ ] 5.2 Wire the fee terms (management rate, performance rate, benchmark, beneficiary) into the settings instance; verify an unauthorized fee-term change is rejected
-- [ ] 5.3 Build the fee-charge transaction (management + performance) against Yaci; verify the fee output is identifiable and the performance fee is zero at or below the benchmark
+- [x] 5.1 Add the service-fee rate cap (capability `service-fees`): for every asset the beneficiary receives, the amount must be at most `rate_bps` of that asset's net outflow, so no movement means no fee; verify within-rate accepted and over-rate, no-movement, zero-rate and unusable-rate rejected.
+- [ ] 5.2 Wire the fee terms (rate, beneficiary) into the settings instance and register `treasury_fee_cap` as a wallet `Spender`; verify an unauthorized fee-term change is rejected.
+- [ ] 5.3 Build the fee-charge transaction against Yaci; verify the fee output is identifiable, an over-rate charge is rejected on-chain, and the settings UTxO is the only input the rate is read from
 - [ ] 5.4 Make deployment multi-tenant: a per-client deploy script standing up settings + wallet + DAO + registry with per-instance parameters; verify two instances deploy independently against Yaci
 - [ ] 5.5 Document the fee model and the multi-tenant deploy in `.agents/standards.md`; verify each documented command runs as written
 
