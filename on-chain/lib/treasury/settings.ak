@@ -12,6 +12,9 @@
 use aiken/collection/list
 use cardano/address.{Credential}
 use cardano/assets.{AssetName, PolicyId}
+use cardano/transaction.{OutputReference, Transaction}
+use contracts_library/settings/reference
+use contracts_library/settings/types.{Close, SettingsDatum, SpendRedeemer}
 
 /// The smallest timelock a policy may declare (1 hour, in milliseconds).
 pub const min_apply_delay: Int = 3_600_000
@@ -83,4 +86,51 @@ pub fn validate_datum(data: Data) -> Bool {
     settings.fee.performance_rate_bps <= max_fee_bps,
     settings.fee.benchmark_bps >= 0,
   }
+}
+
+/// Validate a settings spend, refusing `Close` outright.
+///
+/// > [!CAUTION]
+/// > Closing burns the one-shot NFT and permanently bricks **every** consumer
+/// > of the instance — the wallet's bounds, the upgradeability registry, any
+/// > forwarder. A treasury's settings instances must outlive their treasury, so
+/// > this fork refuses `Close` rather than trusting `apply_auth` to never
+/// > approve it.
+///
+/// The timelock applied to a proposal is the **current** policy's
+/// `apply_delay`, which `validate_datum` has already bounded below by
+/// `min_apply_delay` (at mint and at every apply), so the community can change
+/// the delay over time without ever dropping below the floor.
+pub fn validate_spend(
+  propose_auth: Credential,
+  apply_auth: Credential,
+  datum: Option<SettingsDatum>,
+  redeemer: SpendRedeemer,
+  own_ref: OutputReference,
+  self: Transaction,
+) -> Bool {
+  when redeemer is {
+    Close -> fail
+    _ ->
+      reference.reference_spend(
+        propose_auth,
+        apply_auth,
+        current_delay(datum),
+        datum,
+        redeemer,
+        own_ref,
+        self,
+        validate_datum,
+      )
+  }
+}
+
+/// The timelock the *current* policy declares. A malformed or sub-floor datum
+/// here is corruption, not an attack — `validate_datum` bounded it at mint and
+/// at every apply.
+fn current_delay(datum: Option<SettingsDatum>) -> Int {
+  expect Some(SettingsDatum { current, .. }) = datum
+  expect settings: TreasurySettings = current
+  expect settings.apply_delay >= min_apply_delay
+  settings.apply_delay
 }

@@ -24,9 +24,10 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 ## 4. Upgradeability registry and adapter (on-chain)
 
-- [ ] 4.1 Deploy a `settings` instance as the registry (`Map<own_hash, delegate_hash>`), forked to remove `Close`; verify the registry cannot be closed
-- [ ] 4.2 Implement the forwarding liquidity adapter that delegates to the registry's active hash; verify an unregistered own-hash and an absent delegate are both rejected
-- [ ] 4.3 Verify a governed registry change repoints the adapter without moving treasury UTxOs (test)
+- [x] 4.1 Fork the settings instance to refuse `Close`, so the registry (and the bounds instance) can never be bricked; verify `Close` is refused.
+- [x] 4.2 Implement the forced-forwarding liquidity adapter that delegates every purpose to the registry's active hash; verify an unregistered own-hash and an absent delegate are both rejected.
+- [x] 4.3 Verify repointing the registry changes which delegate must run, without moving any UTxO (test).
+- [ ] 4.4 Deploy a settings instance as the upgradeability registry (`Map<own_hash, delegate_hash>`), register the adapter's delegate, and verify the lookup resolves on the devnet.
 
 ## 5. Service fees and multi-tenant deployment (on-chain + off-chain)
 

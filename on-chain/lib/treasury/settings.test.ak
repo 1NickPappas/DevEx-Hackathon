@@ -4,9 +4,11 @@
 //// See `openspec/changes/bounded-liquidity-dao` (capability `bounded-treasury`).
 
 use cardano/address.{VerificationKey}
+use cardano/transaction.{OutputReference, placeholder}
+use contracts_library/settings/types.{Close}
 use treasury/settings.{
   AssetCap, FeeTerms, TreasurySettings, max_epoch_cap, min_apply_delay,
-  validate_datum,
+  validate_datum, validate_spend,
 }
 
 const vk = #"22222222222222222222222222222222222222222222222222222222"
@@ -92,5 +94,24 @@ test rejects_an_out_of_band_fee() {
         benchmark_bps: 300,
       },
     },
+  )
+}
+
+/// Closing a settings instance burns its one-shot NFT and permanently bricks
+/// every consumer — the wallet's bounds, the upgradeability registry, every
+/// forwarder — so the fork refuses it outright.
+test close_is_refused() fail {
+  let own_ref =
+    OutputReference {
+      transaction_id: #"0000000000000000000000000000000000000000000000000000000000000000",
+      output_index: 0,
+    }
+  validate_spend(
+    VerificationKey(vk),
+    VerificationKey(vk),
+    None,
+    Close,
+    own_ref,
+    placeholder,
   )
 }
