@@ -98,6 +98,11 @@ import {
   type Report,
 } from "../lib/checks.js";
 import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
+import {
+  attributeRefusal,
+  firstLine,
+  type RefusalExpectation,
+} from "../lib/refusal.js";
 
 const ADA = 1_000_000n;
 const WALLET_TOKEN_NAME = stringToHex("treasury");
@@ -726,6 +731,19 @@ export async function runAssemble(): Promise<Report> {
   const refs = await publishRefScripts(ctx, bounds, [outRefKey(seed)]);
   const spenders: Spender[] = bounds.map((b, i) => ({ ...b, ref: refs[i] }));
 
+  /** What a refusal must name to prove the bound tagged `tag` fired. */
+  const boundRefusal = (tag: string): RefusalExpectation => {
+    const spender = spenders.find((s) => s.tag === tag);
+    if (!spender) {
+      throw new Error(
+        `no bound "${tag}" among ${spenders.map((s) => s.tag).join(", ")}`,
+      );
+    }
+    // The evaluator's part label for a bound's withdraw-0 is the label we gave
+    // it, so a rejection also names the bound, not just its script hash.
+    return { hash: spender.ref.hash, purpose: `withdrawal "${tag}"` };
+  };
+
   // ----- mint the wallet, registering every bound by reference -------------
 
   console.log(`\nMinting the wallet with ${spenders.length} bounds ...`);
@@ -809,57 +827,92 @@ export async function runAssemble(): Promise<Report> {
 
   console.log(`\nAll bounds on one wallet @ ${wallet.address}`);
 
-  await expectRejected(checks, "an unapproved recipient", () =>
-    planSpend(ctx, wallet, { to: stranger.enterpriseAddress, ada: 2n * ADA }),
+  // The M-of-N floor is the wallet's own spend logic, so both floor checks
+  // must be refused by the wallet script (not by a bound's withdraw-0).
+  const walletRefusal: RefusalExpectation = { hash: walletHash, purpose: "spend" };
+
+  await expectRejected(
+    checks,
+    "an unapproved recipient",
+    boundRefusal("recipient allow-list"),
+    () => planSpend(ctx, wallet, { to: stranger.enterpriseAddress, ada: 2n * ADA }),
   );
-  await expectRejected(checks, "above the ADA epoch cap", () =>
-    planSpend(ctx, wallet, { to: venue.enterpriseAddress, ada: ADA_CAP + 5n * ADA }),
+  await expectRejected(
+    checks,
+    "above the ADA epoch cap",
+    boundRefusal("ADA epoch cap"),
+    () => planSpend(ctx, wallet, { to: venue.enterpriseAddress, ada: ADA_CAP + 5n * ADA }),
   );
-  await expectRejected(checks, "an asset outside the allow-list", () =>
-    planSpend(ctx, wallet, {
-      to: venue.enterpriseAddress,
-      ada: 2n * ADA,
-      token: 5n,
-    }),
+  await expectRejected(
+    checks,
+    "an asset outside the allow-list",
+    boundRefusal("asset allow-list"),
+    () =>
+      planSpend(ctx, wallet, {
+        to: venue.enterpriseAddress,
+        ada: 2n * ADA,
+        token: 5n,
+      }),
   );
-  await expectRejected(checks, "above the per-asset epoch cap", () =>
-    planSpend(ctx, wallet, {
-      to: venue.enterpriseAddress,
-      ada: 5n * ADA,
-      usdcx: BigInt(USDCX_CAP + 500),
-    }),
+  await expectRejected(
+    checks,
+    "above the per-asset epoch cap",
+    boundRefusal("per-asset epoch cap"),
+    () =>
+      planSpend(ctx, wallet, {
+        to: venue.enterpriseAddress,
+        ada: 5n * ADA,
+        usdcx: BigInt(USDCX_CAP + 500),
+      }),
   );
-  await expectRejected(checks, "a service fee above the community rate", () =>
-    planSpend(ctx, wallet, {
-      to: service.enterpriseAddress,
-      ada: 2n * ADA,
-      serviceFee: ADA,
-    }),
+  await expectRejected(
+    checks,
+    "a service fee above the community rate",
+    boundRefusal("service-fee rate cap"),
+    () =>
+      planSpend(ctx, wallet, {
+        to: service.enterpriseAddress,
+        ada: 2n * ADA,
+        serviceFee: ADA,
+      }),
   );
   // The fee is declared in the body: the ledger puts no upper bound on it, and
   // a real fee above 5 ADA cannot fit in 16384 bytes, so this is the only way
   // to drive the cap out of band with a spendable transaction.
-  await expectRejected(checks, "a transaction fee above the cap", () =>
-    planSpend(ctx, wallet, {
-      to: venue.enterpriseAddress,
-      ada: 2n * ADA,
-      declaredFee: TX_FEE_CAP + 1n,
-    }),
+  await expectRejected(
+    checks,
+    "a transaction fee above the cap",
+    boundRefusal("transaction-fee cap"),
+    () =>
+      planSpend(ctx, wallet, {
+        to: venue.enterpriseAddress,
+        ada: 2n * ADA,
+        declaredFee: TX_FEE_CAP + 1n,
+      }),
   );
-  await expectRejected(checks, "below the M-of-N floor (one signature)", () =>
-    planSpend(ctx, wallet, {
-      to: venue.enterpriseAddress,
-      ada: 2n * ADA,
-      signers: [memberA.keyHash],
-    }),
+  await expectRejected(
+    checks,
+    "below the M-of-N floor (one signature)",
+    walletRefusal,
+    () =>
+      planSpend(ctx, wallet, {
+        to: venue.enterpriseAddress,
+        ada: 2n * ADA,
+        signers: [memberA.keyHash],
+      }),
   );
-  // A settings UTxO that is not this wallet's config cannot supply the floor.
-  await expectRejected(checks, "a foreign settings UTxO for the M-of-N floor", () =>
-    planSpend(ctx, wallet, {
-      to: venue.enterpriseAddress,
-      ada: 2n * ADA,
-      settingsUtxo: ctx.settings.utxo,
-    }),
+  // A settings UTxO that is not this wallet's config cannot supply the floor:
+  // the wallet script fails to read its `WalletConfig` out of it.
+  await expectRejected(
+    checks,
+    "a foreign settings UTxO for the M-of-N floor",
+    walletRefusal,
+    () =>
+      planSpend(ctx, wallet, {
+        to: venue.enterpriseAddress,
+        ada: 2n * ADA,
+        settingsUtxo: ctx.settings.utxo,
+      }),
   );
 
   // What the reference form saves: the same all-bounds spend with every
@@ -906,8 +959,11 @@ export async function runAssemble(): Promise<Report> {
   );
   // And now the accumulated total is what bites: this spend is under the ADA cap
   // on its own, but not on top of the three already charged this period.
-  await expectRejected(checks, "above the ADA epoch cap once earlier spends are charged", () =>
-    planSpend(ctx, wallet, { to: venue.enterpriseAddress, ada: 5n * ADA }),
+  await expectRejected(
+    checks,
+    "above the ADA epoch cap once earlier spends are charged",
+    boundRefusal("ADA epoch cap"),
+    () => planSpend(ctx, wallet, { to: venue.enterpriseAddress, ada: 5n * ADA }),
   );
 
   console.log(
@@ -1050,7 +1106,7 @@ async function measureInlined(
     const plan = await planSpend(ctx, wallet, opts, "inline");
     return `${plan.tx.length / 2} bytes`;
   } catch (err) {
-    return String((err as Error)?.message ?? err).split("\n")[0];
+    return firstLine(err);
   }
 }
 
@@ -1076,20 +1132,52 @@ async function expectAccepted(
   return hash;
 }
 
-/** Build, expecting the ledger to reject the transaction. */
+/**
+ * Build, expecting the ledger to reject the transaction - and to be refused by
+ * the script the check belongs to.
+ *
+ * The devnet harness evaluates every script locally before submitting, so the
+ * refusal surfaces as a `TxBuildError` naming the failing script. A rejection
+ * that is not the expected script - a fee, sizing, datum-encoding or
+ * validity-range error, or a different bound firing - is recorded as a failure
+ * with the ACTUAL refuser, so the assertion has teeth.
+ */
 async function expectRejected(
   checks: Checks,
   label: string,
+  expected: RefusalExpectation,
   build: () => Promise<SpendPlan>,
 ): Promise<void> {
+  let failure: unknown;
   try {
     await build();
   } catch (err) {
-    const message = String((err as Error)?.message ?? err).split("\n")[0];
-    checks.pass(label, `rejected (${message.slice(0, 90)})`);
+    failure = err;
+  }
+  if (failure === undefined) {
+    checks.fail(label, "the transaction was ACCEPTED");
     return;
   }
-  checks.fail(label, "the transaction was ACCEPTED");
+
+  const refusal = attributeRefusal(failure, expected);
+  const hashes = Array.isArray(expected.hash) ? expected.hash : [expected.hash];
+  const actual =
+    refusal.script === undefined
+      ? " (no script hash reported)"
+      : ` [script ${refusal.script}]`;
+  if (refusal.matched) {
+    checks.pass(
+      label,
+      `rejected by ${hashes.join(" | ")} (${expected.purpose ?? "any purpose"})\n` +
+        `evaluator:  ${refusal.message}${actual}`,
+    );
+    return;
+  }
+  checks.fail(
+    label,
+    `refused, but NOT by ${hashes.join(" | ")} (${expected.purpose ?? "any purpose"}):\n` +
+      `${refusal.message}${actual}`,
+  );
 }
 
 /** CLI: run the flow, print every check, and exit non-zero on any failure. */
