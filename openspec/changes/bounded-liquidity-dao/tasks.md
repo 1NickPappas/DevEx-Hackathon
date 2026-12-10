@@ -8,16 +8,18 @@
 - [x] 1.4 Add a minimal admin withdrawal script forwarding to the DAO's authorization; verify it authorizes only when the DAO approves and rejects otherwise
 - [x] 1.5 Verify the forks compile and their tests pass together: `just test-on-chain` green
 
-## 2. Wire the treasury and its bounds (on-chain)
+## 2. Assemble the treasury wallet and its bounds (wiring, not Aiken)
 
-- [ ] 2.1 Assemble the `smart_wallet` with the delegated restriction scripts (recipient allow-list, ADA cap, per-asset cap, asset allow-list, fee cap, recipient datum check); verify one unit test per bound rejects an out-of-bounds spend
-- [ ] 2.2 Make the wallet read the bounds from the `settings` UTxO by reference input; verify a spend against the wrong settings is rejected
-- [ ] 2.3 Verify the treasury holds a mixed ADA + native-token bundle and a valid in-bounds spend passes: `just test-on-chain` green
+The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (`compiledCode`, unparameterized) with TypeScript builders, so nothing here is redeclared in Aiken: we deploy upstream's validators and declare only our four.
+
+- [ ] 2.1 Assemble the wallet: stock `full_recipient_allow_list`, `asset_allow_list`, `fee_cap`, `recipient_datum_check` and `lovelace_spending_period_limit` from the bundle, plus our `asset_period_limit`; verify each bound rejects an out-of-bounds spend against the Yaci devnet
+- [ ] 2.2 Make the deployed bounds resolve from the `settings` UTxO by reference input; verify a spend against a stale or foreign settings UTxO is rejected
+- [ ] 2.3 Verify the treasury holds a mixed ADA + native-token bundle and a valid in-bounds spend passes end-to-end on the devnet
 
 ## 3. Governance wiring (on-chain)
 
 - [ ] 3.1 Wire the DAO with the settings instance as `propose_auth`/`apply_auth`; verify an unauthorized bounds change is rejected
-- [ ] 3.2 Implement the bounds-change effect script; verify a winning proposal queues the change and it applies only after the mandatory delay
+- [x] 3.2 Implement the bounds-change effect script; verify a winning proposal queues the change and it applies only after the mandatory delay
 - [ ] 3.3 Verify the largest-commitment lock: committing to two live proposals locks the max, not the sum (unit test)
 
 ## 4. Upgradeability registry and adapter (on-chain)
