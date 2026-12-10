@@ -1,0 +1,59 @@
+# Tasks
+
+## 1. Fork the library contracts (on-chain)
+
+- [ ] 1.1 Fork `settings` with a `validate_datum` predicate rejecting a zero-second `apply_delay` and an unbounded spending cap; verify with `aiken check` unit tests (a valid datum accepted, both degenerate cases rejected)
+- [ ] 1.2 Fork the DAO vote validator with a configurable pre-deadline cancel cutoff; verify with unit tests (cancel before the cutoff accepted, inside rejected)
+- [ ] 1.3 Add a per-asset epoch spending-limit withdrawal script (forked from `lovelace_spending_period_limit_logic`) keyed on policy id + asset name; verify with unit tests (within cap accepted, over rejected)
+- [ ] 1.4 Add a minimal admin withdrawal script forwarding to the DAO's authorization; verify it authorizes only when the DAO approves and rejects otherwise
+- [ ] 1.5 Verify the forks compile and their tests pass together: `just test-on-chain` green
+
+## 2. Wire the treasury and its bounds (on-chain)
+
+- [ ] 2.1 Assemble the `smart_wallet` with the delegated restriction scripts (recipient allow-list, ADA cap, per-asset cap, asset allow-list, fee cap, recipient datum check); verify one unit test per bound rejects an out-of-bounds spend
+- [ ] 2.2 Make the wallet read the bounds from the `settings` UTxO by reference input; verify a spend against the wrong settings is rejected
+- [ ] 2.3 Verify the treasury holds a mixed ADA + native-token bundle and a valid in-bounds spend passes: `just test-on-chain` green
+
+## 3. Governance wiring (on-chain)
+
+- [ ] 3.1 Wire the DAO with the settings instance as `propose_auth`/`apply_auth`; verify an unauthorized bounds change is rejected
+- [ ] 3.2 Implement the bounds-change effect script; verify a winning proposal queues the change and it applies only after the mandatory delay
+- [ ] 3.3 Verify the largest-commitment lock: committing to two live proposals locks the max, not the sum (unit test)
+
+## 4. Upgradeability registry and adapter (on-chain)
+
+- [ ] 4.1 Deploy a `settings` instance as the registry (`Map<own_hash, delegate_hash>`), forked to remove `Close`; verify the registry cannot be closed
+- [ ] 4.2 Implement the forwarding liquidity adapter that delegates to the registry's active hash; verify an unregistered own-hash and an absent delegate are both rejected
+- [ ] 4.3 Verify a governed registry change repoints the adapter without moving treasury UTxOs (test)
+
+## 5. Off-chain builders and runbook (MeshJS)
+
+- [ ] 5.1 Build deploy transactions for all four contracts against a Yaci devnet; verify all four addresses are produced
+- [ ] 5.2 Build the operator spend (deploy to the approved DEX order) and the governance round (propose → delay → apply); verify both against Yaci
+- [ ] 5.3 Build the lending-leg deployment; verify it against Yaci
+- [ ] 5.4 Verify the blocked cases off-chain: an over-cap spend and an unapproved-recipient spend both fail with the expected validator error
+- [ ] 5.5 Document the operator runbook (deploy, rebalance, govern) in `.agents/standards.md`; verify each documented command runs as written
+
+## 6. DeFi integration on preprod
+
+- [ ] 6.1 Obtain integrable contracts/addresses for the lending venue (FluidTokens target, falling back to any venue with published contracts); record the hashes
+- [ ] 6.2 Deploy the four contracts to preprod and record the addresses in `docs/`; verify with a read-only query
+- [ ] 6.3 Execute a DEX liquidity deployment (Minswap V2 order with our script as `success_receiver`); verify the LP-token UTxO lands at our script
+- [ ] 6.4 Execute a lending deployment; verify the position UTxO returns to our script
+- [ ] 6.5 Update `README.md` and `AGENTS.md` for the new components; verify all doc links resolve
+
+## 7. Formal verification of the forks
+
+- [ ] 7.1 Prove the settings datum predicate (valid accepted, zero-delay and unbounded rejected) with Lean-Blaster; `just verify` green
+- [ ] 7.2 Prove the cancel-cutoff fork (before accepted, inside rejected); `just verify` green
+- [ ] 7.3 Prove the per-asset cap fork (within accepted, over rejected); `just verify` green
+
+## 8. Integration checks
+
+- [ ] 8.1 Run the full pipeline on a clean checkout (`just build && just test`) and verify it is green
+- [ ] 8.2 Run the demo script end-to-end on preprod: baseline yield visible, allowed rebalance succeeds, over-cap and unapproved spends blocked, timelocked cap change queued
+
+## Workflow follow-up
+
+- Archive the change once the project's review requirements are satisfied.
+- Verify the archived result folded into `openspec/specs/`.
