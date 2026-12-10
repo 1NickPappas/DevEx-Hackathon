@@ -55,5 +55,18 @@ dao-play: _install
 treasury-assemble: _install
     npx tsx scripts/treasury/assemble.ts
 
+# Govern the treasury's bounds - the on-chain loop where a DAO decision sets the
+# terms. Deploys the library DAO (with our vote fork), OUR `treasury_settings`
+# instance pinned to `propose_auth = Script(<effect hash>)`, and the
+# `treasury_bounds_effect` candidate pinned to the value the poll is about, then
+# runs ONE authorised round: propose -> vote -> tally -> close the poll AND queue
+# the settings `Propose` in one transaction. It reads the queued value back off
+# the chain, waits out the mandatory timelock and applies it, and refuses the
+# unauthorised variants (no winning poll, a foreign withdraw-0, a value other
+# than the pinned one, an early `Apply`). Needs a devnet running
+# (`just -f devnet/Justfile dev`). See scripts/treasury/govern.ts.
+govern: _install
+    npx tsx scripts/treasury/govern.ts
+
 clean:
     @rm -rf node_modules dist
