@@ -16,6 +16,15 @@
 _install:
     @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
 
+# The deploy flows read the compiled on-chain blueprint, and nothing rebuilds
+# it for them: they run `npx tsx ...` directly, so npm's pre-scripts (which do
+# bundle the blueprint) never fire. A stale blueprint *does* deploy - it mints a
+# settings instance whose compiled predicate is the previous code, which then
+# rejects the new datum at launch and reads as a mystery failure. So rebuild first.
+_blueprint:
+    @just -f ../on-chain/Justfile build
+    @npm run --silent bundle-blueprint
+
 # Build the importable library into dist/ (JS + type declarations).
 build: _install
     @npm run --silent build
@@ -52,7 +61,7 @@ dao-play: _install
 # bytes (the point: with reference scripts it stays well under the ledger's
 # 16384-byte limit, where inlining the witnesses does not fit at all). Needs a
 # devnet running (`just -f devnet/Justfile dev`). See scripts/treasury/assemble.ts.
-treasury-assemble: _install
+treasury-assemble: _install _blueprint
     npx tsx scripts/treasury/assemble.ts
 
 # Govern the treasury's bounds - the on-chain loop where a DAO decision sets the
@@ -65,7 +74,7 @@ treasury-assemble: _install
 # unauthorised variants (no winning poll, a foreign withdraw-0, a value other
 # than the pinned one, an early `Apply`). Needs a devnet running
 # (`just -f devnet/Justfile dev`). See scripts/treasury/govern.ts.
-govern: _install
+govern: _install _blueprint
     npx tsx scripts/treasury/govern.ts
 
 clean:

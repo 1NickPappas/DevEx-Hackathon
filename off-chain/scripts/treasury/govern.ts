@@ -89,6 +89,7 @@ import {
   output,
   validity,
 } from "@meshsdk/core";
+import { Crypto, deserializeTx } from "@meshsdk/core-cst";
 
 import { bundledBlueprint, findValidator } from "../../src/contract.js";
 import {
@@ -362,6 +363,22 @@ function decodeSettingsDatum(plutusData: string): SettingsDatum {
 const firstLine = (err: unknown) =>
   String((err as Error)?.message ?? err).split("\n")[0];
 
+/**
+ * The key hashes in a signed transaction's vkey witness set - the keys that
+ * actually signed it. Printed for the permissionless `Apply`, so "no admin
+ * signature" is read off the transaction rather than asserted.
+ */
+async function signerKeyHashes(tx: string): Promise<string[]> {
+  await Crypto.ready();
+  const witnesses = deserializeTx(tx).witnessSet().vkeys();
+  if (!witnesses) return [];
+  return witnesses
+    .values()
+    .map((witness) =>
+      Crypto.Ed25519PublicKey.fromHex(witness.vkey()).hash().hex(),
+    );
+}
+
 /** The script hash MeshJS reports for a failed local evaluation, if any. */
 function failingScript(err: unknown): string | undefined {
   const seen = new Set<unknown>();
@@ -580,11 +597,33 @@ async function main(): Promise<void> {
   ]);
   const effectHash = resolveScriptHash(effect.code, "V3");
 
+  // The permissionless apply authorizer (task 3.4): the terms instance's
+  // `apply_auth` becomes this script, so a post-delay `Apply` needs no admin
+  // key. It takes no settings-policy parameter on purpose - the instance pins
+  // `apply_auth = Script(this hash)`, so this hash must be fixed BEFORE the
+  // instance is minted (naming the instance here would close the hash cycle
+  // 3.1 hit; see `on-chain/lib/treasury/apply.ak`).
+  const applyScript = use("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
+  const applyAuthHash = resolveScriptHash(applyScript.code, "V3");
+  const applyAuth: Credential = { kind: "script", hash: applyAuthHash };
+  const applyAuthorizer = {
+    scriptCbor: applyScript.code,
+    redeemer: mConStr0([]),
+  };
+  // Its withdraw-0 only runs once the reward account exists, and the terms
+  // launch itself presents it (the mint is authorised by `apply_auth`), so it
+  // must be registered first.
+  const applyRegistered = await registerStakeCredential(
+    provider,
+    admin,
+    applyAuthHash,
+  );
+
   const termsSeed = (await admin.wallet.getUtxos())[0];
   const termsScript = use("treasury_settings.spend", [
     outputRefToData(termsSeed.input),
     credentialToData({ kind: "script", hash: effectHash }),
-    credentialToData(keyCred(admin)),
+    credentialToData(applyAuth),
     SETTINGS_TOKEN_NAME,
   ]);
   const termsAddr = settingsScriptAddress(termsScript, NETWORK_ID);
@@ -605,7 +644,8 @@ async function main(): Promise<void> {
       script: termsScript,
       seedUtxo: termsSeed,
       datum: termsDatum,
-      applyAuth: keyCred(admin),
+      applyAuth,
+      authorizer: applyAuthorizer,
       minUtxoLovelace: TERMS_MIN_UTXO,
       networkId: NETWORK_ID,
     }),
@@ -627,6 +667,7 @@ async function main(): Promise<void> {
   }
   console.log(`TreasurySettings (terms) at ${termsAddr}`);
   console.log(`  treasury_bounds_effect pinned to ${effectHash}`);
+  console.log(`  apply_auth = Script(${applyAuthHash}) (treasury_apply, no key)`);
 
   // The winning effect runs as a withdraw-0, so its reward account must exist.
   const effectRegistered = await registerStakeCredential(provider, admin, effectHash);
@@ -634,7 +675,8 @@ async function main(): Promise<void> {
   // withdraw-0, so its reward account must exist too.
   const fixtureRegistered = await registerStakeCredential(provider, admin, stakePolicy);
   console.log(
-    `Stake credentials: effect ${effectRegistered ? "registered" : "already registered"}, ` +
+    `Stake credentials: apply ${applyRegistered ? "registered" : "already registered"}, ` +
+      `effect ${effectRegistered ? "registered" : "already registered"}, ` +
       `fixture ${fixtureRegistered ? "registered" : "already registered"}`,
   );
 
@@ -989,7 +1031,10 @@ async function main(): Promise<void> {
     "treasury_settings.validate_spend -> validate_apply (validity lower bound < next_apply)",
     { purpose: "spend", hash: termsPolicy },
     async (): Promise<PartsInput> => [
-      ...authorizationParts(keyCred(admin), undefined),
+      // The permissionless authorizer's withdraw-0, exactly as the accepting
+      // apply presents it: the refusal below must come from `validate_apply`
+      // (the timelock), not from a missing authorisation.
+      ...authorizationParts(applyAuth, applyAuthorizer),
       spend.plutus({
         utxo: termsUtxo,
         script: termsScript,
@@ -1023,17 +1068,52 @@ async function main(): Promise<void> {
   // 12. The `Apply` after the delay - the counterpart of the gate above. Now
   //     `validFrom >= next_apply`, so the library's own `applyParts` builds it,
   //     and the script accepts: `current := next`, `next`/`next_apply` cleared.
-  const applyHash = await accepted(
-    "Apply after next_apply elapses (current := next, pending cleared)",
-    admin,
+  //
+  //     The authorisation is the `treasury_apply` withdraw-0, NOT a key: this
+  //     transaction is built and paid for by `owner` (never the admin). Its
+  //     signers are read back off the signed transaction and printed, so "no
+  //     admin key needed" is evidence rather than a claim.
+  const applyTx = await buildWith(
+    provider,
+    owner,
     applyParts({
       script: termsScript,
       settingsUtxo: termsUtxo,
       datum: pendingDatum,
       validFrom: await chainNowMs(),
-      applyAuth: keyCred(admin),
+      applyAuth,
+      authorizer: applyAuthorizer,
     }),
   );
+  const applySigned = await owner.wallet.signTx(applyTx, true);
+  const signers = await signerKeyHashes(applySigned);
+  const short = (hash: string) => `${hash.slice(0, 16)}...`;
+  // Non-vacuous: the payer's own inputs demand its signature, so an empty (or
+  // unparsed) witness set must fail the check rather than pass it. "No key
+  // needed" means exactly "the non-admin payer signed and the admin did not".
+  const signedByOwner = signers.includes(owner.keyHash);
+  const signedByAdmin = signers.includes(admin.keyHash);
+  console.log("\nThe post-delay `Apply` needs no key:");
+  console.log(`  built and paid by     : owner (${short(owner.keyHash)})`);
+  console.log(
+    `  tx signers (witnesses): ${signers.map(short).join(", ") || "(none parsed)"}`,
+  );
+  console.log(
+    `  signed by owner       : ${signedByOwner}; admin among signers: ${signedByAdmin}`,
+  );
+  if (!signedByOwner || signedByAdmin) {
+    failed += 1;
+    console.error(
+      "  x the permissionless apply was not signed by exactly the non-admin payer",
+    );
+  } else {
+    passed += 1;
+    console.log(
+      "  v the apply is authorised by the treasury_apply withdraw-0, not the admin key",
+    );
+  }
+  const applyHash = await owner.wallet.submitTx(applySigned);
+  await waitForTx(provider, applyHash);
 
   const appliedUtxo = await scriptOutputOf(provider, applyHash, termsAddr);
   const applied = decodeSettingsDatum(appliedUtxo.output.plutusData!);
