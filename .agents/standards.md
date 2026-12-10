@@ -1,0 +1,63 @@
+# Standards — the commands
+
+The canonical, runnable commands for this repo. Everything is driven by
+[`just`](https://just.systems). Run the aggregated targets from the root; run a
+component's targets with `-f`. High-level guidance lives in [`../AGENTS.md`](../AGENTS.md).
+
+## Aggregated (from the root)
+
+| Command | Does |
+|---|---|
+| `just build` | Build all components (on-chain first, so the blueprint exists) |
+| `just test` | Build the blueprint, then run every component's tests in role order |
+| `just clean` | Remove build artifacts (and `blueprint/plutus.json`) |
+
+`build`, `test`, `clean` are the **only** aggregated targets. `dev` is per-component and is
+never aggregated.
+
+## Per component
+
+```bash
+just -f <dir>/Justfile --list   # list a component's targets
+just -f <dir>/Justfile dev      # long-running mode (only where it exists)
+```
+
+| Component | Build | Test | Dev |
+|---|---|---|---|
+| `on-chain/` — Aiken | `just build-on-chain` | `just test-on-chain` | — |
+| `off-chain/` — MeshJS | `just build-off-chain` | `just test-off-chain` | `just -f off-chain/Justfile dev` |
+| `devnet/` — Yaci DevKit | — | `just test-integration` | `just -f devnet/Justfile dev` |
+| `formal-methods/` — Lean-Blaster | — | `just verify` | — |
+
+## Devnet & DAO
+
+```bash
+just -f devnet/Justfile dev          # start a persistent Yaci devnet; writes INDEXER_URL / YACI_ADMIN_URL into .env
+just -f devnet/Justfile clean        # stop it and clear those .env keys
+just test-integration                # ephemeral devnet: smoke test, then teardown
+just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
+```
+
+## Formal verification (Lean-Blaster)
+
+```bash
+cd formal-methods
+just z3      # install the pinned Z3 4.15.2 (macOS arm64) into ~/.local        [once]
+just deps    # fetch Blaster / PlutusCore / CardanoLedgerApi via lake           [once]
+just verify  # aiken build -u -> encode UPLC to Scripts/*.flat -> lake build
+```
+
+## Aiken UPLC (feeds the formal pipeline)
+
+```bash
+cd on-chain && aiken build -u                                  # dump textual UPLC to artifacts/
+aiken uplc encode --hex artifacts/<module>.<val>.<handler>.uplc # flat hex (what #import_uplc reads)
+```
+
+## Environment
+
+- `CARDANO_NETWORK` in [`.env`](../.env) selects the network (`preview` | `preprod` | `mainnet`);
+  the project ships targeting **preview**.
+- Public networks also need `DEMETER_API_KEY` (Demeter's Blockfrost-compatible API).
+- A local devnet's `dev` writes `INDEXER_URL` / `YACI_ADMIN_URL`; consumers read them and fall
+  back to the public provider when blank. **Never hand-write these keys** (see Golden rule 3).
