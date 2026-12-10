@@ -46,9 +46,12 @@ dao-play: _install
     npx tsx scripts/dao/play.ts
 
 # Assemble the treasury smart wallet on the local Yaci devnet and prove each
-# bound with a real transaction — an in-bounds spend is accepted, and one
-# out-of-bounds spend per bound is rejected by the ledger. Needs a devnet
-# running (`just -f devnet/Justfile dev`). See scripts/treasury/assemble.ts.
+# bound with a real transaction — every bound is attached to ONE wallet by
+# reference script, an in-bounds spend is accepted, and one out-of-bounds spend
+# per bound is rejected by the ledger. Prints the all-bounds spend's size in
+# bytes (the point: with reference scripts it stays well under the ledger's
+# 16384-byte limit, where inlining the witnesses does not fit at all). Needs a
+# devnet running (`just -f devnet/Justfile dev`). See scripts/treasury/assemble.ts.
 treasury-assemble: _install
     npx tsx scripts/treasury/assemble.ts
 

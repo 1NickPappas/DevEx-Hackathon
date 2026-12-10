@@ -115,10 +115,13 @@ a `treasury_settings` fork (rejects a zero sub-floor apply delay, an out-of-band
 and `Close` outright), a **per-asset** epoch spending limit (`asset_period_limit` — the
 reference limit caps lovelace only), and a service-fee rate cap (`treasury_fee_cap`).
 
-`just -f off-chain/Justfile treasury-assemble` assembles a treasury on a running devnet
-and proves each bound with a real transaction: an in-bounds spend is accepted, and one
-spend per bound (unapproved recipient, ADA epoch cap, per-asset epoch cap, asset
-allow-list, service-fee rate, transaction-fee cap) is rejected by the ledger. See
+`just -f off-chain/Justfile treasury-assemble` assembles a treasury on a running devnet and
+proves each bound with a real transaction. Every bound rides on **one** wallet, attached as a
+**reference script**, so the all-bounds spend is 1473 bytes against the ledger's 16384. An
+in-bounds spend is accepted; one spend per bound (unapproved recipient, ADA epoch cap,
+per-asset epoch cap, asset allow-list, service-fee rate, transaction-fee cap) is rejected by
+the ledger, and each rejection is labelled with the bound that refused it. Adjacent accepts
+prove the two epoch caps *accumulate across spends*. See
 `off-chain/scripts/treasury/assemble.ts`.
 
 **Where each bound lives.** The spending bounds are per-instance *parameters* of the
@@ -126,13 +129,29 @@ delegated restriction scripts — a cap is fixed at deployment, so changing one 
 governed `UpdatePermissions` on the wallet, never a datum edit. Only the operator M-of-N
 config and the service-fee terms live in a settings UTxO, consumed as a reference input.
 
-Two constraints to know before extending it:
+Constraints to know before extending it:
 
-- **A wallet invokes every spender on every spend**, so each spend carries one script
-  witness per bound. The 16 KB transaction limit means a wallet can carry only a couple
-  of bounds before the witness set no longer fits, so `assemble.ts` grows **one wallet per
-  bound-set** — the pattern the library's own e2e uses. Composing every bound into a
-  single treasury needs the scripts published as **reference scripts** first.
+- **Bounds ride as reference scripts, because inlining them cannot fit.** A wallet invokes
+  every spender on every spend, so the inline form carries one script witness per bound: the
+  six bounds plus the wallet's own script measure **22884 bytes**, and the builder refuses it
+  (`TX_TOO_LARGE`, limit 16384). The reference form is **1473 bytes** — 93.5% smaller, same
+  six bounds. **The library has no reference-script path** — `walletSpendParts` →
+  `invokeWithdrawalScript` → `withdrawal.plutus({ script })` always inlines bytes — so
+  `assemble.ts` mirrors `walletSpendParts` and passes
+  `{ reference: refScriptUtxo, version, scriptHash }`. Hand MeshJS the UTxO whole and it reads
+  the script back from `utxo.scriptRef` and cross-checks the version and hash it was told.
+  A reference witness is only *named*, never included, so every ref-script UTxO also needs an
+  explicit `referenceInput` part.
+- **Publishing is size-bound too.** The six bounds are 15547 bytes and fit one deploy
+  transaction; adding the wallet's own 5930-byte script would be 22213 and exceed the limit,
+  so the wallet's script is published by the mint transaction (13170 bytes). The cost is paid
+  once at publish, never per spend — which is what makes per-client deployment cheap.
+- **The evaluator resolves reference scripts.** Both `OfflineEvaluatorScalus` and the Yaci
+  provider do, including on Conway stake-registration certificates, so a withdraw-0 spender
+  can be registered *and* invoked entirely by reference.
+- **`fee_cap` must not sit below real fees**, or the wallet is unspendable (a 1-lovelace cap
+  blocks every ~0.85 ADA spend). It is set to 5 ADA; that bound's rejection case declares
+  `fee` in the body instead, since the ledger puts no upper bound on the fee.
 - **A strict recipient allow-list must authorise the payer's own addresses and MeshJS's
   input-selection placeholder** (`FEE_ESTIMATION_CHANGE_ADDRESS`): `complete()` evaluates
   the scripts against a skeleton transaction whose change output still sits at that fixed

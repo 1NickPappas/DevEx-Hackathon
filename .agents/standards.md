@@ -36,7 +36,7 @@ just -f devnet/Justfile dev          # start a persistent Yaci devnet; writes IN
 just -f devnet/Justfile clean        # stop it and clear those .env keys
 just test-integration                # ephemeral devnet: smoke test, then teardown
 just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
-just -f off-chain/Justfile treasury-assemble  # assemble the treasury wallet; prove each bound on-chain
+just -f off-chain/Justfile treasury-assemble  # publish the bounds as reference scripts, put all of them on ONE wallet, prove each on-chain
 ```
 
 ## Formal verification (Lean-Blaster)
