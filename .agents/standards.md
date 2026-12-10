@@ -41,6 +41,30 @@ just -f off-chain/Justfile treasury-assemble  # publish the bounds as reference 
 
 **Never invoke the `yaci-devkit` CLI while a devnet is running** — not even `yaci-devkit --help` or `--version`: every invocation kills the running `yaci-cli` process, and the devnet with it (then the next `up` fails on a held port 10000 until the strays are cleared). To read its options, read the installed package under `$(npm root -g)/@bloxbean/yaci-devkit`; to restart the devnet, use `just -f devnet/Justfile dev` and wait for port 8080.
 
+## Running the flows as tests
+
+The treasury flows *are* the integration suite: each `runX()` records one check per
+assertion, so a single run is both the CLI report and vitest's named tests.
+
+```bash
+npx vitest run                                 # everything (needs a devnet; skips without one)
+npx vitest run tests/treasury/registry.test.ts  # one flow
+npx vitest run -t "above the ADA epoch cap"     # one check (still pays the flow's wall time)
+just -f off-chain/Justfile test-flow registry   # the middle one, as a recipe
+```
+
+The suite is **sequential on purpose** (`fileParallelism: false`, single worker, no
+shuffle): every flow spends from the same faucet account, so concurrent files fail with
+fake UTxO-contention errors. With no devnet reachable the treasury files **skip** rather
+than fail, so `just test` stays honest offline.
+
+Selection is per **flow**. A flow's steps are stateful and ordered — check 20 needs the
+deploy and steps 1..19 — so naming a single check cannot skip the work before it.
+
+A rejection check asserts *which* script refused (`scripts/lib/refusal.ts`), not merely
+that something threw: a fee, sizing, datum-encoding or validity-range error would
+otherwise pass as if a bound had fired.
+
 ## Formal verification (Lean-Blaster)
 
 ```bash
