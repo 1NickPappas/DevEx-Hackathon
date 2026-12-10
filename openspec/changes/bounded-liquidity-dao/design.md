@@ -47,6 +47,7 @@ The treasury is one `smart_wallet` UTxO; each bound is a **withdraw-0 staking sc
 `dao` (stake/proposal/vote + an effect script) is the `propose_auth`/`apply_auth` for the `settings` instance, so a bounds change is a **DAO proposal → winning effect → `Propose` → delay → `Apply`**.
 
 - **Why:** one governance path for every bound, and the mandatory timelock comes from `settings`'s `Propose`/`Apply` split rather than new code.
+- **Wiring, and a hash cycle to avoid:** the settings instance pins `propose_auth = Script(effect_hash)`, so the effect is *not* parameterised by the settings hash — that would be `s ← e ← s`, with no fixed point to deploy (verified: iterating a "deploy, read the hash back, re-apply" order over six rounds does not converge). The effect identifies the settings UTxO among its own inputs instead: the input whose payment credential is a script hash that also mints the one-shot settings token that input carries. An instance mints its token under its own policy, so that pair names it without pinning it. The value-binding is unaffected — the poll is still bound to the exact `expected` value compiled into the effect, which is what makes a vote non-substitutable.
 
 ### D4 — Fork `settings` only for the datum predicate
 

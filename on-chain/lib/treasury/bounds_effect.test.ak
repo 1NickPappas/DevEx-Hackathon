@@ -6,8 +6,9 @@ use aiken/crypto.{ScriptHash}
 use aiken/interval
 use cardano/address.{Script, VerificationKey, from_script}
 use cardano/assets
+use cardano/assets.{PolicyId}
 use cardano/transaction.{
-  InlineDatum, Input, Output, OutputReference, Spend, Transaction, placeholder,
+  InlineDatum, Input, NoDatum, Output, OutputReference, Spend, Transaction, placeholder,
 }
 use contracts_library/dao/types.{
   EndProposal, ProposalDatum, ProposalStatus, ProposalThresholds,
@@ -104,12 +105,14 @@ fn end_r(winner: Option<ScriptHash>) -> Data {
   r
 }
 
-/// A settings continuation: the NFT plus ada, carrying `next`.
-fn settings_output(next: Option<Data>) -> Output {
+/// A settings UTxO: the one-shot NFT under the instance's own policy, at the
+/// instance's own script address. That pair is what the effect self-identifies
+/// it by, so it must be built with the same `policy` in both places.
+fn settings_output_at(policy: PolicyId, next: Option<Data>) -> Output {
   Output {
-    address: from_script(settings_policy),
+    address: from_script(policy),
     value: assets.from_lovelace(2_000_000)
-      |> assets.add(settings_policy, settings_token_name, 1),
+      |> assets.add(policy, settings_token_name, 1),
     datum: InlineDatum(
       settings_types.SettingsDatum { current: expected(), next, next_apply: None },
     ),
@@ -117,13 +120,38 @@ fn settings_output(next: Option<Data>) -> Output {
   }
 }
 
+/// The settings continuation the `Propose` writes.
+fn settings_output(next: Option<Data>) -> Output {
+  settings_output_at(settings_policy, next)
+}
+
+/// The settings UTxO the `Propose` spends — what the effect identifies.
+fn settings_input() -> Input {
+  Input { output_reference: ref(1), output: settings_output_at(settings_policy, None) }
+}
+
+/// A script input that is *not* a settings UTxO: script credential, no NFT
+/// under that policy. The identification must skip it.
+fn foreign_script_input() -> Input {
+  Input {
+    output_reference: ref(2),
+    output: Output {
+      address: from_script(other_hash),
+      value: assets.from_lovelace(5_000_000),
+      datum: NoDatum,
+      reference_script: None,
+    },
+  }
+}
+
 fn closure_tx(
   winner: Option<ScriptHash>,
   outputs: List<Output>,
+  extra_inputs: List<Input>,
 ) -> Transaction {
   Transaction {
     ..placeholder,
-    inputs: [prop_input()],
+    inputs: [prop_input(), ..extra_inputs],
     outputs,
     mint: assets.from_asset(proposal_policy, "PROP", -1),
     withdrawals: [Pair(Script(effect_hash), 0)],
@@ -132,14 +160,15 @@ fn closure_tx(
   }
 }
 
+/// The shape of a legitimate proposal closure: the poll names `effect_hash` and
+/// the transaction changes the settings instance by spending its UTxO.
 fn validate(winner: Option<ScriptHash>, next: Option<Data>) -> Bool {
   authorizes(
     proposal_policy,
     effect_hash,
-    settings_policy,
     settings_token_name,
     expected(),
-    closure_tx(winner, [settings_output(next)]),
+    closure_tx(winner, [settings_output(next)], [settings_input()]),
   )
 }
 
@@ -171,12 +200,59 @@ test rejects_a_decoy_continuation() fail {
   authorizes(
     proposal_policy,
     effect_hash,
-    settings_policy,
     settings_token_name,
     expected(),
     closure_tx(
       Some(effect_hash),
       [settings_output(Some(expected())), settings_output(Some(a_different_value()))],
+      [settings_input()],
+    ),
+  )
+}
+
+// -------------------------------------------- identifying the settings UTxO
+
+test accepts_when_a_foreign_script_input_comes_first() {
+  // A script credential without the NFT under that same policy is not a
+  // settings UTxO: the search must keep looking rather than take the first
+  // script input it sees.
+  authorizes(
+    proposal_policy,
+    effect_hash,
+    settings_token_name,
+    expected(),
+    closure_tx(
+      Some(effect_hash),
+      [settings_output(Some(expected()))],
+      [foreign_script_input(), settings_input()],
+    ),
+  )
+}
+
+test rejects_when_no_settings_utxo_is_spent() fail {
+  // The pinned value is written, but nothing in the transaction identifies a
+  // settings instance — the effect has nothing to authorize.
+  authorizes(
+    proposal_policy,
+    effect_hash,
+    settings_token_name,
+    expected(),
+    closure_tx(Some(effect_hash), [settings_output(Some(expected()))], []),
+  )
+}
+
+test rejects_a_continuation_at_another_instance() fail {
+  // The transaction spends our settings UTxO but writes the continuation at a
+  // different script's address, so the identified instance has no `next`.
+  authorizes(
+    proposal_policy,
+    effect_hash,
+    settings_token_name,
+    expected(),
+    closure_tx(
+      Some(effect_hash),
+      [settings_output_at(other_hash, Some(expected()))],
+      [settings_input()],
     ),
   )
 }
