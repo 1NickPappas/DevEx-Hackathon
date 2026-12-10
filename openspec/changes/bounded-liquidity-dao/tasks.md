@@ -21,7 +21,7 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 - [ ] 3.1 Wire the DAO with the settings instance as `propose_auth`/`apply_auth`; verify an unauthorized bounds change is rejected
 - [x] 3.2 Implement the bounds-change effect script; verify a winning proposal queues the change and it applies only after the mandatory delay
-- [ ] 3.3 Verify the largest-commitment lock: committing to two live proposals locks the max, not the sum (unit test)
+- [x] 3.3 Verify the largest-commitment lock: committing to two live proposals locks the max, not the sum (unit test) — on a 100-token position locked 60 and 30 on two distinct live proposals, a withdrawal of 40 is accepted and 41 refused, which pins the frozen amount to exactly `100 - max(60, 30) = 40` (a summing rule would refuse the first, an ignores-locks rule would accept the second). The library proves the arithmetic (`dao/locks.test.ak`) and the enforcement (`dao/stake/stake.test.ak`), but nothing in our pipeline runs its suite, so `on-chain/lib/treasury/dao_stake_lock.test.ak` pins the discriminating cases through the compiled spend handler
 
 ## 4. Upgradeability registry and adapter (on-chain)
 
