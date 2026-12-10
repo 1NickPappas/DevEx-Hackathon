@@ -14,11 +14,10 @@ on-chain/artifacts/
 # Dependencies
 node_modules/
 
-# Environment
+# Environment — never commit a real .env; the committed templates are
+# `.env.example` (the shared connection keys) and `off-chain/.env.example`.
+.env
 .env.local
-# The off-chain secrets file (MNEMONIC). The root .env is the shared
-# connection seam and is committed.
-off-chain/.env
 
 # IDE
 .idea/

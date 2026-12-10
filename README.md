@@ -20,7 +20,7 @@ DevEx-Hackathon/
 ├── formal-methods/             # Lean-Blaster — proofs of the compiled validators
 ├── blueprint/                  # plutus.json (the on-chain → off-chain contract)
 ├── openspec/                   # Specs and change proposals
-└── .env                        # Shared connection variables
+└── .env.example                # Template for the shared connection variables (.env is gitignored)
 ```
 
 The components compose through a small **interface contract** — the `blueprint/` file and
@@ -51,16 +51,19 @@ targets with `just -f <dir>/Justfile --list`.
 
 ## Network
 
-The active network is set by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which
-every component reads at runtime. This project ships targeting **preview**:
+The active network is set by a single variable — `CARDANO_NETWORK` — which every component
+reads at runtime. It lives in `.env`, a **gitignored** file: copy the committed template
+once, then edit it. This project ships targeting **preview**:
 
 ```bash
-CARDANO_NETWORK=preview
+cp .env.example .env
 ```
 
 To target another network, edit that one line to `preview`, `preprod`, or `mainnet` and
 re-run your component's `just` task. Public networks also require a
-[Demeter](https://demeter.run) API key (`DEMETER_API_KEY`), set alongside it in `.env`.
+[Demeter](https://demeter.run) API key (`DEMETER_API_KEY`), set alongside it in
+`off-chain/.env.local` (see `off-chain/.env.example`). A component that provisions a local
+endpoint writes its connection keys into `.env` for you — never hand-wire them.
 
 ## Where to look
 

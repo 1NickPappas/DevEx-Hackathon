@@ -57,8 +57,9 @@ aiken uplc encode --hex artifacts/<module>.<val>.<handler>.uplc # flat hex (what
 
 ## Environment
 
-- `CARDANO_NETWORK` in [`.env`](../.env) selects the network (`preview` | `preprod` | `mainnet`);
-  the project ships targeting **preview**.
+- `CARDANO_NETWORK` in `.env` selects the network (`preview` | `preprod` | `mainnet`);
+  the project ships targeting **preview**. `.env` is **gitignored** — create it once from
+  the committed template: `cp .env.example .env`.
 - Public networks also need `DEMETER_API_KEY` (Demeter's Blockfrost-compatible API).
 - A local devnet's `dev` writes `INDEXER_URL` / `YACI_ADMIN_URL`; consumers read them and fall
   back to the public provider when blank. **Never hand-write these keys** (see Golden rule 3).
