@@ -157,6 +157,13 @@ const VOTED_RATE_BPS = 250;
 /** A different, admissible value - used for the value-binding rejection. */
 const DECOY_RATE_BPS = 100;
 
+/**
+ * The ceiling `treasury/settings.validate_datum` allows (`max_fee_bps`, 50%).
+ * Used by the fee-terms refusal: the value is admissible, so only the instance's
+ * authorization can refuse it.
+ */
+const CEILING_FEE_BPS = 5_000;
+
 /** The pre-deadline cancel lock our vote fork carries (ms before voting ends). */
 const CANCEL_CUTOFF = 2_000;
 
@@ -723,6 +730,30 @@ async function main(): Promise<void> {
         validFrom: await chainNowMs(),
         proposeAuth: { kind: "script", hash: stakePolicy },
         authorizer: { scriptCbor: ALWAYS_TRUE.cbor, redeemer: mConStr0([]) },
+        applyDelay: APPLY_DELAY,
+      }),
+    admin,
+  );
+
+  // 7b. A `Propose` changing the *fee terms* with no governance behind it: the
+  //     fee rate at the ceiling and the beneficiary rotated to the deployer's
+  //     own key, signed by that key. The value is admissible - `validate_datum`
+  //     accepts it (rate within `max_fee_bps`, well-formed beneficiary), so the
+  //     datum predicate cannot be what refuses it. The terms are not
+  //     key-mutable: the instance pinned `propose_auth = Script(effect_hash)`,
+  //     and a key signature leaves `is_authorized` unsatisfied.
+  await refused(
+    "Propose raising the service fee to the ceiling and paying it to the deployer's key",
+    "treasury_settings.validate_spend -> is_authorized(propose_auth) (a key cannot change the fee terms)",
+    { purpose: "spend", hash: termsPolicy },
+    async () =>
+      proposeParts({
+        script: termsScript,
+        settingsUtxo: termsUtxo,
+        datum: termsDatum,
+        newValue: termsData(APPLY_DELAY, keyCred(admin), CEILING_FEE_BPS),
+        validFrom: await chainNowMs(),
+        proposeAuth: keyCred(admin),
         applyDelay: APPLY_DELAY,
       }),
     admin,

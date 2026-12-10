@@ -1,0 +1,1219 @@
+/**
+ * Deploy the upgradeability registry on a local Yaci devnet and prove that the
+ * liquidity adapter resolves through it, end to end.
+ *
+ * The registry is the module's shape (`contracts_library/upgradeability/
+ * registry.ak`): a `settings` UTxO whose `current` value is a
+ * `Map<own_hash, delegate_hash>`. The adapter
+ * (`treasury_liquidity_adapter.else`, a forced forwarder) is parameterised by
+ * that instance's policy + token name, so *its own script hash is a key* in the
+ * map and nothing else about it changes when the logic is repointed.
+ *
+ * What this run proves, in order:
+ *
+ *  1. **The Close fork cannot host the registry.** `treasury_settings`
+ *     (task 4.1's fork) rejects `Close`, but its datum predicate *and* its
+ *     timelock cast the settings `current` to `TreasurySettings`
+ *     (`apply_delay` + `fee`), while a registry's `current` must decode as the
+ *     Map. A devnet launch of a fork instance carrying a Map datum is refused
+ *     by the fork's own policy - the two required shapes are incompatible.
+ *     The registry is therefore an instance of the **library** `settings`
+ *     validator (what `registry.ak` and the MeshJS registry builders target),
+ *     and its non-brickability comes from the authorizer instead: `apply_auth`
+ *     is our `treasury_apply`, which casts the settled settings redeemer to
+ *     `Apply`, so a `Close` spend can never be authorized (proved below).
+ *
+ *  2. **The registry is launched with its map datum** (`adapter -> v1`), and
+ *     the map is read back off the chain (MeshJS `readRegistry`), not asserted
+ *     from what we sent.
+ *
+ *  3. **Registering the delegate makes the adapter forward to it.** The
+ *     adapter mints its state token and a position is spent through it: both
+ *     purposes are admitted only while the *registered* delegate's withdraw-0
+ *     runs (`forwardMintParts` / `forwardParts` from the library, which check
+ *     the authorizer against the registry entry before wiring anything), and
+ *     the delegate is a real validating logic: a malformed forwarded item is
+ *     refused **by the delegate's script hash**, which a vacuous pass-through
+ *     could not do.
+ *
+ *  4. **An unregistered own-hash is refused on-chain**: a *second* adapter
+ *     instance, parameterised by a second registry whose map is empty, spends
+ *     its UTxO and `validate_forward`'s lookup finds no entry for its own hash
+ *     - the refusal is attributed to that forwarder's script hash. So is a
+ *     registered forwarder whose delegate does not run (an *absent* delegate),
+ *     attributed to the adapter.
+ *
+ *  5. **Repointing the registry is a governed, timelocked change** (settings
+ *     `Propose` -> wait `apply_delay` -> permissionless `Apply`) and it moves
+ *     nothing: the adapter's position UTxO keeps its reference, value and
+ *     datum across the whole change.
+ *
+ *  6. After the repoint, **the new delegate is the one that must run** (its
+ *     withdraw-0 is required, and its schema lands in the position's datum),
+ *     while the old delegate and an unrelated script no longer satisfy the
+ *     adapter.
+ *
+ * The delegate pair is the library's own forced-logic pair
+ * (`counter_logic` -> `counter_logic_stepped`), driven by the library's
+ * counter builders: it is a reference implementation of what a delegate must
+ * do (`delegated_to` + validate every forwarded kind), and its v1 -> v2
+ * ("stepped") schema upgrade is exactly the logic upgrade the registry exists
+ * to serve. A venue-specific logic is task 7.x work; this flow proves the
+ * registry, not the venue.
+ *
+ * > [!NOTE]
+ * > The registry's `propose_auth` here is the deployer key, so this run needs
+ * > no DAO poll. The DAO-authorized wiring (`propose_auth = Script(effect)`,
+ * > the effect pinned to the exact queued value, `am_i_the_winner`) is proven
+ * > for this same settings contract in `scripts/treasury/govern.ts`; the
+ * > effect identifies its settings UTxO by (policy, token) at run time, so it
+ * > does not care which validator hosts the instance - repointing through the
+ * > DAO is the same round with `expected = registryToData(newMap)`.
+ *
+ * Run against a live devnet (`just -f devnet/Justfile dev`):
+ *   just -f off-chain/Justfile registry
+ *   npx tsx scripts/treasury/registry.ts
+ */
+
+import {
+  applyParts,
+  authorizationParts,
+  closeParts,
+  type Credential,
+  credentialToData,
+  launchParts,
+  opaqueRedeemer,
+  outputRefToData,
+  proposalTiming,
+  proposeParts,
+  readRegistry,
+  registeredDelegate,
+  registryToData,
+  type Registry,
+  type ScriptAuthorizer,
+  SETTINGS_TOKEN_NAME,
+  settingsScript,
+  settingsScriptAddress,
+  type SettingsDatum,
+} from "@contracts-library/meshjs";
+import {
+  counterDatumFromUtxo,
+  counterDatumToData,
+  counterLogicScript,
+  counterLogicSteppedScript,
+  counterScriptHash,
+  forwardMintParts,
+  forwardParts,
+  steppedCounterDatumToData,
+  steppedCounterFromUtxo,
+  tickRedeemer,
+} from "@contracts-library/meshjs/examples/upgradeability";
+import {
+  applyParamsToScript,
+  certificate,
+  customNetwork,
+  type Data,
+  deserializeDatum,
+  mConStr0,
+  mint,
+  type PartsInput,
+  type PlutusScript,
+  output,
+  referenceInput,
+  resolveScriptHash,
+  serializePlutusScript,
+  serializeRewardAddress,
+  spend,
+  TxBuilder,
+  type UTxO,
+} from "@meshsdk/core";
+import { Crypto, deserializeTx } from "@meshsdk/core-cst";
+
+import { bundledBlueprint, findValidator } from "../../src/contract.js";
+import {
+  type Account,
+  buildWith,
+  chainNowMs,
+  devnetSlotConfig,
+  fundedAccount,
+  makeProvider,
+  NETWORK_ID,
+  scriptOutputOf,
+  signAndSubmit,
+  STORE_URL,
+  waitForTx,
+  type YaciProvider,
+} from "../lib/devnet.js";
+import { ALWAYS_TRUE } from "../lib/fixtures.js";
+
+// ------------------------------------------------------------------ constants
+
+/**
+ * The registry's timelock. The library's `settings` validator accepts any
+ * value; this is the floor our `treasury_settings` fork enforces (one minute,
+ * `treasury/settings.min_apply_delay`), so the demo stays inside the policy a
+ * real deployment would declare even though this instance is not the fork.
+ */
+const APPLY_DELAY = 60_000;
+
+/** The propose transaction's validity window (ms); it anchors `next_apply`. */
+const PROPOSE_TTL_MS = 15_000;
+
+/** Milliseconds taken past a chain-time boundary before acting. */
+const PHASE_SLACK = 3_000;
+
+/**
+ * Lovelace carried by the registry UTxO. The `Propose` continuation carries the
+ * same value but a larger datum (`next = Some(map)`), so the instance must
+ * start clear of the continuation's min-UTxO - otherwise a would-be refusal
+ * fails earlier on sizing, which proves nothing.
+ */
+const REGISTRY_MIN_LOVELACE = 3_000_000n;
+
+/** Lovelace locked in a forwarded position at the adapter's address. */
+const POSITION_LOVELACE = 5_000_000n;
+
+/** Lovelace paid to the address of the *unregistered* forwarder. */
+const UNREGISTERED_LOVELACE = "5000000";
+
+/**
+ * The counter state token the library's forced logic requires a position to
+ * carry - hex("counter"), the library's `STATE_TOKEN_NAME`.
+ */
+const STATE_TOKEN_NAME = "636f756e746572";
+
+// -------------------------------------------------------------- small helpers
+
+/** The parameterised Plutus V3 script MeshJS expects. */
+function script(code: string): PlutusScript {
+  return { code, version: "V3" };
+}
+
+/** One of our validators, parameterised in Aiken's blueprint order. */
+function use(name: string, params: unknown[]): PlutusScript {
+  if (bundledBlueprint === null) {
+    throw new Error(
+      "No blueprint bundled - run `just -f onchain/Justfile build` first.",
+    );
+  }
+  return script(
+    applyParamsToScript(
+      findValidator(bundledBlueprint, name),
+      params as never,
+      "Mesh",
+    ),
+  );
+}
+
+const keyCred = (account: Account): Credential => ({
+  kind: "key",
+  hash: account.keyHash,
+});
+
+/**
+ * A script credential, the reference the builders' authorization parts take.
+ */
+const scriptCred = (hash: string): Credential => ({ kind: "script", hash });
+
+/** The short form of a 28-byte hash, for logs. */
+const short = (hash: string): string => `${hash.slice(0, 12)}...`;
+
+/** A registry map rendered for logs. */
+function renderRegistry(registry: Registry): string {
+  if (registry.size === 0) return "{} (empty)";
+  return [...registry]
+    .map(([key, value]) => `${short(key)} -> ${short(value)}`)
+    .join(", ");
+}
+
+const firstLine = (err: unknown) =>
+  String((err as Error)?.message ?? err).split("\n")[0];
+
+/** The script hash MeshJS reports for a failed local evaluation, if any. */
+function failingScript(err: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let node: unknown = err;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (node === null || typeof node !== "object" || seen.has(node)) break;
+    seen.add(node);
+    const o = node as Record<string, unknown>;
+    for (const [key, value] of Object.entries(o)) {
+      if (typeof value === "string" && /^[0-9a-f]{56}$/i.test(value)) {
+        return value.toLowerCase();
+      }
+    }
+    node =
+      o.cause ?? (o.details as Record<string, unknown> | undefined)?.cause;
+  }
+  return undefined;
+}
+
+/** A POSIX-ms timestamp as human-readable evidence. */
+const asDate = (ms: number) => new Date(ms).toISOString();
+
+const sleep = (ms: number): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+};
+
+/** Poll until the devnet's chain time reaches `targetMs`. */
+async function waitUntilChainTimeMs(
+  targetMs: number,
+  timeoutMs = 180_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if ((await chainNowMs()) >= targetMs) return;
+    await sleep(1_000);
+  }
+  throw new Error(`devnet did not reach time ${targetMs} within ${timeoutMs}ms`);
+}
+
+/**
+ * Register a script's stake credential. A withdraw-0 from a script is only
+ * valid once its reward account exists, so every delegate (and the registry's
+ * `apply_auth` script) must be registered before it is invoked. A legacy
+ * registration certificate needs no script approval.
+ *
+ * Returns whether this run was the one that registered it: credentials survive
+ * across runs on a devnet that is not reset.
+ */
+async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
+  const slots = await devnetSlotConfig();
+  return new TxBuilder({
+    network: customNetwork({
+      networkId: NETWORK_ID,
+      systemStart: slots.zeroTime,
+      slotLengthMs: slots.slotLength,
+      epochLength: slots.epochLength,
+    }),
+    provider,
+  });
+}
+
+async function registerStakeCredential(
+  provider: YaciProvider,
+  payer: Account,
+  scriptHash: string,
+): Promise<boolean> {
+  try {
+    const builder = await partsBuilder(provider);
+    const { tx } = await builder.build(
+      certificate.legacyStakeRegistration({
+        stake: serializeRewardAddress(scriptHash, true, NETWORK_ID),
+      }),
+      {
+        payer: {
+          changeAddress: payer.address,
+          utxos: await payer.wallet.getUtxos(),
+        },
+      },
+    );
+    const hash = await signAndSubmit(payer, tx);
+    await waitForTx(provider, hash);
+    return true;
+  } catch (err) {
+    if (String((err as Error)?.message ?? err).includes("StakeKeyRegistered")) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------ reading a datum
+
+/**
+ * Canonical form of a MeshJS `Data` node, so the two spellings agree: builders
+ * produce `{ alternative, fields }` with plain numbers and byte strings, while
+ * `deserializeDatum` produces `{ constructor, fields }` with `{ int }` and
+ * `{ bytes }` leaves. (Same helper as `scripts/treasury/govern.ts`.)
+ */
+function norm(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number" || typeof value === "bigint") {
+    return { int: String(value) };
+  }
+  if (typeof value === "string") return { bytes: value.toLowerCase() };
+  const node = value as Record<string, unknown>;
+  const own = (key: string) => (Object.hasOwn(node, key) ? node[key] : undefined);
+  const int = own("int");
+  if (int !== undefined) return { int: String(int) };
+  const bytes = own("bytes");
+  if (bytes !== undefined) return { bytes: String(bytes).toLowerCase() };
+  const ctor = own("constructor") ?? own("alternative");
+  const fields = Array.isArray(node.fields) ? node.fields : [];
+  return { c: ctor === undefined ? null : Number(ctor), f: fields.map(norm) };
+}
+
+const sameData = (a: unknown, b: unknown) =>
+  JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+
+/** The value inside an `Option`, MeshJS-encoded as `Constr 0 []` | `Constr 0 [v]`. */
+function someOf(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return undefined;
+  const node = value as Record<string, unknown>;
+  const ctor = Number(
+    Object.hasOwn(node, "constructor") ? node.constructor : node.alternative,
+  );
+  if (ctor !== 0 || !Array.isArray(node.fields)) return undefined;
+  return node.fields.length === 1 ? node.fields[0] : undefined;
+}
+
+/** An `Int` node (`{ int }`, a number, or a bigint) as a number. */
+function asInt(value: unknown): number | undefined {
+  if (typeof value === "number") return value;
+  if (typeof value === "bigint") return Number(value);
+  if (value !== null && typeof value === "object") {
+    const node = value as Record<string, unknown>;
+    if (Object.hasOwn(node, "int")) return Number(node.int);
+  }
+  return undefined;
+}
+
+/** Decode an inline `SettingsDatum` into `{ current, next, nextApply }`. */
+function decodeSettingsDatum(plutusData: string): SettingsDatum {
+  const d = deserializeDatum<Record<string, unknown>>(plutusData);
+  const fields = Array.isArray(d.fields) ? d.fields : [];
+  const ctor = Number(
+    Object.hasOwn(d, "constructor") ? d.constructor : d.alternative,
+  );
+  if (ctor !== 0 || fields.length !== 3) {
+    throw new Error("settings datum is not Constr 0 [current, next, next_apply]");
+  }
+  const next = someOf(fields[1]);
+  const nextApply = asInt(someOf(fields[2]));
+  return {
+    current: fields[0] as Data,
+    next: (next ?? null) as Data | null,
+    nextApply: nextApply ?? null,
+  };
+}
+
+/**
+ * The key hashes in a signed transaction's vkey witness set - the keys that
+ * actually signed it. Printed for the permissionless `Apply`, so "no registry
+ * key signed it" is read off the transaction rather than asserted.
+ */
+async function signerKeyHashes(tx: string): Promise<string[]> {
+  await Crypto.ready();
+  const witnesses = deserializeTx(tx).witnessSet().vkeys();
+  if (!witnesses) return [];
+  return witnesses
+    .values()
+    .map((witness) => Crypto.Ed25519PublicKey.fromHex(witness.vkey()).hash().hex());
+}
+
+/**
+ * The assets of a UTxO as sorted `unit:quantity` pairs, for comparison: the
+ * indexer's address and transaction endpoints hand back the same `amount` with
+ * different extra fields, so only the unit and quantity are compared.
+ */
+const amountKey = (utxo: UTxO): string =>
+  JSON.stringify(
+    utxo.output.amount.map((a) => `${a.unit}:${a.quantity}`).sort(),
+  );
+
+/** `txHash#outputIndex`, the key the ledger names an input by. */
+const refKey = (ref: { txHash: string; outputIndex: number }): string =>
+  `${ref.txHash.toLowerCase()}#${ref.outputIndex}`;
+
+/**
+ * The continuation `counter_logic_stepped` validates: it reads either counter
+ * shape (the plain datum as step 1) and writes the `Stepped` one, stepping the
+ * count, preserving the owner and tagging the spent reference. The library
+ * exports no builder for this shape, so the parts that carry it are built here.
+ */
+function steppedContinuationFor(utxo: UTxO): Data {
+  const state = steppedCounterFromUtxo(utxo);
+  return steppedCounterDatumToData({
+    count: state.count + state.step,
+    owner: state.owner,
+    prevInput: {
+      txHash: utxo.input.txHash,
+      outputIndex: utxo.input.outputIndex,
+    },
+    step: state.step,
+  });
+}
+
+// ------------------------------------------------------------------- the run
+
+let passed = 0;
+let failed = 0;
+
+async function main(): Promise<void> {
+  const provider = makeProvider();
+  console.log(`Connecting to the Yaci devnet at ${STORE_URL} ...`);
+
+  /**
+   * Build, sign with the payer and submit; the ledger must accept it.
+   */
+  async function accepted(
+    label: string,
+    payer: Account,
+    parts: PartsInput,
+  ): Promise<string> {
+    let hash: string;
+    try {
+      const tx = await buildWith(provider, payer, parts);
+      hash = await signAndSubmit(payer, tx);
+      await waitForTx(provider, hash);
+    } catch (err) {
+      failed += 1;
+      console.error(`  x ${label} - expected ACCEPTED, got: ${firstLine(err)}`);
+      throw err;
+    }
+    console.log(`  v ${label} - accepted (${hash.slice(0, 16)}...)`);
+    passed += 1;
+    return hash;
+  }
+
+  /**
+   * Build, expecting the script layer to refuse it. The devnet harness
+   * evaluates every script locally - the same UPLC the ledger runs - before
+   * submitting, so a refusal surfaces here.
+   *
+   * A refusal only counts when it IS a script refusal that names the script the
+   * check belongs to: sizing, datum encoding or validity-range errors are
+   * incidental, prove nothing about the rule, and are reported as failures.
+   * `purpose` is optional because the evaluator labels a *mint* failure
+   * differently from a spend or a withdrawal; when given, it is checked too.
+   */
+  async function refused(
+    label: string,
+    gate: string,
+    expected: { purpose?: string; hash: string | string[] },
+    build: () => Promise<PartsInput>,
+    payer: Account,
+  ): Promise<void> {
+    let failure: unknown;
+    try {
+      const parts = await build();
+      const tx = await buildWith(provider, payer, parts);
+      // Built, so the local evaluation approved: let the ledger weigh in.
+      await signAndSubmit(payer, tx);
+      failure = undefined;
+    } catch (err) {
+      failure = err;
+    }
+
+    if (failure === undefined) {
+      failed += 1;
+      console.error(`  x ${label} - the transaction was ACCEPTED (expected refusal)`);
+      return;
+    }
+
+    const message = firstLine(failure);
+    const script = failingScript(failure);
+    const purpose = message.split(":")[0];
+    const hashes = Array.isArray(expected.hash) ? expected.hash : [expected.hash];
+    const isScriptFailure = message.includes("script evaluation failed");
+    const names = script !== undefined && hashes.includes(script);
+    const rightPurpose =
+      expected.purpose === undefined || purpose === expected.purpose;
+    if (isScriptFailure && names && rightPurpose) {
+      console.log(`  v ${label}`);
+      console.log(`      refused by: ${gate}`);
+      console.log(`      evaluator:  ${message} [script ${script}]`);
+      passed += 1;
+      return;
+    }
+
+    failed += 1;
+    console.error(
+      `  x ${label} - refused, but NOT by ${expected.purpose ?? "any purpose"} ${hashes.join(" | ")}:`,
+    );
+    console.error(
+      `      ${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
+    );
+  }
+
+  /** A check whose evidence is a value read back off the chain. */
+  function assert(label: string, held: boolean, detail: string): void {
+    if (held) {
+      passed += 1;
+      console.log(`  v ${label}`);
+      console.log(`      ${detail}`);
+    } else {
+      failed += 1;
+      console.error(`  x ${label}`);
+      console.error(`      ${detail}`);
+    }
+  }
+
+  // The deployer (proposes, pays) and an unrelated payer. The apply is
+  // permissionless, so it must not need the deployer's key.
+  const admin = await fundedAccount(provider, [
+    50_000, 50_000, 20_000, 20_000, 20_000, 5_000, 5_000,
+  ]);
+  const owner = await fundedAccount(provider, [10_000, 10_000]);
+  console.log(
+    `admin ${short(admin.keyHash)}, third-party payer ${short(owner.keyHash)}`,
+  );
+
+  // -------------------------------------------- 1. the Close fork cannot host it
+  console.log("\nThe fork's datum shape vs the registry's (task 4.1's fork):");
+
+  const forkSeed = (await admin.wallet.getUtxos())[0];
+  const forkScript = use("treasury_settings.spend", [
+    outputRefToData(forkSeed.input),
+    credentialToData(keyCred(admin)),
+    credentialToData(keyCred(admin)),
+    SETTINGS_TOKEN_NAME,
+  ]);
+  const forkAddr = settingsScriptAddress(forkScript, NETWORK_ID);
+  const forkPolicy = resolveScriptHash(forkScript.code, "V3");
+  // A well-formed registry, so the only thing that can refuse this launch is
+  // the fork's own datum predicate.
+  const fabricated: Registry = new Map([
+    ["aa".repeat(28), "bb".repeat(28)],
+  ]);
+  await refused(
+    "launching a `treasury_settings` instance (the Close fork) with a registry Map datum",
+    "treasury/settings.validate_datum -> `expect settings: TreasurySettings = data` (a Map is not TreasurySettings-shaped)",
+    { hash: forkPolicy },
+    async () =>
+      launchParts({
+        script: forkScript,
+        seedUtxo: forkSeed,
+        datum: {
+          current: registryToData(fabricated),
+          next: null,
+          nextApply: null,
+        },
+        applyAuth: keyCred(admin),
+        minUtxoLovelace: REGISTRY_MIN_LOVELACE,
+        networkId: NETWORK_ID,
+      }),
+    admin,
+  );
+
+  // The registry is hosted on the *library* settings validator (any datum),
+  // with `apply_auth` = our permissionless authorizer, which is also what
+  // refuses `Close` below.
+  const applyScript = use("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
+  const applyAuthHash = resolveScriptHash(applyScript.code, "V3");
+  const applyAuth: Credential = { kind: "script", hash: applyAuthHash };
+  const applyAuthorizer: ScriptAuthorizer = {
+    scriptCbor: applyScript.code,
+    redeemer: mConStr0([]),
+  };
+  const applyRegistered = await registerStakeCredential(
+    provider,
+    admin,
+    applyAuthHash,
+  );
+  console.log(
+    `  server-side: the library settings validator + apply_auth = Script(${short(applyAuthHash)}) ` +
+      `(treasury_apply; registered: ${applyRegistered})`,
+  );
+  console.log(`  (fork instance would live at ${forkAddr})`);
+
+  // ------------------------------------------------- 2. the registry instance
+  const registrySeed = (await admin.wallet.getUtxos())[0];
+  const registryScript = settingsScript({
+    seedUtxo: registrySeed.input,
+    proposeAuth: keyCred(admin),
+    applyAuth,
+    applyDelay: APPLY_DELAY,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  });
+  const registryAddr = settingsScriptAddress(registryScript, NETWORK_ID);
+  const registryPolicy = resolveScriptHash(registryScript.code, "V3");
+
+  // Everything the registry's map names is known before the instance exists:
+  // the instance's own hash depends on its parameters (never on its datum),
+  // and the adapter's hash depends on the instance's policy, so both are fixed
+  // ahead of the launch - no hash cycle.
+  const adapter = use("treasury_liquidity_adapter.else", [
+    registryPolicy,
+    SETTINGS_TOKEN_NAME,
+  ]);
+  const adapterAddr = serializePlutusScript(adapter, undefined, NETWORK_ID).address;
+  const adapterHash = resolveScriptHash(adapter.code, "V3");
+
+  const refs = {
+    settingsPolicy: registryPolicy,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  };
+  const logicV1 = counterLogicScript(refs);
+  const logicV2 = counterLogicSteppedScript(refs);
+  const logicV1Hash = counterScriptHash(logicV1);
+  const logicV2Hash = counterScriptHash(logicV2);
+
+  const launched: Registry = new Map([[adapterHash, logicV1Hash]]);
+  console.log(
+    `\nThe registry (library settings at ${registryAddr}, policy ${short(registryPolicy)}):`,
+  );
+  console.log(`  adapter (key)              : ${adapterHash} at ${adapterAddr}`);
+  console.log(`  registered delegate (value): ${logicV1Hash} (counter_logic / v1)`);
+  console.log(`  reserve delegate           : ${logicV2Hash} (counter_logic_stepped / v2)`);
+
+  const registryHash = await accepted(
+    "launch the registry with its map datum (current = { adapter -> v1 })",
+    admin,
+    launchParts({
+      script: registryScript,
+      seedUtxo: registrySeed,
+      datum: {
+        current: registryToData(launched),
+        next: null,
+        nextApply: null,
+      },
+      applyAuth,
+      authorizer: applyAuthorizer,
+      minUtxoLovelace: REGISTRY_MIN_LOVELACE,
+      networkId: NETWORK_ID,
+    }),
+  );
+  let registryUtxo = await scriptOutputOf(provider, registryHash, registryAddr);
+  {
+    const readBack = readRegistry(registryUtxo);
+    const resolves = registeredDelegate(registryUtxo, adapterHash);
+    assert(
+      "the launched registry carries the map datum, read back off the chain",
+      readBack.size === 1 && readBack.get(adapterHash) === logicV1Hash,
+      `readRegistry(${refKey(registryUtxo.input)}) = { ${renderRegistry(readBack)} }; ` +
+        `registeredDelegate(adapter) = ${short(resolves)}`,
+    );
+  }
+
+  // ------------------------------------------------ the delegates must be able
+  // to run as withdraw-0 at all
+  const logicV1Registered = await registerStakeCredential(
+    provider,
+    admin,
+    logicV1Hash,
+  );
+  const logicV2Registered = await registerStakeCredential(
+    provider,
+    admin,
+    logicV2Hash,
+  );
+  const fixtureHash = ALWAYS_TRUE.hash;
+  const fixtureRegistered = await registerStakeCredential(
+    provider,
+    admin,
+    fixtureHash,
+  );
+  const v1Authorizer: ScriptAuthorizer = {
+    scriptCbor: logicV1.code,
+    redeemer: opaqueRedeemer(),
+  };
+  const v2Authorizer: ScriptAuthorizer = {
+    scriptCbor: logicV2.code,
+    redeemer: opaqueRedeemer(),
+  };
+  console.log(
+    `\nStake credentials registered: v1 ${logicV1Registered}, v2 ${logicV2Registered}, ` +
+      `fixture ${fixtureRegistered}`,
+  );
+
+  // ----------------------------- 3. the adapter forwards to the registered logic
+  console.log("\nRegistration: the adapter forwards to its registered delegate:");
+
+  const genesisHash = await accepted(
+    "adapter mints its state token (genesis) - the registered delegate must run",
+    admin,
+    forwardMintParts({
+      forwarderScript: adapter,
+      logicAuthorizer: v1Authorizer,
+      settingsUtxo: registryUtxo,
+      owner: keyCred(admin),
+      lovelace: POSITION_LOVELACE,
+      networkId: NETWORK_ID,
+    }),
+  );
+  let position = await scriptOutputOf(provider, genesisHash, adapterAddr);
+  {
+    const datum = counterDatumFromUtxo(position);
+    assert(
+      "the forwarded genesis landed: a fresh position at the adapter's address",
+      datum.count === 0 && datum.prevInput === null,
+      `position ${refKey(position.input)} carries ${amountKey(position)} with count 0`,
+    );
+  }
+
+  // The same shape, but with a non-fresh datum: the adapter still admits it
+  // (its registered delegate runs as a withdraw-0), and the *delegate* refuses
+  // it. A vacuous pass-through could not refuse anything.
+  await refused(
+    "forwarded genesis with a non-fresh counter datum",
+    "the registered delegate (counter_logic) -> validate_counter_genesis (count must be 0, prev_input None)",
+    { purpose: "withdrawal", hash: logicV1Hash },
+    async (): Promise<PartsInput> => [
+      ...authorizationParts(scriptCred(logicV1Hash), v1Authorizer),
+      referenceInput({ utxo: registryUtxo }),
+      mint.plutus({
+        script: adapter,
+        redeemer: { data: opaqueRedeemer() },
+        assets: { [STATE_TOKEN_NAME]: 1n },
+      }),
+      output({
+        address: adapterAddr,
+        value: {
+          lovelace: POSITION_LOVELACE,
+          [adapterHash + STATE_TOKEN_NAME]: 1n,
+        },
+        datum: {
+          type: "inline",
+          data: counterDatumToData({
+            count: 1,
+            owner: keyCred(admin),
+            prevInput: null,
+          }),
+        },
+      }),
+    ],
+    admin,
+  );
+
+  const spentAt = refKey(position.input);
+  const tickHash = await accepted(
+    "position spent through the adapter - the registered delegate must run",
+    admin,
+    forwardParts({
+      forwarderScript: adapter,
+      logicAuthorizer: v1Authorizer,
+      forwarderUtxo: position,
+      settingsUtxo: registryUtxo,
+    }),
+  );
+  position = await scriptOutputOf(provider, tickHash, adapterAddr);
+  const ticked = counterDatumFromUtxo(position);
+  const tickedFrom = ticked.prevInput === null ? "(none)" : refKey(ticked.prevInput);
+  assert(
+    "the tick landed the shape the delegate validates (count + 1, prev_input = the spent position)",
+    ticked.count === 1 && tickedFrom === spentAt,
+    `position ${refKey(position.input)} now carries count ${ticked.count}, prev_input ${tickedFrom}`,
+  );
+
+  // A tick whose continuation is NOT `count + 1`: the adapter admits it, the
+  // delegate refuses it - attributed to the delegate's script hash.
+  const malformed = ([
+    ...authorizationParts(scriptCred(logicV1Hash), v1Authorizer),
+    referenceInput({ utxo: registryUtxo }),
+    spend.plutus({
+      utxo: position,
+      script: adapter,
+      redeemer: { data: tickRedeemer() },
+    }),
+    output({
+      address: adapterAddr,
+      value: position.output.amount,
+      datum: {
+        type: "inline",
+        data: counterDatumToData({
+          count: ticked.count + 2,
+          owner: ticked.owner,
+          prevInput: {
+            txHash: position.input.txHash,
+            outputIndex: position.input.outputIndex,
+          },
+        }),
+      },
+    }),
+  ] as unknown as PartsInput);
+  await refused(
+    "forwarded tick whose continuation skips a count",
+    "the registered delegate (counter_logic) -> validate_counter_tick (continuation must add exactly 1)",
+    { purpose: "withdrawal", hash: logicV1Hash },
+    async () => malformed,
+    admin,
+  );
+
+  // ----------------------------------- 4. unregistered own-hash / absent delegate
+  console.log("\nThe adapter's gates (each must be refused, and by what):");
+
+  // A forwarder's own hash must be IN the registry it reads. This second
+  // registry is the same `settings` shape with an empty map, and a second
+  // adapter instance is parameterised by it - so its own hash is absent from
+  // the ONLY registry it can read (its own), and `validate_forward`'s lookup
+  // finds nothing. (Our adapter's compiled program is byte-identical to the
+  // library's `counter_forwarder`, so a second *instance* is the only way to
+  // hold a forwarder whose own hash a registry does not map.)
+  const registry2Seed = (await admin.wallet.getUtxos())[0];
+  const registry2Script = settingsScript({
+    seedUtxo: registry2Seed.input,
+    proposeAuth: keyCred(admin),
+    applyAuth: keyCred(admin),
+    applyDelay: APPLY_DELAY,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  });
+  const registry2Addr = settingsScriptAddress(registry2Script, NETWORK_ID);
+  const registry2Policy = resolveScriptHash(registry2Script.code, "V3");
+  const adapter2 = use("treasury_liquidity_adapter.else", [
+    registry2Policy,
+    SETTINGS_TOKEN_NAME,
+  ]);
+  const adapter2Addr = serializePlutusScript(
+    adapter2,
+    undefined,
+    NETWORK_ID,
+  ).address;
+  const adapter2Hash = resolveScriptHash(adapter2.code, "V3");
+  const emptyRegistry: Registry = new Map();
+  const registry2Hash = await accepted(
+    "launch a second registry whose map is empty (nothing maps the second adapter)",
+    admin,
+    launchParts({
+      script: registry2Script,
+      seedUtxo: registry2Seed,
+      datum: {
+        current: registryToData(emptyRegistry),
+        next: null,
+        nextApply: null,
+      },
+      applyAuth: keyCred(admin),
+      minUtxoLovelace: REGISTRY_MIN_LOVELACE,
+      networkId: NETWORK_ID,
+    }),
+  );
+  const registry2Utxo = await scriptOutputOf(
+    provider,
+    registry2Hash,
+    registry2Addr,
+  );
+  console.log(
+    `  second registry ${registry2Addr} maps nothing; second adapter (own hash ${short(adapter2Hash)}) at ${adapter2Addr}`,
+  );
+  assert(
+    "the second registry is empty and neither registry maps the second adapter's own hash",
+    readRegistry(registry2Utxo).size === 0 &&
+      !readRegistry(registry2Utxo).has(adapter2Hash) &&
+      !readRegistry(registryUtxo).has(adapter2Hash),
+    `readRegistry(second) = ${renderRegistry(readRegistry(registry2Utxo))}; ` +
+      `readRegistry(first) = { ${renderRegistry(readRegistry(registryUtxo))} }`,
+  );
+
+  const fundedHash = await accepted(
+    "fund the address of a forwarder whose own hash is NOT in its registry",
+    admin,
+    [
+      output({
+        address: adapter2Addr,
+        value: [{ unit: "lovelace", quantity: UNREGISTERED_LOVELACE }],
+      }),
+    ] as unknown as PartsInput,
+  );
+  const unregisteredUtxo = await scriptOutputOf(
+    provider,
+    fundedHash,
+    adapter2Addr,
+  );
+  await refused(
+    "spend through a forwarder whose own hash its registry does not map",
+    "forward.validate_forward -> registry.lookup (the map has no entry for this own hash: the entry check aborts before the invocation check)",
+    { purpose: "spend", hash: adapter2Hash },
+    async (): Promise<PartsInput> => [
+      referenceInput({ utxo: registry2Utxo }),
+      spend.plutus({
+        utxo: unregisteredUtxo,
+        script: adapter2,
+        redeemer: { data: opaqueRedeemer() },
+      }),
+      output({
+        address: adapter2Addr,
+        value: unregisteredUtxo.output.amount,
+      }),
+    ],
+    admin,
+  );
+
+  // The registry DOES map the adapter, but the mapped delegate does not run:
+  // `delegate_invoked` returns False.
+  await refused(
+    "spend the position through the adapter with no delegate withdraw-0 (absent delegate)",
+    "treasury_liquidity_adapter -> validate_forward -> delegate_invoked (the registered delegate does not run)",
+    { purpose: "spend", hash: adapterHash },
+    async (): Promise<PartsInput> => [
+      referenceInput({ utxo: registryUtxo }),
+      spend.plutus({
+        utxo: position,
+        script: adapter,
+        redeemer: { data: opaqueRedeemer() },
+      }),
+      output({
+        address: adapterAddr,
+        value: position.output.amount,
+        datum: {
+          type: "inline",
+          data: counterDatumToData({
+            count: ticked.count + 1,
+            owner: ticked.owner,
+            prevInput: {
+              txHash: position.input.txHash,
+              outputIndex: position.input.outputIndex,
+            },
+          }),
+        },
+      }),
+    ],
+    admin,
+  );
+
+  // The registry must never be brickable: closing it burns its one-shot NFT
+  // for good. Its `apply_auth` is `treasury_apply`, whose `authorizes` casts
+  // the settled settings redeemer to `Apply` - so a `Close` can never be
+  // authorized, whether or not a key signs it.
+  await refused(
+    "Close the registry instance (burns its NFT; must be impossible)",
+    "treasury_apply.withdraw -> treasury/apply.authorizes (a `Close` settings redeemer is not `Apply`)",
+    { purpose: "withdrawal", hash: applyAuthHash },
+    async () =>
+      closeParts({
+        script: registryScript,
+        settingsUtxo: registryUtxo,
+        applyAuth,
+        authorizer: applyAuthorizer,
+      }),
+    admin,
+  );
+
+  // The library's own builder refuses to wire a delegate that is not the
+  // registry's current entry, so a stale registry is a clear error rather than
+  // a rejected transaction.
+  try {
+    forwardParts({
+      forwarderScript: adapter,
+      logicAuthorizer: v2Authorizer,
+      forwarderUtxo: position,
+      settingsUtxo: registryUtxo,
+    });
+    console.log("  i the library's forwardParts wired the not-yet-registered v2 (unexpected)");
+  } catch (err) {
+    console.log(
+      `  i the library's forwardParts refuses the not-yet-registered delegate: "${firstLine(err).slice(0, 120)}"`,
+    );
+  }
+
+  // ------------------------------------------- 5. repoint the registry (governed)
+  console.log("\nRepointing the registry (Propose -> timelock -> Apply):");
+
+  const repointed: Registry = new Map([[adapterHash, logicV2Hash]]);
+  const positionBefore = {
+    key: refKey(position.input),
+    amount: amountKey(position),
+    datum: position.output.plutusData,
+    count: counterDatumFromUtxo(position).count,
+  };
+  console.log(
+    `  the adapter's position to keep: ${positionBefore.key} (count ${positionBefore.count}); ` +
+      `neither the Propose nor the Apply touches it`,
+  );
+
+  const proposeValidFrom = await chainNowMs();
+  const timing = proposalTiming({
+    validFrom: proposeValidFrom,
+    applyDelay: APPLY_DELAY,
+    ttlMs: PROPOSE_TTL_MS,
+  });
+  const proposeHash = await accepted(
+    `repoint: Propose { adapter -> v2 } (deployer key; next_apply ${asDate(timing.nextApply)})`,
+    admin,
+    proposeParts({
+      script: registryScript,
+      settingsUtxo: registryUtxo,
+      datum: {
+        current: registryToData(launched),
+        next: null,
+        nextApply: null,
+      },
+      newValue: registryToData(repointed),
+      validFrom: proposeValidFrom,
+      proposeAuth: keyCred(admin),
+      applyDelay: APPLY_DELAY,
+      ttlMs: PROPOSE_TTL_MS,
+    }),
+  );
+  registryUtxo = await scriptOutputOf(provider, proposeHash, registryAddr);
+  const queued = decodeSettingsDatum(registryUtxo.output.plutusData!);
+  {
+    const currentStillV1 = readRegistry(registryUtxo).get(adapterHash) === logicV1Hash;
+    const pendingIsV2 = sameData(queued.next, registryToData(repointed));
+    const pendingAhead = queued.nextApply === timing.nextApply;
+    assert(
+      "the repoint is queued, not live: current untouched, next = the new map",
+      currentStillV1 && pendingIsV2 && pendingAhead,
+      `current = { ${renderRegistry(readRegistry(registryUtxo))} }; ` +
+        `next = { adapter -> ${short(logicV2Hash)} }; next_apply ${asDate(queued.nextApply ?? 0)}`,
+    );
+  }
+  console.log(
+    `  the change opens at ${asDate(queued.nextApply ?? 0)}; waiting out the timelock on chain ...`,
+  );
+  const waitStarted = Date.now();
+  await waitUntilChainTimeMs((queued.nextApply ?? 0) + PHASE_SLACK, 300_000);
+  const waitedMs = Date.now() - waitStarted;
+
+  // The apply is built and paid for by `owner`, never the deployer: the
+  // authorisation is the `treasury_apply` withdraw-0, not a key. Its signers
+  // are read back off the signed transaction, so "no registry key needed" is
+  // evidence rather than a claim.
+  const applyTx = await buildWith(
+    provider,
+    owner,
+    applyParts({
+      script: registryScript,
+      settingsUtxo: registryUtxo,
+      datum: {
+        current: registryToData(launched),
+        next: registryToData(repointed),
+        nextApply: queued.nextApply,
+      },
+      validFrom: await chainNowMs(),
+      applyAuth,
+      authorizer: applyAuthorizer,
+    }),
+  );
+  const applySigned = await owner.wallet.signTx(applyTx, true);
+  const signers = await signerKeyHashes(applySigned);
+  const signedByOwner = signers.includes(owner.keyHash);
+  const signedByAdmin = signers.includes(admin.keyHash);
+  assert(
+    "the post-delay Apply needs no key: paid by the third party, not the deployer",
+    signedByOwner && !signedByAdmin,
+    `signers ${signers.map(short).join(", ") || "(none parsed)"} (deployer signed: ${signedByAdmin})`,
+  );
+  const applyHash = await owner.wallet.submitTx(applySigned);
+  await waitForTx(provider, applyHash);
+  console.log(`  v the Apply landed (${applyHash.slice(0, 16)}...)`);
+
+  registryUtxo = await scriptOutputOf(provider, applyHash, registryAddr);
+  const applied = readRegistry(registryUtxo);
+  assert(
+    "the repointed lookup resolves: the registry now maps the adapter to v2",
+    applied.size === 1 && applied.get(adapterHash) === logicV2Hash &&
+      registeredDelegate(registryUtxo, adapterHash) === logicV2Hash,
+    `readRegistry(${refKey(registryUtxo.input)}) = { ${renderRegistry(applied)} } ` +
+      `(waited ${(waitedMs / 1_000).toFixed(1)}s)`,
+  );
+
+  // The position must be exactly where it was: the repoint moved only the
+  // registry UTxO. A fresh read of the adapter's *unspent* outputs finds it by
+  // its own reference, and the next check spends that very reference, so the
+  // ledger confirms it was never moved either.
+  const reread = (await provider.fetchAddressUTxOs(adapterAddr)).find(
+    (u) => refKey(u.input) === positionBefore.key,
+  );
+  assert(
+    "repointing moved no UTxO: the adapter's position is still unspent, value and datum intact",
+    reread !== undefined &&
+      amountKey(reread) === positionBefore.amount &&
+      reread.output.plutusData === positionBefore.datum,
+    `${positionBefore.key} still carries ${positionBefore.amount} with the same datum ` +
+      `(and the next check spends exactly that reference)`,
+  );
+
+  // --------------------------------- 6. the new delegate is the one that runs
+  console.log("\nAfter the repoint, the NEW delegate is the one that must run:");
+
+  // v2 reads either counter shape and writes `Stepped`; the library has no
+  // builder for that continuation, so the parts that carry it are built here.
+  const steppedFrom = refKey(position.input);
+  const nextCount = steppedCounterFromUtxo(position).count + 1;
+  const steppedHash = await accepted(
+    "position spent through the adapter - the NEW delegate must run",
+    admin,
+    [
+      ...authorizationParts(scriptCred(logicV2Hash), v2Authorizer),
+      referenceInput({ utxo: registryUtxo }),
+      spend.plutus({
+        utxo: position,
+        script: adapter,
+        redeemer: { data: tickRedeemer() },
+      }),
+      output({
+        address: adapterAddr,
+        value: position.output.amount,
+        datum: { type: "inline", data: steppedContinuationFor(position) },
+      }),
+    ] as unknown as PartsInput,
+  );
+  position = await scriptOutputOf(provider, steppedHash, adapterAddr);
+  {
+    let oldShapeRejected = false;
+    try {
+      counterDatumFromUtxo(position);
+    } catch {
+      oldShapeRejected = true;
+    }
+    const stepped = steppedCounterFromUtxo(position);
+    const steppedFromTag =
+      stepped.prevInput === null ? "(none)" : refKey(stepped.prevInput);
+    assert(
+      "the new logic ran: the position's datum is now the `Stepped` shape",
+      oldShapeRejected &&
+        stepped.count === nextCount &&
+        stepped.step === 1 &&
+        steppedFromTag === steppedFrom,
+      `position ${refKey(position.input)}: count ${stepped.count}, step ${stepped.step}, ` +
+        `prev_input ${steppedFromTag} (the plain shape no longer decodes)`,
+    );
+  }
+
+  // The old delegate's withdraw-0, and an unrelated script that always
+  // approves: neither satisfies the adapter any more. The always-approving one
+  // cannot fail on its own, so the refusal is unambiguously the adapter's.
+  await refused(
+    "the OLD delegate's withdraw-0 no longer satisfies the adapter",
+    "treasury_liquidity_adapter -> delegate_invoked (the registry now names v2) / counter_logic -> delegated_to (nothing is delegated to it)",
+    { hash: [adapterHash, logicV1Hash] },
+    async (): Promise<PartsInput> => [
+      ...authorizationParts(scriptCred(logicV1Hash), v1Authorizer),
+      referenceInput({ utxo: registryUtxo }),
+      spend.plutus({
+        utxo: position,
+        script: adapter,
+        redeemer: { data: tickRedeemer() },
+      }),
+      output({
+        address: adapterAddr,
+        value: position.output.amount,
+        datum: { type: "inline", data: steppedContinuationFor(position) },
+      }),
+    ],
+    admin,
+  );
+
+  await refused(
+    "an unrelated script's withdraw-0 does not satisfy the adapter either",
+    "treasury_liquidity_adapter -> delegate_invoked (only the registered delegate does)",
+    { purpose: "spend", hash: adapterHash },
+    async (): Promise<PartsInput> => [
+      ...authorizationParts(scriptCred(fixtureHash), {
+        scriptCbor: ALWAYS_TRUE.cbor,
+        redeemer: mConStr0([]),
+      }),
+      referenceInput({ utxo: registryUtxo }),
+      spend.plutus({
+        utxo: position,
+        script: adapter,
+        redeemer: { data: tickRedeemer() },
+      }),
+      output({
+        address: adapterAddr,
+        value: position.output.amount,
+        datum: { type: "inline", data: steppedContinuationFor(position) },
+      }),
+    ],
+    admin,
+  );
+
+  // The registry survived the Close attempt and still holds the repointed map.
+  const still: Registry = readRegistry(registryUtxo);
+  assert(
+    "the registry is still live after the Close attempt and still maps the adapter to v2",
+    still.get(adapterHash) === logicV2Hash,
+    `readRegistry(${refKey(registryUtxo.input)}) = { ${renderRegistry(still)} }`,
+  );
+
+  console.log(`\n${passed} checks passed, ${failed} failed.`);
+  if (failed > 0) process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
