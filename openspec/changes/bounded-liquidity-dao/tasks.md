@@ -2,11 +2,11 @@
 
 ## 1. Fork the library contracts (on-chain)
 
-- [ ] 1.1 Fork `settings` with a `validate_datum` predicate rejecting a zero-second `apply_delay` and an unbounded spending cap; verify with `aiken check` unit tests (a valid datum accepted, both degenerate cases rejected)
-- [ ] 1.2 Fork the DAO vote validator with a configurable pre-deadline cancel cutoff; verify with unit tests (cancel before the cutoff accepted, inside rejected)
-- [ ] 1.3 Add a per-asset epoch spending-limit withdrawal script (forked from `lovelace_spending_period_limit_logic`) keyed on policy id + asset name; verify with unit tests (within cap accepted, over rejected)
-- [ ] 1.4 Add a minimal admin withdrawal script forwarding to the DAO's authorization; verify it authorizes only when the DAO approves and rejects otherwise
-- [ ] 1.5 Verify the forks compile and their tests pass together: `just test-on-chain` green
+- [x] 1.1 Fork `settings` with a `validate_datum` predicate rejecting a zero-second `apply_delay` and an unbounded spending cap; verify with `aiken check` unit tests (a valid datum accepted, both degenerate cases rejected)
+- [x] 1.2 Fork the DAO vote validator with a configurable pre-deadline cancel cutoff; verify with unit tests (cancel before the cutoff accepted, inside rejected)
+- [x] 1.3 Add a per-asset epoch spending-limit withdrawal script (forked from `lovelace_spending_period_limit_logic`) keyed on policy id + asset name; verify with unit tests (within cap accepted, over rejected)
+- [x] 1.4 Add a minimal admin withdrawal script forwarding to the DAO's authorization; verify it authorizes only when the DAO approves and rejects otherwise
+- [x] 1.5 Verify the forks compile and their tests pass together: `just test-on-chain` green
 
 ## 2. Wire the treasury and its bounds (on-chain)
 
