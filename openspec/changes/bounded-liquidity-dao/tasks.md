@@ -57,7 +57,7 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 ## 8. Formal verification of the forks
 
-- [ ] 8.1 Prove the settings datum predicate (a valid datum accepted, zero/sub-floor `apply_delay` and an out-of-band fee rate rejected) with Lean-Blaster; `just verify` green
+- [x] 8.1 Prove the settings datum predicate (a valid datum accepted, zero/sub-floor `apply_delay` and an out-of-band fee rate rejected) with Lean-Blaster; `just verify` green — `Formal/Treasury/Settings/Datum.lean` proves `sane_datum_accepts`, `sub_floor_delay_rejects`, `zero_delay_rejects` and `out_of_band_rate_rejects` against the compiled `mint` handler, cross-checked with `aiken uplc eval`
 - [ ] 8.2 Prove the cancel-cutoff fork (before accepted, inside rejected); `just verify` green
 - [x] 8.3 Prove the per-asset cap fork (within accepted, over rejected); `just verify` green — `Formal/Treasury/AssetPeriodLimit/Cap.lean` proves `within_cap_accepts`, `over_cap_rejects` and `params_zero_interval_rejects` against the compiled `withdraw` handler, cross-checked with `aiken uplc eval`
 

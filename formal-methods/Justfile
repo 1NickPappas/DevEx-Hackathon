@@ -60,7 +60,7 @@ flats: build
 	shopt -s nullglob
 	for f in {{artifacts}}/*.mint.uplc; do
 	  base="$(basename "$f" .mint.uplc)"; module="${base%%.*}"
-	  case "$module" in dao_smoke) ;; *) continue ;; esac
+	  case "$module" in dao_smoke|treasury_settings) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_mint.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_mint.flat"
 	done
