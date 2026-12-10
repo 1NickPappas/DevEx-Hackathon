@@ -63,7 +63,7 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 ## 9. Integration checks
 
-- [ ] 9.1 Run the full pipeline on a clean checkout (`just build && just test`) and verify it is green
+- [x] 9.1 Run the full pipeline on a clean checkout (`just build && just test`) and verify it is green — verified in a fresh `git clone` into an empty directory: `just build` green, then `just test` green (55 on-chain checks, off-chain unit tests + the devnet integration round-trip, and all 12 formal theorems re-discharged from scratch) in 442s. Most of that is compiling the Lean toolchain dependencies and re-running every SMT proof, since `.lake/`, `Scripts/` and `on-chain/artifacts/` are gitignored and carry no trusted cache
 - [ ] 9.2 Run the demo script end-to-end on preprod: baseline yield visible, allowed rebalance succeeds, over-cap and unapproved spends blocked, timelocked cap change queued, fee charged
 
 ## Workflow follow-up

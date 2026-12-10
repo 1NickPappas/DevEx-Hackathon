@@ -52,8 +52,14 @@ Cross-check a proof against Aiken's own interpreter on the same compiled handler
 and the same `Data` — `(con unit ())` means the context is accepted:
 
 ```bash
-cd ../on-chain && aiken uplc eval artifacts/<module>.<validator>.withdraw.uplc <params...> <ctx>
+cd ../on-chain && aiken uplc eval artifacts/<module>.<validator>.<purpose>.uplc <params...> <ctx>
 ```
+
+The **first** run in a fresh clone takes minutes rather than seconds: `.lake/`
+(Lean deps *and* the build cache), `Scripts/*.flat` and `on-chain/artifacts/` are
+all gitignored, so the clone compiles the Lean toolchain dependencies and
+re-discharges every SMT goal from scratch. `blasterProven` carries no proof term,
+so this is deliberate: nothing checked in is ever trusted as "already proven".
 
 ## Aiken UPLC (feeds the formal pipeline)
 
