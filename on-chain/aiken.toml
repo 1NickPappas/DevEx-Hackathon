@@ -15,4 +15,11 @@ name = "aiken-lang/stdlib"
 version = "v4.0.0"
 source = "github"
 
+# Reusable DAO / Settings / upgradeability validation logic (IOG ContractsLibrary).
+# Beta, unaudited; pin and bump in lockstep with @contracts-library/meshjs off-chain.
+[[dependencies]]
+name = "input-output-hk/contracts-library-aiken"
+version = "v0.2.0"
+source = "github"
+
 [config]
