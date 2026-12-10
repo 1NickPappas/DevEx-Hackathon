@@ -6,10 +6,20 @@ dist/
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
 
+# Plutus blueprint: produced by `just build`, removed by `just clean`, and
+# optional to consumers (AGENTS.md golden rule 2). Never commit it.
+/blueprint/plutus.json
+/on-chain/plutus.json
+
 # Formal-methods (Lean + UPLC) build outputs
 .lake/
 formal-methods/Scripts/
 on-chain/artifacts/
+
+# Yaci DevKit runtime output — devnet logs and the CLI's shell history file.
+.yaci-devnet.log
+yaci-cli.history
+logs/
 
 # Dependencies
 node_modules/
@@ -18,6 +28,9 @@ node_modules/
 # `.env.example` (the shared connection keys) and `off-chain/.env.example`.
 .env
 .env.local
+
+# Local investigation notes (working documents, not part of the build)
+/INVESTIGATIONS.md
 
 # IDE
 .idea/
