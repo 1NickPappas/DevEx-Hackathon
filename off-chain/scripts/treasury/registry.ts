@@ -3,31 +3,47 @@
  * liquidity adapter resolves through it, end to end.
  *
  * The registry is the module's shape (`contracts_library/upgradeability/
- * registry.ak`): a `settings` UTxO whose `current` value is a
- * `Map<own_hash, delegate_hash>`. The adapter
- * (`treasury_liquidity_adapter.else`, a forced forwarder) is parameterised by
- * that instance's policy + token name, so *its own script hash is a key* in the
- * map and nothing else about it changes when the logic is repointed.
+ * registry.ak`): a settings UTxO whose `current` value is a
+ * `Map<own_hash, delegate_hash>`, hosted by OUR fork of the library `settings`
+ * multivalidator (`treasury_registry_settings`, task 4.5). The fork exists for
+ * three things the library validator cannot give:
+ *
+ *  - its datum predicate **is** `registry.decode_registry` plus "every key is a
+ *    28-byte hash", so a governed value no forwarder could decode can never
+ *    become `current` (the library's predicate is a stub);
+ *  - the timelock is a **deployment parameter** - a registry's `current` is a
+ *    bare map with nowhere to carry a delay - floored at `min_apply_delay`
+ *    (60_000 ms) and checked at mint, so a governed `Apply` can never shorten
+ *    it;
+ *  - `Close` is refused in code, so the instance cannot be bricked even if its
+ *    `apply_auth` were ever wired to something that would admit a `Close`.
+ *
+ * The adapter (`treasury_liquidity_adapter.else`, a forced forwarder) is
+ * parameterised by the instance's policy + token name, so *its own script hash
+ * is a key* in the map and nothing else about it changes when the logic is
+ * repointed.
  *
  * What this run proves, in order:
  *
- *  1. **The Close fork cannot host the registry.** `treasury_settings`
- *     (task 4.1's fork) rejects `Close`, but its datum predicate *and* its
- *     timelock cast the settings `current` to `TreasurySettings`
- *     (`apply_delay` + `fee`), while a registry's `current` must decode as the
- *     Map. A devnet launch of a fork instance carrying a Map datum is refused
- *     by the fork's own policy - the two required shapes are incompatible.
- *     The registry is therefore an instance of the **library** `settings`
- *     validator (what `registry.ak` and the MeshJS registry builders target),
- *     and its non-brickability comes from the authorizer instead: `apply_auth`
- *     is our `treasury_apply`, which casts the settled settings redeemer to
- *     `Apply`, so a `Close` spend can never be authorized (proved below).
+ *  1. **The registry is launched with its map datum** (`adapter -> v1`) by the
+ *     fork's mint, and the map is read back off the chain (MeshJS
+ *     `readRegistry`), not asserted from what we sent. (The bounds fork,
+ *     `treasury_settings`, is also probed: its predicate is `TreasurySettings`-
+ *     shaped, so it refuses a registry map - which is why 4.5 added this fork.)
  *
- *  2. **The registry is launched with its map datum** (`adapter -> v1`), and
- *     the map is read back off the chain (MeshJS `readRegistry`), not asserted
- *     from what we sent.
+ *  2. **An undecodable governed value never becomes `current`.** A `Propose`
+ *     whose `next` is `I(0)` (and one whose map has a 20-byte key) is refused
+ *     at the Propose boundary by the fork's predicate - `validate_propose`
+ *     calls `validate_datum(next)` before the value is ever queued - so after
+ *     the refusal `current` is unchanged and nothing is pending. A normal
+ *     forwarder spend still works afterwards.
  *
- *  3. **Registering the delegate makes the adapter forward to it.** The
+ *  3. **The deployment floor holds.** A launch whose validator parameter
+ *     declares `apply_delay < 60_000` is refused by that instance's mint,
+ *     attributed to its policy hash (mint is the only moment a compile-time
+ *     parameter can be checked).
+ *
+ *  4. **Registering the delegate makes the adapter forward to it.** The
  *     adapter mints its state token and a position is spent through it: both
  *     purposes are admitted only while the *registered* delegate's withdraw-0
  *     runs (`forwardMintParts` / `forwardParts` from the library, which check
@@ -36,22 +52,23 @@
  *     refused **by the delegate's script hash**, which a vacuous pass-through
  *     could not do.
  *
- *  4. **An unregistered own-hash is refused on-chain**: a *second* adapter
+ *  5. **An unregistered own-hash is refused on-chain**: a *second* adapter
  *     instance, parameterised by a second registry whose map is empty, spends
  *     its UTxO and `validate_forward`'s lookup finds no entry for its own hash
  *     - the refusal is attributed to that forwarder's script hash. So is a
  *     registered forwarder whose delegate does not run (an *absent* delegate),
  *     attributed to the adapter.
  *
- *  5. **Repointing the registry is a governed, timelocked change** (settings
- *     `Propose` -> wait `apply_delay` -> permissionless `Apply`) and it moves
- *     nothing: the adapter's position UTxO keeps its reference, value and
- *     datum across the whole change.
+ *  6. **Repointing the registry is a governed, timelocked change** (settings
+ *     `Propose` -> wait the deployed `apply_delay` -> permissionless `Apply`)
+ *     and it moves nothing: the adapter's position UTxO keeps its reference,
+ *     value and datum across the whole change.
  *
- *  6. After the repoint, **the new delegate is the one that must run** (its
+ *  7. After the repoint, **the new delegate is the one that must run** (its
  *     withdraw-0 is required, and its schema lands in the position's datum),
  *     while the old delegate and an unrelated script no longer satisfy the
- *     adapter.
+ *     adapter. `Close` is refused - by the fork's code on an instance whose
+ *     `apply_auth` is a key, and by `treasury_apply` on the live one.
  *
  * The delegate pair is the library's own forced-logic pair
  * (`counter_logic` -> `counter_logic_stepped`), driven by the library's
@@ -61,14 +78,10 @@
  * to serve. A venue-specific logic is task 7.x work; this flow proves the
  * registry, not the venue.
  *
- * > [!NOTE]
- * > The registry's `propose_auth` here is the deployer key, so this run needs
- * > no DAO poll. The DAO-authorized wiring (`propose_auth = Script(effect)`,
- * > the effect pinned to the exact queued value, `am_i_the_winner`) is proven
- * > for this same settings contract in `scripts/treasury/govern.ts`; the
- * > effect identifies its settings UTxO by (policy, token) at run time, so it
- * > does not care which validator hosts the instance - repointing through the
- * > DAO is the same round with `expected = registryToData(newMap)`.
+ * The registry's `propose_auth` in this run is the deployer key, so no DAO poll
+ * is needed; the DAO-authorized wiring (`propose_auth = Script(effect)`, the
+ * effect pinned to the queued value, `am_i_the_winner`) is `govern`'s round on
+ * this same settings protocol, with `expected = registryToData(newMap)`.
  *
  * Run against a live devnet (`just -f devnet/Justfile dev`):
  *   just -f off-chain/Justfile registry
@@ -92,8 +105,6 @@ import {
   type Registry,
   type ScriptAuthorizer,
   SETTINGS_TOKEN_NAME,
-  settingsScript,
-  settingsScriptAddress,
   type SettingsDatum,
 } from "@contracts-library/meshjs";
 import {
@@ -149,10 +160,10 @@ import { ALWAYS_TRUE } from "../lib/fixtures.js";
 // ------------------------------------------------------------------ constants
 
 /**
- * The registry's timelock. The library's `settings` validator accepts any
- * value; this is the floor our `treasury_settings` fork enforces (one minute,
- * `treasury/settings.min_apply_delay`), so the demo stays inside the policy a
- * real deployment would declare even though this instance is not the fork.
+ * The registry's timelock, passed to the fork as a validator parameter (the
+ * datum has nowhere to carry one). `treasury/registry_settings.validate_deployment`
+ * floors it at `min_apply_delay` = 60_000 ms *at mint*, so this is also the
+ * smallest admissible value - and a launch below it is refused (checked below).
  */
 const APPLY_DELAY = 60_000;
 
@@ -552,8 +563,14 @@ async function main(): Promise<void> {
     `admin ${short(admin.keyHash)}, third-party payer ${short(owner.keyHash)}`,
   );
 
-  // -------------------------------------------- 1. the Close fork cannot host it
-  console.log("\nThe fork's datum shape vs the registry's (task 4.1's fork):");
+  // ------------------------------- why the registry has a fork of its own
+  // The bounds terms instance (task 4.1's `treasury_settings`) is a *different*
+  // settings shape: its predicate and timelock cast `current` to
+  // `TreasurySettings` (apply_delay + fee). A registry's `current` is a bare
+  // map, which that fork refuses - so 4.5 added `treasury_registry_settings`,
+  // whose predicate is the registry decoder. The probe keeps that distinction
+  // on the record; the rest of the run rides the registry fork.
+  console.log("\nTwo settings shapes (the bounds fork refuses a registry map):");
 
   const forkSeed = (await admin.wallet.getUtxos())[0];
   const forkScript = use("treasury_settings.spend", [
@@ -562,7 +579,6 @@ async function main(): Promise<void> {
     credentialToData(keyCred(admin)),
     SETTINGS_TOKEN_NAME,
   ]);
-  const forkAddr = settingsScriptAddress(forkScript, NETWORK_ID);
   const forkPolicy = resolveScriptHash(forkScript.code, "V3");
   // A well-formed registry, so the only thing that can refuse this launch is
   // the fork's own datum predicate.
@@ -570,7 +586,7 @@ async function main(): Promise<void> {
     ["aa".repeat(28), "bb".repeat(28)],
   ]);
   await refused(
-    "launching a `treasury_settings` instance (the Close fork) with a registry Map datum",
+    "launch a `treasury_settings` (bounds terms) instance with a registry Map datum",
     "treasury/settings.validate_datum -> `expect settings: TreasurySettings = data` (a Map is not TreasurySettings-shaped)",
     { hash: forkPolicy },
     async () =>
@@ -589,9 +605,9 @@ async function main(): Promise<void> {
     admin,
   );
 
-  // The registry is hosted on the *library* settings validator (any datum),
-  // with `apply_auth` = our permissionless authorizer, which is also what
-  // refuses `Close` below.
+  // The registry is an instance of OUR fork, with `apply_auth` = the
+  // permissionless authorizer (as in `govern.ts`), which is a second reason a
+  // `Close` can never be authorised (the fork's code refuses it too).
   const applyScript = use("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
   const applyAuthHash = resolveScriptHash(applyScript.code, "V3");
   const applyAuth: Credential = { kind: "script", hash: applyAuthHash };
@@ -605,21 +621,33 @@ async function main(): Promise<void> {
     applyAuthHash,
   );
   console.log(
-    `  server-side: the library settings validator + apply_auth = Script(${short(applyAuthHash)}) ` +
+    `  server-side: treasury_registry_settings + apply_auth = Script(${short(applyAuthHash)}) ` +
       `(treasury_apply; registered: ${applyRegistered})`,
   );
-  console.log(`  (fork instance would live at ${forkAddr})`);
 
-  // ------------------------------------------------- 2. the registry instance
+  // ------------------------------------------------- 1. the registry instance
+  // Our fork's parameters, in Aiken order: the one-shot seed, the two
+  // credentials, the deployment timelock (a validator parameter, so it cannot
+  // be shortened by a governed `Apply`), then the NFT name. All three handlers
+  // are one program, so the same parameters go into each purpose's entry.
   const registrySeed = (await admin.wallet.getUtxos())[0];
-  const registryScript = settingsScript({
-    seedUtxo: registrySeed.input,
-    proposeAuth: keyCred(admin),
-    applyAuth,
-    applyDelay: APPLY_DELAY,
-    settingsTokenName: SETTINGS_TOKEN_NAME,
-  });
-  const registryAddr = settingsScriptAddress(registryScript, NETWORK_ID);
+  const registryParams = [
+    outputRefToData(registrySeed.input),
+    credentialToData(keyCred(admin)),
+    credentialToData(applyAuth),
+    APPLY_DELAY,
+    SETTINGS_TOKEN_NAME,
+  ];
+  const registryScript = use("treasury_registry_settings.spend", registryParams);
+  const registryMintScript = use(
+    "treasury_registry_settings.mint",
+    registryParams,
+  );
+  const registryAddr = serializePlutusScript(
+    registryScript,
+    undefined,
+    NETWORK_ID,
+  ).address;
   const registryPolicy = resolveScriptHash(registryScript.code, "V3");
 
   // Everything the registry's map names is known before the instance exists:
@@ -644,7 +672,7 @@ async function main(): Promise<void> {
 
   const launched: Registry = new Map([[adapterHash, logicV1Hash]]);
   console.log(
-    `\nThe registry (library settings at ${registryAddr}, policy ${short(registryPolicy)}):`,
+    `\nThe registry (treasury_registry_settings at ${registryAddr}, policy ${short(registryPolicy)}):`,
   );
   console.log(`  adapter (key)              : ${adapterHash} at ${adapterAddr}`);
   console.log(`  registered delegate (value): ${logicV1Hash} (counter_logic / v1)`);
@@ -654,7 +682,7 @@ async function main(): Promise<void> {
     "launch the registry with its map datum (current = { adapter -> v1 })",
     admin,
     launchParts({
-      script: registryScript,
+      script: registryMintScript,
       seedUtxo: registrySeed,
       datum: {
         current: registryToData(launched),
@@ -678,6 +706,98 @@ async function main(): Promise<void> {
         `registeredDelegate(adapter) = ${short(resolves)}`,
     );
   }
+
+  // ------------------------- 2. an undecodable governed value never lands
+  console.log(
+    "\nThe fork's predicate: a value no forwarder could decode must never become `current`:",
+  );
+
+  // `validate_propose` calls the fork's `validate_datum` on the *proposed*
+  // value, so an undecodable value is refused before it is ever queued: the
+  // `Apply` path is unreachable because there is nothing pending to apply.
+  const liveDatum: SettingsDatum = {
+    current: registryToData(launched),
+    next: null,
+    nextApply: null,
+  };
+  await refused(
+    "Propose a `next` value that is not a map at all (`I(0)`)",
+    "treasury_registry_settings.validate_spend -> validate_propose -> validate_datum(next) (the predicate is registry.decode_registry)",
+    { purpose: "spend", hash: registryPolicy },
+    async () =>
+      proposeParts({
+        script: registryScript,
+        settingsUtxo: registryUtxo,
+        datum: liveDatum,
+        newValue: 0, // MeshJS encodes a bare number as `I(0)`: not a map
+        validFrom: await chainNowMs(),
+        proposeAuth: keyCred(admin),
+        applyDelay: APPLY_DELAY,
+      }),
+    admin,
+  );
+  await refused(
+    "Propose a map whose key is 20 bytes, not a 28-byte validator hash",
+    "treasury_registry_settings.validate_datum -> list.all(dict.keys(map), key.length == 28)",
+    { purpose: "spend", hash: registryPolicy },
+    async () =>
+      proposeParts({
+        script: registryScript,
+        settingsUtxo: registryUtxo,
+        datum: liveDatum,
+        newValue: registryToData(
+          new Map([["ab".repeat(20), "cd".repeat(28)]]),
+        ),
+        validFrom: await chainNowMs(),
+        proposeAuth: keyCred(admin),
+        applyDelay: APPLY_DELAY,
+      }),
+    admin,
+  );
+  {
+    const after = readRegistry(registryUtxo);
+    const pending = decodeSettingsDatum(registryUtxo.output.plutusData!);
+    assert(
+      "refused before queueing: current unchanged and nothing pending, so no Apply could install it",
+      after.get(adapterHash) === logicV1Hash &&
+        pending.next === null &&
+        pending.nextApply === null,
+      `readRegistry = { ${renderRegistry(after)} }; next = ` +
+        (pending.next === null ? "None" : "Some") +
+        ` (both Proposes were refused, so there is nothing for an Apply to install)`,
+    );
+  }
+
+  // ------------------------------ 3. the deployment floor is enforced at mint
+  const floorSeed = (await admin.wallet.getUtxos())[0];
+  const floorParams = [
+    outputRefToData(floorSeed.input),
+    credentialToData(keyCred(admin)),
+    credentialToData(keyCred(admin)),
+    APPLY_DELAY - 30_000,
+    SETTINGS_TOKEN_NAME,
+  ];
+  const floorScript = use("treasury_registry_settings.mint", floorParams);
+  const floorPolicy = resolveScriptHash(floorScript.code, "V3");
+  await refused(
+    "deploy a registry declaring a 30_000 ms timelock (below min_apply_delay)",
+    "treasury/registry_settings.validate_deployment (mint: the only moment a compile-time parameter can be checked)",
+    { purpose: "mint", hash: floorPolicy },
+    async () =>
+      launchParts({
+        script: floorScript,
+        seedUtxo: floorSeed,
+        datum: {
+          current: registryToData(new Map()),
+          next: null,
+          nextApply: null,
+        },
+        applyAuth: keyCred(admin),
+        minUtxoLovelace: REGISTRY_MIN_LOVELACE,
+        networkId: NETWORK_ID,
+      }),
+    admin,
+  );
 
   // ------------------------------------------------ the delegates must be able
   // to run as withdraw-0 at all
@@ -771,7 +891,7 @@ async function main(): Promise<void> {
 
   const spentAt = refKey(position.input);
   const tickHash = await accepted(
-    "position spent through the adapter - the registered delegate must run",
+    "a normal forwarded spend still works (the registered delegate must run)",
     admin,
     forwardParts({
       forwarderScript: adapter,
@@ -827,21 +947,33 @@ async function main(): Promise<void> {
   console.log("\nThe adapter's gates (each must be refused, and by what):");
 
   // A forwarder's own hash must be IN the registry it reads. This second
-  // registry is the same `settings` shape with an empty map, and a second
+  // registry is another instance of our fork with an empty map (the predicate
+  // admits an empty map on purpose: a registry is born empty), and a second
   // adapter instance is parameterised by it - so its own hash is absent from
   // the ONLY registry it can read (its own), and `validate_forward`'s lookup
   // finds nothing. (Our adapter's compiled program is byte-identical to the
   // library's `counter_forwarder`, so a second *instance* is the only way to
-  // hold a forwarder whose own hash a registry does not map.)
+  // hold a forwarder whose own hash a registry does not map.) This instance
+  // also has `apply_auth = key`, which is what makes the `Close` probe below
+  // unambiguous: the fork's own code is the only thing that can refuse it.
   const registry2Seed = (await admin.wallet.getUtxos())[0];
-  const registry2Script = settingsScript({
-    seedUtxo: registry2Seed.input,
-    proposeAuth: keyCred(admin),
-    applyAuth: keyCred(admin),
-    applyDelay: APPLY_DELAY,
-    settingsTokenName: SETTINGS_TOKEN_NAME,
-  });
-  const registry2Addr = settingsScriptAddress(registry2Script, NETWORK_ID);
+  const registry2Params = [
+    outputRefToData(registry2Seed.input),
+    credentialToData(keyCred(admin)),
+    credentialToData(keyCred(admin)),
+    APPLY_DELAY,
+    SETTINGS_TOKEN_NAME,
+  ];
+  const registry2Script = use("treasury_registry_settings.spend", registry2Params);
+  const registry2MintScript = use(
+    "treasury_registry_settings.mint",
+    registry2Params,
+  );
+  const registry2Addr = serializePlutusScript(
+    registry2Script,
+    undefined,
+    NETWORK_ID,
+  ).address;
   const registry2Policy = resolveScriptHash(registry2Script.code, "V3");
   const adapter2 = use("treasury_liquidity_adapter.else", [
     registry2Policy,
@@ -858,7 +990,7 @@ async function main(): Promise<void> {
     "launch a second registry whose map is empty (nothing maps the second adapter)",
     admin,
     launchParts({
-      script: registry2Script,
+      script: registry2MintScript,
       seedUtxo: registry2Seed,
       datum: {
         current: registryToData(emptyRegistry),
@@ -921,6 +1053,23 @@ async function main(): Promise<void> {
     admin,
   );
 
+  // `Close` is refused by the fork's code, not only by the authorizer: this
+  // instance's `apply_auth` is a key, so the library's `validate_close` would
+  // have been satisfied by a signature - the fork's `Close -> fail` is the only
+  // thing standing in the way, and it is attributed to the fork's policy.
+  await refused(
+    "Close a registry instance whose apply_auth is a key (the fork's code must refuse)",
+    "treasury/registry_settings.validate_spend -> `Close -> fail`",
+    { hash: registry2Policy },
+    async () =>
+      closeParts({
+        script: registry2Script,
+        settingsUtxo: registry2Utxo,
+        applyAuth: keyCred(admin),
+      }),
+    admin,
+  );
+
   // The registry DOES map the adapter, but the mapped delegate does not run:
   // `delegate_invoked` returns False.
   await refused(
@@ -954,13 +1103,15 @@ async function main(): Promise<void> {
   );
 
   // The registry must never be brickable: closing it burns its one-shot NFT
-  // for good. Its `apply_auth` is `treasury_apply`, whose `authorizes` casts
-  // the settled settings redeemer to `Apply` - so a `Close` can never be
-  // authorized, whether or not a key signs it.
+  // for good. Two independent gates refuse it - the fork's code
+  // (`Close -> fail`) and `apply_auth = treasury_apply`, whose `authorizes`
+  // casts the settled settings redeemer to `Apply`. Both fail in this
+  // transaction and the evaluator names one of them, so either attribution is
+  // evidence that a `Close` cannot happen.
   await refused(
-    "Close the registry instance (burns its NFT; must be impossible)",
-    "treasury_apply.withdraw -> treasury/apply.authorizes (a `Close` settings redeemer is not `Apply`)",
-    { purpose: "withdrawal", hash: applyAuthHash },
+    "Close the live registry instance (burns its NFT; must be impossible)",
+    "treasury_registry_settings `Close -> fail` / treasury_apply.authorizes (a `Close` redeemer is not `Apply`)",
+    { hash: [registryPolicy, applyAuthHash] },
     async () =>
       closeParts({
         script: registryScript,
