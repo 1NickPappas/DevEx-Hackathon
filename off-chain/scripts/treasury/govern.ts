@@ -117,6 +117,7 @@ import {
   type Report,
 } from "../lib/checks.js";
 import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
+import { attributeRefusal, firstLine } from "../lib/refusal.js";
 
 // ------------------------------------------------------------------ constants
 
@@ -376,9 +377,6 @@ function decodeSettingsDatum(plutusData: string): SettingsDatum {
   };
 }
 
-const firstLine = (err: unknown) =>
-  String((err as Error)?.message ?? err).split("\n")[0];
-
 /**
  * The key hashes in a signed transaction's vkey witness set - the keys that
  * actually signed it. Printed for the permissionless `Apply`, so "no admin
@@ -393,25 +391,6 @@ async function signerKeyHashes(tx: string): Promise<string[]> {
     .map((witness) =>
       Crypto.Ed25519PublicKey.fromHex(witness.vkey()).hash().hex(),
     );
-}
-
-/** The script hash MeshJS reports for a failed local evaluation, if any. */
-function failingScript(err: unknown): string | undefined {
-  const seen = new Set<unknown>();
-  let node: unknown = err;
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (node === null || typeof node !== "object" || seen.has(node)) break;
-    seen.add(node);
-    const o = node as Record<string, unknown>;
-    for (const [key, value] of Object.entries(o)) {
-      if (typeof value === "string" && /^[0-9a-f]{56}$/i.test(value)) {
-        return value.toLowerCase();
-      }
-    }
-    node =
-      o.cause ?? (o.details as Record<string, unknown> | undefined)?.cause;
-  }
-  return undefined;
 }
 
 // ------------------------------------------------------------------- the run
@@ -474,14 +453,11 @@ export async function runGovern(): Promise<Report> {
       return;
     }
 
-    const message = firstLine(failure);
-    const script = failingScript(failure);
-    const purpose = message.split(":")[0];
-    const isScriptFailure = message.includes("script evaluation failed");
-    if (isScriptFailure && purpose === expected.purpose && script === expected.hash) {
+    const refusal = attributeRefusal(failure, expected);
+    if (refusal.matched) {
       checks.pass(
         label,
-        `refused by: ${gate}\nevaluator:  ${message} [script ${script}]`,
+        `refused by: ${gate}\nevaluator:  ${refusal.message} [script ${refusal.script}]`,
       );
       return;
     }
@@ -489,7 +465,7 @@ export async function runGovern(): Promise<Report> {
     checks.fail(
       label,
       `refused, but NOT by ${expected.purpose} ${expected.hash}:\n` +
-        `${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
+        `${refusal.message}${refusal.script === undefined ? " (no script hash reported)" : ` [script ${refusal.script}]`}`,
     );
   }
 

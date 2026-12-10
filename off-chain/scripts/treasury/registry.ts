@@ -165,6 +165,7 @@ import {
   type Report,
 } from "../lib/checks.js";
 import { ALWAYS_TRUE } from "../lib/fixtures.js";
+import { attributeRefusal, firstLine } from "../lib/refusal.js";
 
 // ------------------------------------------------------------------ constants
 
@@ -244,28 +245,6 @@ function renderRegistry(registry: Registry): string {
   return [...registry]
     .map(([key, value]) => `${short(key)} -> ${short(value)}`)
     .join(", ");
-}
-
-const firstLine = (err: unknown) =>
-  String((err as Error)?.message ?? err).split("\n")[0];
-
-/** The script hash MeshJS reports for a failed local evaluation, if any. */
-function failingScript(err: unknown): string | undefined {
-  const seen = new Set<unknown>();
-  let node: unknown = err;
-  for (let depth = 0; depth < 5; depth += 1) {
-    if (node === null || typeof node !== "object" || seen.has(node)) break;
-    seen.add(node);
-    const o = node as Record<string, unknown>;
-    for (const [key, value] of Object.entries(o)) {
-      if (typeof value === "string" && /^[0-9a-f]{56}$/i.test(value)) {
-        return value.toLowerCase();
-      }
-    }
-    node =
-      o.cause ?? (o.details as Record<string, unknown> | undefined)?.cause;
-  }
-  return undefined;
 }
 
 /** A POSIX-ms timestamp as human-readable evidence. */
@@ -520,18 +499,12 @@ export async function runRegistry(): Promise<Report> {
       return;
     }
 
-    const message = firstLine(failure);
-    const script = failingScript(failure);
-    const purpose = message.split(":")[0];
+    const refusal = attributeRefusal(failure, expected);
     const hashes = Array.isArray(expected.hash) ? expected.hash : [expected.hash];
-    const isScriptFailure = message.includes("script evaluation failed");
-    const names = script !== undefined && hashes.includes(script);
-    const rightPurpose =
-      expected.purpose === undefined || purpose === expected.purpose;
-    if (isScriptFailure && names && rightPurpose) {
+    if (refusal.matched) {
       checks.pass(
         label,
-        `refused by: ${gate}\nevaluator:  ${message} [script ${script}]`,
+        `refused by: ${gate}\nevaluator:  ${refusal.message} [script ${refusal.script}]`,
       );
       return;
     }
@@ -539,7 +512,7 @@ export async function runRegistry(): Promise<Report> {
     checks.fail(
       label,
       `refused, but NOT by ${expected.purpose ?? "any purpose"} ${hashes.join(" | ")}:\n` +
-        `${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
+        `${refusal.message}${refusal.script === undefined ? " (no script hash reported)" : ` [script ${refusal.script}]`}`,
     );
   }
 
