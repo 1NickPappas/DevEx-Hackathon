@@ -32,6 +32,13 @@ build: _install
 test: _install
     @npm run --silent test
 
+# Run ONE treasury flow as its vitest file (flow selection = file selection):
+#   just -f off-chain/Justfile test-flow registry
+# The flow names are assemble, govern and registry. Same devnet and blueprint
+# prerequisites as the CLI recipes below.
+test-flow flow: _install _blueprint
+    npx vitest run tests/treasury/{{flow}}.test.ts
+
 # Status: show the loaded blueprint and whether the env is ready for txs.
 dev: _install
     npm run start

@@ -29,6 +29,8 @@
  * Run against a live devnet (`just -f devnet/Justfile dev`):
  *   npx tsx scripts/treasury/assemble.ts
  */
+import { pathToFileURL } from "node:url";
+
 import {
   applyParamsToScript,
   type Asset,
@@ -88,6 +90,13 @@ import {
   waitForTx,
   type YaciProvider,
 } from "../lib/devnet.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report,
+} from "../lib/checks.js";
 import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
 
 const ADA = 1_000_000n;
@@ -123,9 +132,6 @@ const REF_SCRIPT_COIN = "50000000";
 const WALLET_MIN_COIN = 5_000_000n;
 /** Label of the wallet's continuation output, which the redeemers point at. */
 const WALLET_OUTPUT = "wallet";
-
-let passed = 0;
-let failed = 0;
 
 // --------------------------------------------------------------- asset helpers
 
@@ -484,8 +490,10 @@ function outputPart(address: string, lovelace: bigint): PartsInput {
   } as unknown as PartsInput;
 }
 
-async function main(): Promise<void> {
-  const provider = makeProvider();
+export async function runAssemble(): Promise<Report> {
+  const checks = new Checks();
+  try {
+    const provider = makeProvider();
   console.log(`Connecting to the devnet ...`);
   const admin = await fundedAccount(provider);
   const memberA = await fundedAccount(provider, [2_000]);
@@ -801,27 +809,27 @@ async function main(): Promise<void> {
 
   console.log(`\nAll bounds on one wallet @ ${wallet.address}`);
 
-  await expectRejected("an unapproved recipient", () =>
+  await expectRejected(checks, "an unapproved recipient", () =>
     planSpend(ctx, wallet, { to: stranger.enterpriseAddress, ada: 2n * ADA }),
   );
-  await expectRejected("above the ADA epoch cap", () =>
+  await expectRejected(checks, "above the ADA epoch cap", () =>
     planSpend(ctx, wallet, { to: venue.enterpriseAddress, ada: ADA_CAP + 5n * ADA }),
   );
-  await expectRejected("an asset outside the allow-list", () =>
+  await expectRejected(checks, "an asset outside the allow-list", () =>
     planSpend(ctx, wallet, {
       to: venue.enterpriseAddress,
       ada: 2n * ADA,
       token: 5n,
     }),
   );
-  await expectRejected("above the per-asset epoch cap", () =>
+  await expectRejected(checks, "above the per-asset epoch cap", () =>
     planSpend(ctx, wallet, {
       to: venue.enterpriseAddress,
       ada: 5n * ADA,
       usdcx: BigInt(USDCX_CAP + 500),
     }),
   );
-  await expectRejected("a service fee above the community rate", () =>
+  await expectRejected(checks, "a service fee above the community rate", () =>
     planSpend(ctx, wallet, {
       to: service.enterpriseAddress,
       ada: 2n * ADA,
@@ -831,14 +839,14 @@ async function main(): Promise<void> {
   // The fee is declared in the body: the ledger puts no upper bound on it, and
   // a real fee above 5 ADA cannot fit in 16384 bytes, so this is the only way
   // to drive the cap out of band with a spendable transaction.
-  await expectRejected("a transaction fee above the cap", () =>
+  await expectRejected(checks, "a transaction fee above the cap", () =>
     planSpend(ctx, wallet, {
       to: venue.enterpriseAddress,
       ada: 2n * ADA,
       declaredFee: TX_FEE_CAP + 1n,
     }),
   );
-  await expectRejected("below the M-of-N floor (one signature)", () =>
+  await expectRejected(checks, "below the M-of-N floor (one signature)", () =>
     planSpend(ctx, wallet, {
       to: venue.enterpriseAddress,
       ada: 2n * ADA,
@@ -846,7 +854,7 @@ async function main(): Promise<void> {
     }),
   );
   // A settings UTxO that is not this wallet's config cannot supply the floor.
-  await expectRejected("a foreign settings UTxO for the M-of-N floor", () =>
+  await expectRejected(checks, "a foreign settings UTxO for the M-of-N floor", () =>
     planSpend(ctx, wallet, {
       to: venue.enterpriseAddress,
       ada: 2n * ADA,
@@ -862,6 +870,7 @@ async function main(): Promise<void> {
 
   const first = await planSpend(ctx, wallet, inBounds);
   await expectAccepted(
+    checks,
     ctx,
     wallet,
     "an in-bounds spend (allow-listed, under both epoch caps)",
@@ -874,6 +883,7 @@ async function main(): Promise<void> {
     usdcx: 200n,
   });
   await expectAccepted(
+    checks,
     ctx,
     wallet,
     "a payout with a service fee inside the community rate",
@@ -888,6 +898,7 @@ async function main(): Promise<void> {
     usdcx: 100n,
   });
   await expectAccepted(
+    checks,
     ctx,
     wallet,
     "a further in-bounds spend (both epoch caps accumulate)",
@@ -895,17 +906,22 @@ async function main(): Promise<void> {
   );
   // And now the accumulated total is what bites: this spend is under the ADA cap
   // on its own, but not on top of the three already charged this period.
-  await expectRejected("above the ADA epoch cap once earlier spends are charged", () =>
+  await expectRejected(checks, "above the ADA epoch cap once earlier spends are charged", () =>
     planSpend(ctx, wallet, { to: venue.enterpriseAddress, ada: 5n * ADA }),
   );
 
-  console.log("");
-  console.log(`${passed} held, ${failed} did not`);
   console.log(
     `All-bounds spend: ${first.tx.length / 2} bytes with reference scripts ` +
       `(ledger limit ${MAX_TX_BYTES}); inlined: ${inlined}`,
   );
-  if (failed > 0) process.exit(1);
+  } catch (err) {
+    return {
+      flow: "assemble",
+      checks: checks.checks,
+      error: describeError(err),
+    };
+  }
+  return { flow: "assemble", checks: checks.checks };
 }
 
 // --------------------------------------------------------------------- spends
@@ -1040,6 +1056,7 @@ async function measureInlined(
 
 /** Build, sign and submit, expecting the ledger to accept the transaction. */
 async function expectAccepted(
+  checks: Checks,
   ctx: Context,
   wallet: Wallet,
   label: string,
@@ -1050,17 +1067,18 @@ async function expectAccepted(
   await waitForTx(ctx.provider, hash);
   wallet.state = plan.next;
   wallet.utxo = await scriptOutputOf(ctx.provider, hash, wallet.address);
-  console.log(
-    `  v ${label} - accepted (${hash.slice(0, 16)}..., ${plan.tx.length / 2} bytes, ` +
+  checks.pass(
+    label,
+    `accepted (${hash.slice(0, 16)}..., ${plan.tx.length / 2} bytes, ` +
       `${Number(plan.fee) / 1_000_000} ADA fee; ${Number(wallet.state.ada) / 1_000_000} ADA ` +
       `and ${wallet.state.usdcx} USDCx charged)`,
   );
-  passed += 1;
   return hash;
 }
 
 /** Build, expecting the ledger to reject the transaction. */
 async function expectRejected(
+  checks: Checks,
   label: string,
   build: () => Promise<SpendPlan>,
 ): Promise<void> {
@@ -1068,15 +1086,28 @@ async function expectRejected(
     await build();
   } catch (err) {
     const message = String((err as Error)?.message ?? err).split("\n")[0];
-    console.log(`  v ${label} - rejected (${message.slice(0, 90)})`);
-    passed += 1;
+    checks.pass(label, `rejected (${message.slice(0, 90)})`);
     return;
   }
-  console.error(`  x ${label} - the transaction was ACCEPTED`);
-  failed += 1;
+  checks.fail(label, "the transaction was ACCEPTED");
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/** CLI: run the flow, print every check, and exit non-zero on any failure. */
+async function main(): Promise<void> {
+  const report = await runAssemble();
+  printReport(report);
+  const { passed, failed } = counts(report);
+  console.log("");
+  console.log(`${passed} held, ${failed} did not`);
+  if (failed > 0 || report.error !== undefined) process.exit(1);
+}
+
+if (
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

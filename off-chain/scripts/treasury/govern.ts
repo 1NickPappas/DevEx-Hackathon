@@ -33,6 +33,8 @@
  *   npx tsx scripts/treasury/govern.ts
  */
 
+import { pathToFileURL } from "node:url";
+
 import {
   acceptDraftParts,
   applyParts,
@@ -107,6 +109,13 @@ import {
   waitForTx,
   type YaciProvider,
 } from "../lib/devnet.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report,
+} from "../lib/checks.js";
 import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
 
 // ------------------------------------------------------------------ constants
@@ -407,10 +416,9 @@ function failingScript(err: unknown): string | undefined {
 
 // ------------------------------------------------------------------- the run
 
-let passed = 0;
-let failed = 0;
-
-async function main(): Promise<void> {
+export async function runGovern(): Promise<Report> {
+  const checks = new Checks();
+  try {
   const provider = makeProvider();
   console.log(`Connecting to the Yaci devnet at ${STORE_URL} ...`);
 
@@ -427,12 +435,10 @@ async function main(): Promise<void> {
       hash = await signAndSubmit(payer, tx);
       await waitForTx(provider, hash);
     } catch (err) {
-      failed += 1;
-      console.error(`  x ${label} - expected ACCEPTED, got: ${firstLine(err)}`);
+      checks.fail(label, `expected ACCEPTED, got: ${firstLine(err)}`);
       throw err;
     }
-    console.log(`  v ${label} - accepted (${hash.slice(0, 16)}...)`);
-    passed += 1;
+    checks.pass(label, `accepted (${hash.slice(0, 16)}...)`);
     return hash;
   }
 
@@ -464,10 +470,7 @@ async function main(): Promise<void> {
     }
 
     if (failure === undefined) {
-      failed += 1;
-      console.error(
-        `  x ${label} - the transaction was ACCEPTED (expected refusal)`,
-      );
+      checks.fail(label, "the transaction was ACCEPTED (expected refusal)");
       return;
     }
 
@@ -476,19 +479,17 @@ async function main(): Promise<void> {
     const purpose = message.split(":")[0];
     const isScriptFailure = message.includes("script evaluation failed");
     if (isScriptFailure && purpose === expected.purpose && script === expected.hash) {
-      console.log(`  v ${label}`);
-      console.log(`      refused by: ${gate}`);
-      console.log(`      evaluator:  ${message} [script ${script}]`);
-      passed += 1;
+      checks.pass(
+        label,
+        `refused by: ${gate}\nevaluator:  ${message} [script ${script}]`,
+      );
       return;
     }
 
-    failed += 1;
-    console.error(
-      `  x ${label} - refused, but NOT by ${expected.purpose} ${expected.hash}:`,
-    );
-    console.error(
-      `      ${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
+    checks.fail(
+      label,
+      `refused, but NOT by ${expected.purpose} ${expected.hash}:\n` +
+        `${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
     );
   }
 
@@ -1022,15 +1023,13 @@ async function main(): Promise<void> {
     `  next_apply ${asDate(onChain.nextApply ?? 0)} (proposer baked ${asDate(authorised.timing.nextApply)})`,
   );
   console.log(`  proposal NFT burned (closed)   : ${proposalBurned}`);
-  if (!currentUnchanged || !pendingIsVoted || !pendingAhead || !proposalBurned) {
-    failed += 1;
-    console.error("  x the queued change did not land as the poll decided");
-  } else {
-    passed += 1;
-    console.log(
-      `  v the community's decision landed in the settings UTxO and is queued behind ${APPLY_DELAY / 1_000}s`,
-    );
-  }
+  checks.record(
+    `the community's decision landed in the settings UTxO and is queued behind ${APPLY_DELAY / 1_000}s`,
+    currentUnchanged && pendingIsVoted && pendingAhead && proposalBurned,
+    `current unchanged: ${currentUnchanged}; next == pinned expected: ${pendingIsVoted}; ` +
+      `next_apply: ${asDate(onChain.nextApply ?? 0)} (proposer baked ${asDate(authorised.timing.nextApply)}); ` +
+      `proposal NFT burned (closed): ${proposalBurned}`,
+  );
 
   // 11. The `Apply` gate, ahead of the delay. The library's `applyParts` refuses
   //     this client-side; below, the same apply is built by hand so the SCRIPT
@@ -1132,17 +1131,13 @@ async function main(): Promise<void> {
   console.log(
     `  signed by owner       : ${signedByOwner}; admin among signers: ${signedByAdmin}`,
   );
-  if (!signedByOwner || signedByAdmin) {
-    failed += 1;
-    console.error(
-      "  x the permissionless apply was not signed by exactly the non-admin payer",
-    );
-  } else {
-    passed += 1;
-    console.log(
-      "  v the apply is authorised by the treasury_apply withdraw-0, not the admin key",
-    );
-  }
+  checks.record(
+    "the apply is authorised by the treasury_apply withdraw-0, not the admin key",
+    signedByOwner && !signedByAdmin,
+    `built and paid by owner (${short(owner.keyHash)}); tx signers: ` +
+      `${signers.map(short).join(", ") || "(none parsed)"}; ` +
+      `signed by owner: ${signedByOwner}; admin among signers: ${signedByAdmin}`,
+  );
   const applyHash = await owner.wallet.submitTx(applySigned);
   await waitForTx(provider, applyHash);
 
@@ -1160,19 +1155,34 @@ async function main(): Promise<void> {
   );
   console.log(`  current == voted value: ${nowLive}`);
   console.log(`  next cleared          : ${pendingCleared}`);
-  if (!nowLive || !pendingCleared) {
-    failed += 1;
-    console.error("  x the queued change did not become live");
-  } else {
-    passed += 1;
-    console.log("  v the queued change became live once the timelock opened");
+  checks.record(
+    "the queued change became live once the timelock opened",
+    nowLive && pendingCleared,
+    `elapsed wait: ${(waitedMs / 1_000).toFixed(1)}s; ` +
+      `settings UTxO ${appliedUtxo.input.txHash}#${appliedUtxo.input.outputIndex} at ${termsAddr}; ` +
+      `current == voted value: ${nowLive}; next cleared: ${pendingCleared}`,
+  );
+  } catch (err) {
+    return { flow: "govern", checks: checks.checks, error: describeError(err) };
   }
-
-  console.log(`\n${passed} checks passed, ${failed} failed.`);
-  if (failed > 0) process.exit(1);
+  return { flow: "govern", checks: checks.checks };
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/** CLI: run the flow, print every check, and exit non-zero on any failure. */
+async function main(): Promise<void> {
+  const report = await runGovern();
+  printReport(report);
+  const { passed, failed } = counts(report);
+  console.log(`\n${passed} checks passed, ${failed} failed.`);
+  if (failed > 0 || report.error !== undefined) process.exit(1);
+}
+
+if (
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

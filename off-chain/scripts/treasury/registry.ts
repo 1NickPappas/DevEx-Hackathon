@@ -88,6 +88,8 @@
  *   npx tsx scripts/treasury/registry.ts
  */
 
+import { pathToFileURL } from "node:url";
+
 import {
   applyParts,
   authorizationParts,
@@ -155,6 +157,13 @@ import {
   waitForTx,
   type YaciProvider,
 } from "../lib/devnet.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report,
+} from "../lib/checks.js";
 import { ALWAYS_TRUE } from "../lib/fixtures.js";
 
 // ------------------------------------------------------------------ constants
@@ -450,10 +459,9 @@ function steppedContinuationFor(utxo: UTxO): Data {
 
 // ------------------------------------------------------------------- the run
 
-let passed = 0;
-let failed = 0;
-
-async function main(): Promise<void> {
+export async function runRegistry(): Promise<Report> {
+  const checks = new Checks();
+  try {
   const provider = makeProvider();
   console.log(`Connecting to the Yaci devnet at ${STORE_URL} ...`);
 
@@ -471,12 +479,10 @@ async function main(): Promise<void> {
       hash = await signAndSubmit(payer, tx);
       await waitForTx(provider, hash);
     } catch (err) {
-      failed += 1;
-      console.error(`  x ${label} - expected ACCEPTED, got: ${firstLine(err)}`);
+      checks.fail(label, `expected ACCEPTED, got: ${firstLine(err)}`);
       throw err;
     }
-    console.log(`  v ${label} - accepted (${hash.slice(0, 16)}...)`);
-    passed += 1;
+    checks.pass(label, `accepted (${hash.slice(0, 16)}...)`);
     return hash;
   }
 
@@ -510,8 +516,7 @@ async function main(): Promise<void> {
     }
 
     if (failure === undefined) {
-      failed += 1;
-      console.error(`  x ${label} - the transaction was ACCEPTED (expected refusal)`);
+      checks.fail(label, "the transaction was ACCEPTED (expected refusal)");
       return;
     }
 
@@ -524,33 +529,23 @@ async function main(): Promise<void> {
     const rightPurpose =
       expected.purpose === undefined || purpose === expected.purpose;
     if (isScriptFailure && names && rightPurpose) {
-      console.log(`  v ${label}`);
-      console.log(`      refused by: ${gate}`);
-      console.log(`      evaluator:  ${message} [script ${script}]`);
-      passed += 1;
+      checks.pass(
+        label,
+        `refused by: ${gate}\nevaluator:  ${message} [script ${script}]`,
+      );
       return;
     }
 
-    failed += 1;
-    console.error(
-      `  x ${label} - refused, but NOT by ${expected.purpose ?? "any purpose"} ${hashes.join(" | ")}:`,
-    );
-    console.error(
-      `      ${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
+    checks.fail(
+      label,
+      `refused, but NOT by ${expected.purpose ?? "any purpose"} ${hashes.join(" | ")}:\n` +
+        `${message}${script === undefined ? " (no script hash reported)" : ` [script ${script}]`}`,
     );
   }
 
   /** A check whose evidence is a value read back off the chain. */
   function assert(label: string, held: boolean, detail: string): void {
-    if (held) {
-      passed += 1;
-      console.log(`  v ${label}`);
-      console.log(`      ${detail}`);
-    } else {
-      failed += 1;
-      console.error(`  x ${label}`);
-      console.error(`      ${detail}`);
-    }
+    checks.record(label, held, detail);
   }
 
   // The deployer (proposes, pays) and an unrelated payer. The apply is
@@ -1360,11 +1355,31 @@ async function main(): Promise<void> {
     `readRegistry(${refKey(registryUtxo.input)}) = { ${renderRegistry(still)} }`,
   );
 
-  console.log(`\n${passed} checks passed, ${failed} failed.`);
-  if (failed > 0) process.exit(1);
+  } catch (err) {
+    return {
+      flow: "registry",
+      checks: checks.checks,
+      error: describeError(err),
+    };
+  }
+  return { flow: "registry", checks: checks.checks };
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+/** CLI: run the flow, print every check, and exit non-zero on any failure. */
+async function main(): Promise<void> {
+  const report = await runRegistry();
+  printReport(report);
+  const { passed, failed } = counts(report);
+  console.log(`\n${passed} checks passed, ${failed} failed.`);
+  if (failed > 0 || report.error !== undefined) process.exit(1);
+}
+
+if (
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
