@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Lets a community-owned treasury hold ADA and native tokens while restricting every spend to on-chain bounds the community sets — an approved recipient set, per-epoch caps, and a timelock on changing those bounds.
+Lets a community-owned treasury hold ADA and native tokens while restricting every spend to on-chain bounds — an approved recipient set, per-epoch caps, and a mandatory timelock on changing the terms — so a third party can operate the treasury without ever holding custody of it.
 
 ## ADDED Requirements
 
@@ -93,28 +93,33 @@ When value is sent to a script recipient, the output datum MUST satisfy that rec
 - **WHEN** a spend pays an allow-listed script with a datum the recipient does not accept
 - **THEN** the transaction is rejected on-chain
 
-### Requirement: Bounds are community-set and timelocked
+### Requirement: Where each bound lives, and how it changes
 
-The bounds MUST be read from a single community-governed settings UTxO, and a change to them MUST take effect only after a mandatory delay.
+Every bound MUST be enforced on-chain, and no bound may exist only as a declaration that nothing enforces. The **spending bounds** (recipient allow-list, asset allow-list, ADA epoch cap, per-asset epoch caps) are per-instance parameters of the wallet's delegated restriction scripts: they are fixed at deployment, so raising a cap requires replacing the script rather than editing a value, and there is no window in which the cap is absent. The **operator M-of-N config** and the **service-fee terms** are carried by community-governed settings UTxOs, read by the wallet and by the fee script as reference inputs, and change only through `Propose -> apply delay -> Apply`.
 
-#### Scenario: Change applies after the delay
+#### Scenario: Changing a spending bound
 
-- **WHEN** an approved bounds change has waited the mandatory delay
-- **THEN** it can be applied and the treasury enforces the new bounds
+- **WHEN** the community approves a new recipient allow-list or a different epoch cap
+- **THEN** it takes effect only by registering the new parameterised script and deregistering the old, through the wallet's governed permission update, which the DAO authorises
+
+#### Scenario: Changing the operator set or the fee terms
+
+- **WHEN** the community approves an operator change or a fee-term change
+- **THEN** it is written to the settings UTxO and takes effect only after the mandatory apply delay
 
 ### Requirement: Degenerate bounds are rejected
 
-A bounds change MUST be rejected on-chain if it sets a zero-second delay or removes a spending cap (an unbounded cap).
+A bound MUST NOT be settable to a value that defeats it. The settings predicate rejects, on-chain, a zero-second or sub-floor apply delay and an out-of-band fee rate. A degenerate parameter set — a non-positive cap or period — is rejected on-chain at registration, by the restriction script's own parameter predicate in its `publish` handler, so such a script can never enter the wallet.
 
 #### Scenario: Zero delay
 
 - **WHEN** a bounds change proposes a zero-second apply delay
 - **THEN** the settings predicate rejects it on-chain
 
-#### Scenario: Unbounded cap
+#### Scenario: A cap that bounds nothing
 
-- **WHEN** a bounds change proposes to remove or unbound a spending cap
-- **THEN** the settings predicate rejects it on-chain
+- **WHEN** a restriction script would be registered with a non-positive cap or period
+- **THEN** its registration is rejected on-chain
 
 ### Requirement: Idle ADA earns staking rewards
 

@@ -98,6 +98,36 @@ Run it with `just -f off-chain/Justfile dao-play` (against a local devnet) — s
 - **`dao-play` is a devnet script**, under `scripts/` — it is not compiled into the off-chain library `dist/`.
 - A full DAO is three validators (`stake`, `proposal`, `vote`) plus per-option effect scripts; only the Settings instance and the `stake` position are wired here.
 
+### Smart wallet (bounded treasury)
+
+`on-chain/lib/treasury/` holds this project's extensions to the library's `smart_wallet`:
+a `treasury_settings` fork (rejects a zero sub-floor apply delay, an out-of-band fee rate
+and `Close` outright), a **per-asset** epoch spending limit (`asset_period_limit` — the
+reference limit caps lovelace only), and a service-fee rate cap (`treasury_fee_cap`).
+
+`just -f off-chain/Justfile treasury-assemble` assembles a treasury on a running devnet
+and proves each bound with a real transaction: an in-bounds spend is accepted, and one
+spend per bound (unapproved recipient, ADA epoch cap, per-asset epoch cap, asset
+allow-list, service-fee rate, transaction-fee cap) is rejected by the ledger. See
+`off-chain/scripts/treasury/assemble.ts`.
+
+**Where each bound lives.** The spending bounds are per-instance *parameters* of the
+delegated restriction scripts — a cap is fixed at deployment, so changing one is a
+governed `UpdatePermissions` on the wallet, never a datum edit. Only the operator M-of-N
+config and the service-fee terms live in a settings UTxO, consumed as a reference input.
+
+Two constraints to know before extending it:
+
+- **A wallet invokes every spender on every spend**, so each spend carries one script
+  witness per bound. The 16 KB transaction limit means a wallet can carry only a couple
+  of bounds before the witness set no longer fits, so `assemble.ts` grows **one wallet per
+  bound-set** — the pattern the library's own e2e uses. Composing every bound into a
+  single treasury needs the scripts published as **reference scripts** first.
+- **A strict recipient allow-list must authorise the payer's own addresses and MeshJS's
+  input-selection placeholder** (`FEE_ESTIMATION_CHANGE_ADDRESS`): `complete()` evaluates
+  the scripts against a skeleton transaction whose change output still sits at that fixed
+  placeholder, before rewriting it to the payer's real change address.
+
 ## Specification (OpenSpec)
 
 This project is spec-driven with [OpenSpec](https://github.com/Fission-AI/OpenSpec). Specifications live under `openspec/`: settled capabilities in `openspec/specs/`, in-flight change proposals in `openspec/changes/` (completed ones archived under `openspec/changes/archive/`). The OpenSpec skills are installed under `.agents/skills/`.

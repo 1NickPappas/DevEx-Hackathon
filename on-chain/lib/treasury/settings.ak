@@ -1,17 +1,24 @@
-//// Treasury settings — the community-set bounds a treasury wallet enforces.
+//// Treasury settings — the community-set terms a treasury is run under.
 ////
 //// This is the value carried by the `settings` UTxO; the `treasury_settings`
 //// validator commits it behind the library's delayed-apply pattern.
 ////
-//// Blueprint B fork (see `openspec/changes/bounded-liquidity-dao`,
-//// capability `bounded-treasury`): the reference `settings` validator accepts
-//// any well-formed value. Our predicate rejects the two degenerate policies
-//// the spec forbids — a zero-second apply delay and an unbounded spending cap
-//// — and keeps the fee terms inside a sane band.
+//// What lives here, and what deliberately does not. The **fee terms** (who is
+//// paid, what share) and the **apply delay** are governed values, so they live
+//// in the settings datum and change only through `Propose -> apply_delay ->
+//// Apply`. The **spending bounds** (recipient allow-list, asset allow-list,
+//// epoch caps) are per-instance parameters of the wallet's delegated
+//// restriction scripts: a cap is a compile-time parameter, so it cannot be
+//// raised without a governed `UpdatePermissions` on the wallet, and there is
+//// no window in which the cap is absent. Mirroring them here would be a second
+//// source of truth that nothing enforces.
+////
+//// Blueprint B fork (see `openspec/changes/bounded-liquidity-dao`, capability
+//// `bounded-treasury`): the reference `settings` validator accepts any
+//// well-formed value and can be closed. Our predicate rejects a sub-floor
+//// apply delay and an out-of-band fee rate, and `Close` is refused outright.
 
-use aiken/collection/list
 use cardano/address.{Credential}
-use cardano/assets.{AssetName, PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
 use contracts_library/settings/reference
 use contracts_library/settings/types.{Close, SettingsDatum, SpendRedeemer}
@@ -19,52 +26,35 @@ use contracts_library/settings/types.{Close, SettingsDatum, SpendRedeemer}
 /// The smallest timelock a policy may declare (1 hour, in milliseconds).
 pub const min_apply_delay: Int = 3_600_000
 
-/// The largest per-epoch cap any asset may declare (1e15 lovelace = 1bn ADA).
-pub const max_epoch_cap: Int = 1_000_000_000_000_000
-
 /// The largest fee rate, in basis points (50%).
 pub const max_fee_bps: Int = 5_000
 
-/// A per-asset epoch spending cap, keyed on policy id **and** asset name so a
-/// multi-token treasury caps each token, not just ADA.
-pub type AssetCap {
-  policy: PolicyId,
-  name: AssetName,
-  cap: Int,
-}
-
-/// The operator's service-fee terms (capability `service-fees`).
+/// The treasury's service-fee terms.
 pub type FeeTerms {
-  /// Who the fee is paid to; must also appear in `recipients`.
+  /// Who the fee is paid to. The wallet's recipient allow-list must also admit
+  /// this credential, so a fee can never leave to one the community has not
+  /// approved.
   beneficiary: Credential,
   /// The share of the value the treasury moves that may be charged as a fee, in
   /// basis points. `0` means no fee is ever chargeable. Rates that depend on
   /// realized yield or on a fiat valuation are computed off-chain; this bound
-  /// is what caps their result, and no oracle is consulted on-chain.
+  /// caps their result, and no oracle is consulted on-chain.
   rate_bps: Int,
 }
 
-/// The bounds a treasury wallet enforces, read from the settings UTxO.
+/// The community's terms for the treasury.
 pub type TreasurySettings {
-  /// The timelock applied to the next change (>= `min_apply_delay`).
+  /// The mandatory timelock between proposing a change and applying it.
   apply_delay: Int,
-  /// Recipients a spend may pay — the approved venues' script credentials.
-  recipients: List<Credential>,
-  /// ADA that may leave the treasury within one epoch.
-  ada_cap_per_epoch: Int,
-  /// Per-asset epoch caps.
-  asset_caps: List<AssetCap>,
-  /// The operator's service fee.
+  /// The service-fee terms.
   fee: FeeTerms,
 }
 
-/// Is this proposed policy admissible?
+/// Whether `data` is an admissible policy. This is the library's
+/// `validate_datum` hook: it runs at mint and at every apply, so a policy can
+/// never *become* degenerate by being applied.
 ///
-/// Rejects a sub-floor apply delay (so a proposal cannot set a zero-second
-/// delay), a zero, negative or unbounded cap, an empty recipient allow-list,
-/// and out-of-band fee rates.
-///
-/// > [!WARNING]
+/// > [!CAUTION]
 /// > A value that is not `TreasurySettings`-shaped **fails the transaction**
 /// > rather than returning `False` (same contract as the library's typed
 /// > predicate): it cannot be used as a `||` fallback.
@@ -72,13 +62,6 @@ pub fn validate_datum(data: Data) -> Bool {
   expect settings: TreasurySettings = data
   and {
     settings.apply_delay >= min_apply_delay,
-    settings.ada_cap_per_epoch > 0,
-    settings.ada_cap_per_epoch <= max_epoch_cap,
-    settings.recipients != [],
-    list.all(
-      settings.asset_caps,
-      fn(cap) { cap.cap > 0 && cap.cap <= max_epoch_cap },
-    ),
     settings.fee.rate_bps >= 0,
     settings.fee.rate_bps <= max_fee_bps,
   }
@@ -88,7 +71,7 @@ pub fn validate_datum(data: Data) -> Bool {
 ///
 /// > [!CAUTION]
 /// > Closing burns the one-shot NFT and permanently bricks **every** consumer
-/// > of the instance — the wallet's bounds, the upgradeability registry, any
+/// > of the instance - the wallet's bounds, the upgradeability registry, any
 /// > forwarder. A treasury's settings instances must outlive their treasury, so
 /// > this fork refuses `Close` rather than trusting `apply_auth` to never
 /// > approve it.
@@ -122,7 +105,7 @@ pub fn validate_spend(
 }
 
 /// The timelock the *current* policy declares. A malformed or sub-floor datum
-/// here is corruption, not an attack — `validate_datum` bounded it at mint and
+/// here is corruption, not an attack - `validate_datum` bounded it at mint and
 /// at every apply.
 fn current_delay(datum: Option<SettingsDatum>) -> Int {
   expect Some(SettingsDatum { current, .. }) = datum

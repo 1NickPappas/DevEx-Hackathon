@@ -15,7 +15,7 @@ use contracts_library/dao/types.{
 }
 use contracts_library/settings/types as settings_types
 use treasury/bounds_effect.{authorizes}
-use treasury/settings.{AssetCap, FeeTerms, TreasurySettings, min_apply_delay}
+use treasury/settings.{FeeTerms, TreasurySettings, min_apply_delay}
 
 const proposal_policy =
   #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -43,14 +43,9 @@ const tally_end = start + 6_000
 
 // ------------------------------------------------------------------ fixtures
 
-fn treasury_settings(ada_cap: Int) -> TreasurySettings {
+fn treasury_settings(delay: Int) -> TreasurySettings {
   TreasurySettings {
-    apply_delay: min_apply_delay,
-    recipients: [VerificationKey(owner)],
-    ada_cap_per_epoch: ada_cap,
-    asset_caps: [
-      AssetCap { policy: settings_policy, name: "USDCx", cap: 10_000_000 },
-    ],
+    apply_delay: delay,
     fee: FeeTerms { beneficiary: VerificationKey(owner), rate_bps: 500 },
   }
 }
@@ -61,11 +56,11 @@ fn as_data(s: TreasurySettings) -> Data {
 }
 
 fn expected() -> Data {
-  as_data(treasury_settings(50_000_000_000))
+  as_data(treasury_settings(min_apply_delay))
 }
 
 fn a_different_value() -> Data {
-  as_data(treasury_settings(999_999_999_999))
+  as_data(treasury_settings(min_apply_delay * 2))
 }
 
 fn tally() -> ProposalDatum {

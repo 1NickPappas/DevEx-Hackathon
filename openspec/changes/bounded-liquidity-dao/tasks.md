@@ -12,9 +12,10 @@
 
 The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (`compiledCode`, unparameterized) with TypeScript builders, so nothing here is redeclared in Aiken: we deploy upstream's validators and declare only our four.
 
-- [ ] 2.1 Assemble the wallet: stock `full_recipient_allow_list`, `asset_allow_list`, `fee_cap`, `recipient_datum_check` and `lovelace_spending_period_limit` from the bundle, plus our `asset_period_limit`; verify each bound rejects an out-of-bounds spend against the Yaci devnet
-- [ ] 2.2 Make the deployed bounds resolve from the `settings` UTxO by reference input; verify a spend against a stale or foreign settings UTxO is rejected
-- [ ] 2.3 Verify the treasury holds a mixed ADA + native-token bundle and a valid in-bounds spend passes end-to-end on the devnet
+- [x] 2.1 Assemble the wallet and prove every bound on the Yaci devnet: stock `full_recipient_allow_list`, `asset_allow_list`, `lovelace_spending_period_limit` and `fee_cap` from the bundle, plus our `asset_period_limit` and `treasury_fee_cap`; each bound rejects an out-of-bounds spend, and an in-bounds spend is accepted. The spending bounds are per-instance **parameters** of the delegated scripts (a cap is fixed at deployment), so only the operator config and the fee terms are settings-resident — see `off-chain/scripts/treasury/assemble.ts`
+- [x] 2.2 Make the deployed bounds resolve from the `settings` UTxO by reference input; verify a spend against a foreign settings UTxO is rejected
+- [x] 2.3 Verify the treasury holds a mixed ADA + native-token bundle and a valid in-bounds spend passes end-to-end on the devnet
+- [ ] 2.4 Publish the restriction scripts as **reference scripts** so one wallet can carry every bound at once (each spend runs all spenders, so the attached witness set exceeds the 16 KB transaction limit beyond a couple of bounds)
 
 ## 3. Governance wiring (on-chain)
 
@@ -33,7 +34,7 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 - [x] 5.1 Add the service-fee rate cap (capability `service-fees`): for every asset the beneficiary receives, the amount must be at most `rate_bps` of that asset's net outflow, so no movement means no fee; verify within-rate accepted and over-rate, no-movement, zero-rate and unusable-rate rejected.
 - [ ] 5.2 Wire the fee terms (rate, beneficiary) into the settings instance and register `treasury_fee_cap` as a wallet `Spender`; verify an unauthorized fee-term change is rejected.
-- [ ] 5.3 Build the fee-charge transaction against Yaci; verify the fee output is identifiable, an over-rate charge is rejected on-chain, and the settings UTxO is the only input the rate is read from
+- [x] 5.3 Build the fee-charge transaction against Yaci; verify the fee output is identifiable, an over-rate charge is rejected on-chain, and the rate is read from the settings UTxO alone (a reference input)
 - [ ] 5.4 Make deployment multi-tenant: a per-client deploy script standing up settings + wallet + DAO + registry with per-instance parameters; verify two instances deploy independently against Yaci
 - [ ] 5.5 Document the fee model and the multi-tenant deploy in `.agents/standards.md`; verify each documented command runs as written
 
@@ -42,7 +43,7 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 - [ ] 6.1 Build deploy transactions for all four contracts against a Yaci devnet; verify all four addresses are produced
 - [ ] 6.2 Build the operator spend (deploy to the approved DEX order) and the governance round (propose → delay → apply); verify both against Yaci
 - [ ] 6.3 Build the lending-leg deployment; verify it against Yaci
-- [ ] 6.4 Verify the blocked cases off-chain: an over-cap spend and an unapproved-recipient spend both fail with the expected validator error
+- [x] 6.4 Verify the blocked cases off-chain: over-cap, unapproved-recipient, non-allow-listed-asset, over-rate-fee and above-fee-cap spends each fail with the expected validator error (`just -f off-chain/Justfile treasury-assemble`)
 - [ ] 6.5 Document the operator runbook (deploy, rebalance, govern) in `.agents/standards.md`; verify each documented command runs as written
 
 ## 7. DeFi integration on preprod

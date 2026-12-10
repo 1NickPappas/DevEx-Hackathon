@@ -41,8 +41,8 @@ import {
   scriptOutputOf,
   signAndSubmit,
   waitForTx,
-} from "./devnet.js";
-import { ALWAYS_TRUE, mintTestToken } from "./fixtures.js";
+} from "../lib/devnet.js";
+import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
 
 /** hex("stake") — the DAO's staked token name (minted by the fixture policy). */
 const STAKE_TOKEN_NAME = "7374616b65";

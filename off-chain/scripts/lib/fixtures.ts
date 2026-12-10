@@ -33,7 +33,15 @@ export async function mintTestToken(
   policy: string,
   tokenName: string,
 ): Promise<void> {
-  const col = (await account.wallet.getCollateral())[0];
+  const col =
+    (await account.wallet.getCollateral().catch(() => []))[0] ??
+    (await account.wallet.getUtxos()).find(
+      (u) =>
+        u.output.amount.length === 1 &&
+        BigInt(u.output.amount[0].quantity) >= 5_000_000n,
+    );
+  if (col === undefined)
+    throw new Error("mintTestToken: the account has no collateral UTxO");
   const mintTx = await newTxBuilder(provider)
     .mintPlutusScriptV3()
     .mint(quantity.toString(), policy, tokenName)

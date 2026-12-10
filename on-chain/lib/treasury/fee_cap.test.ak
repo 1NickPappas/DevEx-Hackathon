@@ -11,7 +11,7 @@ use cardano/transaction.{
 use contracts_library/settings/types as settings_types
 use contracts_library/smart_wallet/types.{WalletDatum}
 use treasury/fee_cap.{fee_within_rate, params_valid}
-use treasury/settings.{AssetCap, FeeTerms, TreasurySettings, min_apply_delay}
+use treasury/settings.{FeeTerms, TreasurySettings, min_apply_delay}
 
 const wallet_policy =
   #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -69,11 +69,6 @@ fn beneficiary_output(value: Assets) -> Output {
 fn policy(rate_bps: Int) -> TreasurySettings {
   TreasurySettings {
     apply_delay: min_apply_delay,
-    recipients: [Script(beneficiary)],
-    ada_cap_per_epoch: 50_000_000_000,
-    asset_caps: [
-      AssetCap { policy: usdcx_policy, name: "USDCx", cap: 10_000_000 },
-    ],
     fee: FeeTerms { beneficiary: Script(beneficiary), rate_bps },
   }
 }
