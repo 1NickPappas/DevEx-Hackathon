@@ -9,7 +9,7 @@
 //// `spend` fails deliberately. An entry is a statement about a deployment that
 //// already happened, and a client reading one must be able to rely on it not
 //// having been quietly replaced. An unspendable UTxO is how that is expressed
-//// on-chain; the cost is the min-UTxO each entry carries (~2 ADA per DAO), and
+//// on-chain; the cost is the min-UTxO each entry carries (~3 ADA per DAO), and
 //// it is intentional.
 
 use cardano/assets.{PolicyId}
