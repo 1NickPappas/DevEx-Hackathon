@@ -148,5 +148,17 @@ staking: _install _blueprint
 serve: _install _blueprint
     npx tsx scripts/serve.ts
 
+# Set up one real DAO on the network this machine is configured for, so the UI
+# has something to verify against. Talks to the running service (`serve`) rather
+# than around it, so the treasury lands in the store the UI's directory reads.
+# Idempotent: one deployment parks ~200 ADA in reference-script UTxOs on a public
+# network, so a repeat run reports what is already there — pass --force to
+# deploy another anyway. On a local devnet the UI's own create form does the
+# same thing, so this is mainly the preprod path.
+#   just -f off-chain/Justfile preprod-setup
+#   just -f off-chain/Justfile preprod-setup --force
+preprod-setup *ARGS: _install
+    npx tsx scripts/preprod/setup.ts {{ARGS}}
+
 clean:
     @rm -rf node_modules dist

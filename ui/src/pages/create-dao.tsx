@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, ArrowLeft, ArrowRight, CircleCheck, Loader2, Plus, Trash2 } from "lucide-react";
 
@@ -15,6 +15,7 @@ import { useDaoDirectory } from "@/lib/dao-directory";
 import {
   deployDao,
   DEPLOY_URL,
+  describeService,
   type CreatedDao,
   type DeployAsset,
   type DeployFailure,
@@ -47,6 +48,14 @@ function Section({
 }
 
 function CreateHeader() {
+  // Its own read rather than a prop: this component is rendered on its own, and
+  // the badge must name the real chain even then.
+  const [target, setTarget] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    void describeService().then((service) => setTarget(service?.network));
+  }, []);
+  const chainName = target ?? "the service's network";
+
   return (
     <header className="border-b bg-card">
       <div className="mx-auto flex max-w-[1400px] flex-col gap-3 px-6 py-8">
@@ -60,14 +69,14 @@ function CreateHeader() {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">Create a DAO</h1>
           <Badge variant="outline" className="font-normal">
-            deploys to the local test network — nothing is signed by this browser
+            deploys to {chainName} — nothing is signed by this browser
           </Badge>
         </div>
         <p className="max-w-3xl text-sm text-muted-foreground">
           One form per deployment. Every field here is a parameter the contracts actually take, so
           this is the whole configuration surface — there is no hidden setting. Submitting asks the
           deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and
-          submit the whole stack to the local Yaci devnet, so it takes tens of seconds and produces a
+          submit the whole stack to the network the service is pointed at, so it takes tens of seconds and produces a
           real transaction. This page shows nothing until the chain answers, and your browser wallet
           is never asked to sign.
         </p>
@@ -91,7 +100,7 @@ function CreatedResult({ dao }: { dao: CreatedDao }) {
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="accepted" className="gap-1 font-normal">
               <CircleCheck className="size-3" />
-              deployed — a real transaction on the local test network
+              deployed — a real transaction on {dao.network.length > 0 ? dao.network : "the network it reported"}
             </Badge>
             {dao.network.length > 0 ? (
               <Badge variant="outline" className="font-normal">
@@ -200,6 +209,16 @@ export function CreateDao() {
   const [applyDelay, setApplyDelay] = useState("60");
   const [delayUnit, setDelayUnit] = useState("seconds");
   const [deploy, setDeploy] = useState<DeployState>({ status: "idle" });
+  const [target, setTarget] = useState<string | undefined>(undefined);
+
+  // What the service is pointed at, so the copy names the real chain instead of
+  // assuming the local devnet. Undefined while it answers-or-not; nothing here
+  // blocks on it.
+  useEffect(() => {
+    void describeService().then((service) => setTarget(service?.network));
+  }, []);
+
+  const chainName = target ?? "the service's network";
 
   const operatorList = lines(operators);
   const recipientList = lines(recipients);
@@ -452,12 +471,12 @@ export function CreateDao() {
                 disabled={!canSubmit || deploy.status === "pending"}
               >
                 {deploy.status === "pending" ? <Loader2 className="animate-spin" /> : null}
-                {deploy.status === "pending" ? "Deploying…" : "Deploy to the local test network"}
+                {deploy.status === "pending" ? "Deploying…" : `Deploy to ${chainName}`}
               </Button>
               {deploy.status === "pending" ? (
                 <p className="max-w-xl text-sm text-muted-foreground">
                   Building and submitting one transaction per instance: settings + wallet + DAO +
-                  registry, on the local test network at{" "}
+                  registry, on {chainName} at{" "}
                   <span className="font-mono text-xs">{DEPLOY_URL}</span>. A real deployment takes
                   tens of seconds — nothing is shown until the chain answers.
                 </p>

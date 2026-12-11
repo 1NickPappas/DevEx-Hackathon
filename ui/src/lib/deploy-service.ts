@@ -194,6 +194,31 @@ export async function deployDao(params: DeployParams): Promise<DeployResult> {
   return { ok: true, dao };
 }
 
+/**
+ * What the service is pointed at, for copy that must not assume a chain: the
+ * network name and whether it is the local devnet. `undefined` means the
+ * service did not answer, and the caller says so rather than guessing.
+ */
+export async function describeService(): Promise<{ network: string; onDevnet: boolean } | undefined> {
+  let res: Response;
+  try {
+    res = await fetch(`${DEPLOY_URL}/api/network`);
+  } catch {
+    return undefined;
+  }
+  if (!res.ok) return undefined;
+  let body: unknown;
+  try {
+    body = await res.json();
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(body)) return undefined;
+  const network = asString(body.network);
+  if (network === undefined) return undefined;
+  return { network, onDevnet: body.onDevnet === true };
+}
+
 /** List every deployment the service knows about. */
 export async function listDaos(): Promise<ListResult> {
   let res: Response;

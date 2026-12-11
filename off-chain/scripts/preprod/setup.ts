@@ -1,0 +1,226 @@
+/**
+ * Set up one DAO on the network this machine is configured for, so the UI has
+ * something real to verify against.
+ *
+ * It goes through the running deployment service instead of deploying itself:
+ * the service owns the store that the UI's directory reads (`GET /api/daos`),
+ * so going through it is what makes the new treasury appear on the landing
+ * page. That is also why this is a script and not a second deploy path - there
+ * is one place that deploys, and the UI uses it too.
+ *
+ * Idempotent by design. A deployment parks 50 ADA per published reference
+ * script in UTxOs (four bounds here, ~200 ADA) plus fees, so re-running is
+ * cheap only if it does nothing: it reports what is already there and stops,
+ * unless `--force` asks for another one.
+ *
+ * The configuration is deliberately operable rather than a copy of the form's
+ * placeholders: the operator and the fee beneficiary are the *funding wallet's
+ * own* key hash, so whoever holds MNEMONIC can actually spend inside the bounds
+ * and actually collects the fee. The recipient allow-list names that same key,
+ * which is the one destination that wallet can already pay.
+ *
+ *   just -f off-chain/Justfile preprod-setup          # deploy, or report
+ *   just -f off-chain/Justfile preprod-setup --force  # deploy anyway
+ *
+ * Needs the service running, pointed at the same network:
+ *   just -f off-chain/Justfile serve
+ */
+
+import {
+  describeError,
+  devnetFunder,
+  makeProvider,
+  NETWORK_NAME,
+  ON_DEVNET,
+  STORE_URL_DISPLAY,
+} from "../lib/devnet.js";
+
+const SERVICE = (
+  process.env.DEPLOY_URL ??
+  `http://localhost:${process.env.DEPLOY_PORT ?? process.env.PORT ?? 8787}`
+).replace(/\/+$/, "");
+
+/** Long enough for a real deployment: ~ten sequential transactions. */
+const TIMEOUT_MS = 300_000;
+
+const force = process.argv.includes("--force");
+
+/** One deployment as the service reports it - every field checked, not assumed. */
+interface DaoRecord {
+  id: string;
+  txId: string;
+  network: string;
+  addresses: Record<string, string>;
+}
+
+/**
+ * A JSON object, or null. The service's answers are a network boundary, so they
+ * are narrowed before anything is read off them; `Record<string, unknown>` is
+ * the narrowest honest type for an object whose shape is not yet checked.
+ */
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** One deployment, or null when the answer is not shaped like one. */
+function asDao(value: unknown): DaoRecord | null {
+  const fields = asRecord(value);
+  const addresses = fields === null ? null : asRecord(fields.addresses);
+  if (fields === null || addresses === null) return null;
+  const { id, txId, network } = fields;
+  if (typeof id !== "string" || typeof txId !== "string" || typeof network !== "string") {
+    return null;
+  }
+  const named: Record<string, string> = {};
+  for (const [role, address] of Object.entries(addresses)) {
+    if (typeof address !== "string") return null;
+    named[role] = address;
+  }
+  return { id, txId, network, addresses: named };
+}
+
+async function call(
+  path: string,
+  init?: { method?: string; body?: unknown },
+): Promise<{ status: number; json: unknown }> {
+  let res: Response;
+  try {
+    res = await fetch(`${SERVICE}${path}`, {
+      method: init?.method ?? "GET",
+      headers: init?.body === undefined ? {} : { "Content-Type": "application/json" },
+      body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw new Error(
+      `the deployment service is not answering at ${SERVICE} ` +
+        `(${describeError(err)}). Start it with ` +
+        `\`just -f off-chain/Justfile serve\`, and check it is pointed at ` +
+        `${NETWORK_NAME} (it prints the network on startup).`,
+    );
+  }
+  const text = await res.text();
+  let json: unknown = text;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // leave it as text; the caller reports it verbatim
+  }
+  return { status: res.status, json };
+}
+
+/** The network the service is pointed at, refused when it cannot say. */
+async function serviceNetwork(): Promise<string> {
+  const { status, json } = await call("/api/network");
+  const network = status === 200 ? asRecord(json)?.network : undefined;
+  if (typeof network !== "string") {
+    throw new Error(
+      `the service at ${SERVICE} answered ${status} for /api/network` +
+        `${status === 200 ? " without naming a network" : ""}; it may be an ` +
+        `older build. Restart it with \`just -f off-chain/Justfile serve\`.`,
+    );
+  }
+  return network;
+}
+
+/** The deployments the service holds, refused when the answer is not a list. */
+async function serviceDaos(): Promise<DaoRecord[]> {
+  const { status, json } = await call("/api/daos");
+  const daos = status === 200 ? asRecord(json)?.daos : undefined;
+  if (!Array.isArray(daos)) {
+    throw new Error(`GET ${SERVICE}/api/daos answered ${status} without a list`);
+  }
+  return daos.map((entry) => asDao(entry)).filter((entry): entry is DaoRecord => entry !== null);
+}
+
+/** Why a request failed, as the service described it. */
+function failureText(json: unknown): string {
+  const failure = asRecord(json);
+  const error = failure?.error;
+  const detail = failure?.detail;
+  return (
+    `${typeof error === "string" ? `: ${error}` : ""}` +
+    `${typeof detail === "string" ? `\n  ${detail}` : ""}`
+  );
+}
+
+function report(record: DaoRecord): void {
+  console.log(`  id:      ${record.id}`);
+  console.log(`  tx:      ${record.txId}`);
+  console.log(`  network: ${record.network}`);
+  for (const [role, address] of Object.entries(record.addresses)) {
+    console.log(`  ${role.padEnd(8)} ${address}`);
+  }
+  console.log(`  open:    http://localhost:5173/dao/${record.id}`);
+}
+
+async function main(): Promise<void> {
+  console.log(`network to set up: ${NETWORK_NAME}${ON_DEVNET ? " (local devnet)" : ""}`);
+  console.log(`chain:             ${STORE_URL_DISPLAY}`);
+  console.log(`service:           ${SERVICE}`);
+
+  const service = await serviceNetwork();
+  if (service !== NETWORK_NAME) {
+    throw new Error(
+      `the service is deploying to ${service} but this machine is configured ` +
+        `for ${NETWORK_NAME}. Set the same INDEXER_URL/CARDANO_NETWORK it has, ` +
+        `or restart it here.`,
+    );
+  }
+
+  const existing = await serviceDaos();
+  if (existing.length > 0 && !force) {
+    console.log(
+      `\n${existing.length} DAO(s) already on ${NETWORK_NAME} - nothing deployed.`,
+    );
+    for (const record of existing) report(record);
+    console.log("\n(Pass --force to deploy another one anyway.)");
+    return;
+  }
+
+  // The operator and the fee beneficiary: the funding wallet itself. This also
+  // checks the wallet is funded before anything spends, and says what a
+  // deployment needs when it is not.
+  const funder = await devnetFunder(makeProvider());
+  console.log(`\nfunder:  ${funder.address}`);
+
+  const config = {
+    threshold: 1,
+    operators: [funder.keyHash],
+    recipients: [funder.keyHash],
+    adaCap: 50_000_000,
+    assets: [],
+    feeBps: 200,
+    feeBeneficiary: funder.keyHash,
+    applyDelaySecs: 300,
+  };
+  console.log(
+    "\nconfig: 1-of-1 operator (the funder's own key), 50 ADA per epoch, " +
+      "200 bps fee to the funder, 300 s apply delay, no asset bounds\n" +
+      "deploying: ~ten sequential transactions, this takes a minute or two...",
+  );
+
+  const created = await call("/api/daos", { method: "POST", body: config });
+  if (created.status !== 201) {
+    throw new Error(
+      `the service answered ${created.status}${failureText(created.json)}`,
+    );
+  }
+  const record = asDao(created.json);
+  if (record === null) {
+    throw new Error(
+      `the service answered 201 but its answer is not a deployment I can read: ` +
+        `${JSON.stringify(created.json).slice(0, 200)}`,
+    );
+  }
+
+  console.log(`\ndeployed on ${NETWORK_NAME}:`);
+  report(record);
+}
+
+main().catch((err) => {
+  console.error(`\nsetup failed: ${describeError(err)}`);
+  process.exitCode = 1;
+});

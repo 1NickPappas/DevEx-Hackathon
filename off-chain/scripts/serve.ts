@@ -42,20 +42,31 @@ import {
   deployTreasury,
   parseDaoConfig,
 } from "./lib/deploy.js";
-import { STORE_URL, describeError } from "./lib/devnet.js";
+import {
+  STORE_URL,
+  STORE_URL_DISPLAY,
+  NETWORK_NAME,
+  ON_DEVNET,
+  describeError,
+} from "./lib/devnet.js";
 
 /** The port the interface is fixed at (the devnet owns 8080/1337/10000/3001). */
 const PORT = Number(process.env.DEPLOY_PORT ?? process.env.PORT ?? 8787);
 /** The browser origins allowed to call this service. */
 const ALLOWED_ORIGINS = ["http://localhost:5173", "http://127.0.0.1:5173"];
-/** The store: created DAOs, as JSON. Gitignored — it is local devnet state. */
+/** The store: created DAOs, as JSON. Gitignored — one file per network, so a
+ * preprod run never lists local devnet deployments as its own. */
 const STORE_PATH =
   process.env.DAOS_FILE ??
-  join(dirname(fileURLToPath(import.meta.url)), "..", ".daos.json");
+  join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    ON_DEVNET ? ".daos.json" : ".daos-preprod.json",
+  );
 /** A body larger than this is not a DAO configuration. */
 const MAX_BODY_BYTES = 1_000_000;
-/** What the service says it deployed to: a local devnet, never a public network. */
-const NETWORK = "local-devnet";
+/** How the service names the chain it deploys to, in logs and in refusals. */
+const CHAIN = ON_DEVNET ? "the local devnet" : `the ${NETWORK_NAME} chain`;
 
 /** One deployment as the service reports (and stores) it. */
 export interface DaoRecord {
@@ -75,7 +86,7 @@ class DevnetUnreachable extends Error {
     readonly endpoint: string,
     readonly cause: string,
   ) {
-    super(`the local devnet is unreachable at ${endpoint}`);
+    super(`${CHAIN} is unreachable at ${STORE_URL_DISPLAY}`);
   }
 }
 
@@ -143,7 +154,7 @@ function serialize<T>(work: () => Promise<T>): Promise<T> {
 
 // ---------------------------------------------------------------- the deploy
 
-/** Fail unless the devnet answers — naming the endpoint that did not. */
+/** Fail unless the chain answers — naming the endpoint that did not, key-free. */
 async function requireDevnet(): Promise<void> {
   const endpoint = `${STORE_URL}blocks/latest`;
   try {
@@ -167,7 +178,7 @@ async function createDao(config: DaoConfig): Promise<DaoRecord> {
     id: daoId(deployed.mintTx, new Set(daos.map((dao) => dao.id))),
     createdAt: new Date().toISOString(),
     txId: deployed.mintTx,
-    network: NETWORK,
+    network: NETWORK_NAME,
     params: config,
     addresses: deployed.addresses,
     funder: deployed.funder.address,
@@ -250,7 +261,7 @@ function refusalPayload(err: unknown): {
     return {
       status: 502,
       payload: {
-        error: "the local devnet refused the deployment",
+        error: `${CHAIN} refused the deployment`,
         detail: failure.message,
         ...(failure.refusedBy === undefined ? {} : { refusedBy: failure.refusedBy }),
       },
@@ -259,7 +270,7 @@ function refusalPayload(err: unknown): {
   return {
     status: 502,
     payload: {
-      error: `the deployment failed against the local devnet (${STORE_URL})`,
+      error: `the deployment failed against ${CHAIN} (${STORE_URL_DISPLAY})`,
       detail: failure.message,
     },
   };
@@ -303,6 +314,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  // What this service is pointed at, for the UI to say before it deploys
+  // anything: the network name and whether it is a local devnet. No URL and no
+  // key — the preprod endpoint carries its key in the host.
+  if (path === "/api/network" && req.method === "GET") {
+    send(res, 200, { network: NETWORK_NAME, onDevnet: ON_DEVNET }, origin);
+    return;
+  }
+
   send(res, 404, { error: `no such route: ${path}` }, origin);
 }
 
@@ -316,11 +335,12 @@ export function startService(): Server {
   });
   server.listen(PORT, () => {
     console.log(`DAO creation service on http://localhost:${PORT}`);
-    console.log(`  store:  ${STORE_PATH}`);
-    console.log(`  devnet: ${STORE_URL}`);
-    console.log(`  CORS:   ${ALLOWED_ORIGINS.join(", ")}`);
+    console.log(`  network: ${NETWORK_NAME}`);
+    console.log(`  store:   ${STORE_PATH}`);
+    console.log(`  chain:   ${STORE_URL_DISPLAY}`);
+    console.log(`  CORS:    ${ALLOWED_ORIGINS.join(", ")}`);
     void requireDevnet().then(
-      () => console.log("  the devnet answers; POST /api/daos will deploy to it"),
+      () => console.log(`  ${CHAIN} answers; POST /api/daos will deploy to it`),
       (err: unknown) =>
         console.warn(
           `  the devnet does NOT answer (${describeError(err)}); POST /api/daos will answer 502`,

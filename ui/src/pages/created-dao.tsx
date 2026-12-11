@@ -44,7 +44,7 @@ function CreatedHeader({ dao }: { dao: CreatedDao }) {
               </h1>
               <Badge variant="accepted" className="gap-1 font-normal">
                 <CircleCheck className="size-3" />
-                created here — a real deployment on the local test network
+                created here — a real deployment on {dao.network.length > 0 ? dao.network : "the service's network"}
               </Badge>
               {dao.network.length > 0 ? (
                 <Badge variant="outline" className="font-normal">

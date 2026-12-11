@@ -1,16 +1,31 @@
 /**
- * Minimal Yaci DevKit harness for the DAO play script.
+ * The off-chain chain seam: "a developer with a wallet and a provider", for a
+ * local Yaci DevKit devnet or for preprod through Demeter.
  *
  * Adapted (trimmed) from contracts-library/offchain/meshjs/e2e/src/devnet.ts
- * (Apache-2.0). It stands in for "a developer with a wallet and a provider":
- * a YaciProvider patched for the devnet's live cost models and 2xx submits, a
- * local (Scalus) evaluator on the devnet's slot clock, a funded wallet, and
+ * (Apache-2.0): a YaciProvider patched for live cost models and 2xx submits, a
+ * local (Scalus) evaluator on the chain's slot clock, a funded wallet, and
  * sign/submit/wait helpers.
  *
- * Config from env (the shared devnet lifecycle publishes these to ../.env):
- *   INDEXER_URL / YACI_STORE_URL  (default http://localhost:8080/api/v1/)
- *   YACI_ADMIN_URL                (default http://localhost:10000)
+ * WHICH CHAIN is decided by INDEXER_URL (see ../.env.example):
+ *   a URL    -> that local devnet. Yaci DevKit publishes it (devnet/Justfile).
+ *   empty    -> Demeter, on preprod. Reads, the chain tip, the ledger's cost
+ *               models and submission all go through the Blockfrost port; the
+ *               scripts are evaluated offline, so no other API is needed.
+ *   unset    -> the local default below, so a fresh checkout stays local.
+ *
+ * The Demeter port answers the same paths a devnet does (it is the API Yaci
+ * Store imitates), so the provider itself is unchanged - only its base URL is,
+ * and the key rides in that URL's first host label because MeshJS's providers
+ * send no auth header. See docs/preprod.md.
+ *
+ * Other config, all from ../.env: YACI_ADMIN_URL (default
+ * http://localhost:10000), MNEMONIC (the funding wallet; devnet/Justfile's
+ * throwaway seed is the fallback), DEMETER_BLOCKFROST_KEY (or the
+ * DEMETER_API_KEY the scaffold's contract names) and DEMETER_BLOCKFROST_URL.
  */
+
+import { existsSync } from "node:fs";
 
 import {
   type Action,
@@ -29,14 +44,90 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 import { OfflineEvaluatorScalus } from "@meshsdk/core-cst";
+import { config as loadDotenv } from "dotenv";
 
 export type { YaciProvider };
 
+// The shared ../.env is the connection seam, and this is where every off-chain
+// entry point reads it: the scripts import this module, so none of them needs
+// its own dotenv call (the tests load it separately to probe reachability
+// first). First file wins, and the real environment still wins over all of it.
+for (const path of ["../.env", ".env.local", ".env"]) {
+  if (existsSync(path)) loadDotenv({ path, override: false });
+}
+
 export const NETWORK_ID = 0;
-export const STORE_URL =
-  process.env.YACI_STORE_URL ??
-  process.env.INDEXER_URL ??
-  "http://localhost:8080/api/v1/";
+const DEVNET_STORE_URL = "http://localhost:8080/api/v1/";
+
+/**
+ * The preprod base URL, with the port key as the first host label: `key` is
+ * Demeter's per-port key, and MeshJS providers cannot set the `dmtr-api-key`
+ * header, so the host carries it (Demeter documents this form for Mesh).
+ */
+function demeterStoreUrl(): string {
+  const network = process.env.CARDANO_NETWORK ?? "preprod";
+  const base = (
+    process.env.DEMETER_BLOCKFROST_URL ??
+    `https://cardano-${network}.blockfrost-m1.dmtr.host`
+  )
+    .trim()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/+$/, "");
+  const key = demeterKey();
+  return key === "" ? `https://${base}/` : `https://${key}.${base}/`;
+}
+
+/** Demeter's key for the Blockfrost port: the explicit name, or the scaffold's. */
+export function demeterKey(): string {
+  return (
+    process.env.DEMETER_BLOCKFROST_KEY?.trim() ??
+    process.env.DEMETER_API_KEY?.trim() ??
+    ""
+  );
+}
+
+const configuredIndexer = process.env.YACI_STORE_URL ?? process.env.INDEXER_URL;
+
+/**
+ * True when a local devnet is configured: `INDEXER_URL` holds a URL. Blank is
+ * the deliberate "no devnet" value the devnet lifecycle writes on `clean`, and
+ * unset is a fresh checkout - both mean the local default, which for blank is
+ * deliberately NOT what we want... so blank means Demeter, and unset means the
+ * devnet default. That is the contract ../.env.example documents.
+ */
+export const ON_DEVNET: boolean =
+  configuredIndexer === undefined || configuredIndexer.trim() !== "";
+
+export const STORE_URL: string =
+  configuredIndexer === undefined
+    ? DEVNET_STORE_URL
+    : configuredIndexer.trim() !== ""
+      ? configuredIndexer.trim()
+      : demeterStoreUrl();
+
+/**
+ * `STORE_URL` with the port key redacted: the key is part of the host, so
+ * anything that prints the URL for a human (a banner, an error naming the
+ * endpoint) must print this instead.
+ */
+export const STORE_URL_DISPLAY: string = STORE_URL.replace(
+  /^https:\/\/[^.]+\.(?=.*dmtr\.host)/,
+  "https://<key>.",
+);
+
+/** What this run talks to, for labels: the service reports it per deployment. */
+export const NETWORK_NAME: string = ON_DEVNET
+  ? "local-devnet"
+  : (process.env.CARDANO_NETWORK ?? "preprod");
+
+/**
+ * What a funding wallet must hold on a public network before a deployment can
+ * run: `deploy.ts` parks `REF_SCRIPT_COIN` (50 ADA) in each published
+ * reference-script UTxO — four fixed bounds plus one per asset, plus the
+ * wallet's own script — on top of min-UTxOs and fees. 500 ADA leaves headroom.
+ */
+export const PREPROD_MIN_LOVELACE = 500_000_000n;
+
 export const ADMIN_URL =
   process.env.YACI_ADMIN_URL ?? "http://localhost:10000";
 
@@ -227,6 +318,13 @@ export async function fundedAccount(
   provider: YaciProvider,
   adaTopups: number[] = [10_000, 10_000],
 ): Promise<Account> {
+  if (!ON_DEVNET) {
+    throw new Error(
+      `fundedAccount() brews a throwaway wallet and tops it up from the local ` +
+        `devnet's faucet, so it is devnet-only. On ${NETWORK_NAME} the funding ` +
+        `wallet is the MNEMONIC in ../.env — use devnetFunder().`,
+    );
+  }
   const wallet = new MeshWallet({
     networkId: NETWORK_ID,
     fetcher: provider,
@@ -282,14 +380,26 @@ export async function devnetFunder(
   provider: YaciProvider,
   minLovelace = 5_000_000_000n,
 ): Promise<Account> {
+  // On a public network the devnet's seed is not a fallback: `DEVNET_MNEMONIC`
+  // is committed to this repository and printed by the devnet it funds, so a
+  // wallet derived from it would be spendable by anyone who has read the repo.
+  // Sending testnet ADA to it would be funding a stranger's key.
+  const mnemonic = process.env.MNEMONIC?.trim();
+  if (mnemonic === undefined || mnemonic === "") {
+    throw new Error(
+      ON_DEVNET
+        ? "no MNEMONIC and no DEVNET_MNEMONIC: nothing to fund from"
+        : `no MNEMONIC is set, and the devnet's seed is not a fallback off a devnet: ` +
+            `it is committed to this repository, so an address derived from it is ` +
+            `one anyone who has read the repo can spend. Set MNEMONIC in ../.env ` +
+            `to a wallet you control, funded with at least ${PREPROD_MIN_LOVELACE} lovelace.`,
+    );
+  }
   const wallet = new MeshWallet({
     networkId: NETWORK_ID,
     fetcher: provider,
     submitter: provider,
-    key: {
-      type: "mnemonic",
-      words: (process.env.MNEMONIC ?? DEVNET_MNEMONIC).trim().split(/\s+/),
-    },
+    key: { type: "mnemonic", words: mnemonic.split(/\s+/) },
   });
   await wallet.init();
   const address = await wallet.getChangeAddress();
@@ -306,9 +416,23 @@ export async function devnetFunder(
     );
   };
 
-  if ((await balance()) < minLovelace) {
-    await provider.addressTopup(address, "10000");
-    await waitForUtxoCount(provider, address, 1);
+  const available = await balance();
+  if (ON_DEVNET) {
+    if (available < minLovelace) {
+      await provider.addressTopup(address, "10000");
+      await waitForUtxoCount(provider, address, 1);
+    }
+  } else if (available < PREPROD_MIN_LOVELACE) {
+    // There is no faucet to call out here, and no address of ours to fund: the
+    // wallet has to be the user's own. Say which wallet this is and what a
+    // deployment actually parks - REF_SCRIPT_COIN (50 ADA) per published
+    // reference script, six or seven of them, plus min-UTxOs and fees.
+    throw new Error(
+      `the MNEMONIC in ../.env derives ${address} on ${NETWORK_NAME}, and it holds ` +
+        `${available} lovelace. One deployment parks ~400 ADA in reference-script ` +
+        `UTxOs plus fees, so send at least ${PREPROD_MIN_LOVELACE} lovelace to the ` +
+        `wallet that mnemonic describes (this address) and retry.`,
+    );
   }
 
   const { pubKeyHash } = deserializeAddress(address);

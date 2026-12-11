@@ -10,3 +10,4 @@ Background and scoping for **Blueprint B: a Bounded Community-Run Liquidity and 
 - [`reports/business-precedents.md`](reports/business-precedents.md) — how comparable products earn (Yearn, Enzyme, kpk, Lido, Safe, Zodiac, CoW) and what transfers.
 - [`reports/safe.md`](reports/safe.md) — what Safe offers (EVM prior art).
 - [`reports/zodiac.md`](reports/zodiac.md) — what Zodiac offers, the Safe + Zodiac combination, and the mapping to our Cardano design.
+- [`preprod.md`](preprod.md) — running against **preprod** through Demeter: the one-switch seam, which port does what, the request/submission budgets, what to fund, and exactly what has and has not been verified.

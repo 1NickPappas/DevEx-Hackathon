@@ -25,8 +25,10 @@ on-chain/artifacts/
 yaci-cli.history
 logs/
 
-# The DAO-creation service's store: the DAOs it has deployed to the local devnet.
+# The DAO-creation service's stores: the DAOs it has deployed, per network. They
+# are kept apart so a preprod run never lists local devnet deployments as its own.
 /off-chain/.daos.json
+/off-chain/.daos-preprod.json
 
 # Dependencies
 node_modules/
