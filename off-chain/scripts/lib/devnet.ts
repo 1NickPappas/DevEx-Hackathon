@@ -371,15 +371,21 @@ export const DEVNET_MNEMONIC: string =
  * The devnet's own funded account: a **stable** wallet derived from the
  * devnet's standard mnemonic, so repeated deployments pay from (and return
  * change to) one address rather than brewing a new key each time. Topped up
- * from the faucet when its balance is short of `minLovelace`.
+ * from the faucet when its balance is short of `minLovelace`; off a devnet the
+ * threshold defaults to `PREPROD_MIN_LOVELACE` and no faucet is called.
  *
  * The flows' `fundedAccount` is the right shape for a throwaway test account;
  * this is the right shape for a long-running service.
  */
 export async function devnetFunder(
   provider: YaciProvider,
-  minLovelace = 5_000_000_000n,
+  minLovelace?: bigint,
 ): Promise<Account> {
+  // `minLovelace` is the devnet's faucet threshold, so off a devnet the default
+  // has to be the preprod floor instead: 5000 ADA there would let a wallet with
+  // 1 ADA pass this check and then fail mid-deployment, which is the confusing
+  // failure this guard exists to prevent.
+  const min = minLovelace ?? (ON_DEVNET ? 5_000_000_000n : PREPROD_MIN_LOVELACE);
   // On a public network the devnet's seed is not a fallback: `DEVNET_MNEMONIC`
   // is committed to this repository and printed by the devnet it funds, so a
   // wallet derived from it would be spendable by anyone who has read the repo.
@@ -418,7 +424,7 @@ export async function devnetFunder(
 
   const available = await balance();
   if (ON_DEVNET) {
-    if (available < minLovelace) {
+    if (available < min) {
       await provider.addressTopup(address, "10000");
       await waitForUtxoCount(provider, address, 1);
     }
