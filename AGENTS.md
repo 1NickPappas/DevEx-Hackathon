@@ -112,9 +112,7 @@ Run it with `just -f off-chain/Justfile dao-play` (against a local devnet) — s
 `on-chain/lib/treasury/` holds this project's extensions to the library's `smart_wallet`:
 a `treasury_settings` fork (rejects a zero sub-floor apply delay, an out-of-band fee rate
 and `Close` outright), a **per-asset** epoch spending limit (`asset_period_limit` — the
-reference limit caps lovelace only), and a service-fee rate cap (`treasury_fee_cap`), plus
-the wallet's stake credential (`treasury_stake`, with the `treasury_stake_delegation` effect)
-for permissionless reward harvest, registration, and DAO-voted pool delegation.
+reference limit caps lovelace only), and a service-fee rate cap (`treasury_fee_cap`).
 
 `just -f off-chain/Justfile treasury-assemble` assembles a treasury on a running devnet and
 proves each bound with a real transaction. Every bound rides on **one** wallet, attached as a
