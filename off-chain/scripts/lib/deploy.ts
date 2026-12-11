@@ -121,6 +121,14 @@ export const REF_SCRIPT_COIN = "50000000";
 export const MAX_TX_BYTES = 16_384;
 /** Lovelace the wallet's own UTxO carries at mint: its datum lists every bound. */
 export const WALLET_MIN_COIN = 5_000_000n;
+
+/**
+ * What a directory entry parks. Deliberately unspendable (`treasury_index`'s
+ * `spend` fails), so this is a permanent cost per DAO rather than a float. 2 ADA
+ * is not enough: the entry carries a native asset and a 32-byte inline datum, and
+ * the ledger asks 2_021_390 for exactly that, so this leaves headroom.
+ */
+export const INDEX_MIN_COIN = 3_000_000n;
 /**
  * Lovelace locked in the wallet-config settings UTxO. The `Propose`
  * continuation carries the same value with a larger datum (`next = Some(...)`),
@@ -169,6 +177,8 @@ export interface DeploymentAddresses {
   proposal: string;
   /** Our `treasury_vote` fork's address. */
   vote: string;
+  /** The directory entry's address (`treasury_index`): where this DAO is discoverable. */
+  index: string;
   /** The upgrade registry instance. */
   registry: string;
 }
@@ -644,8 +654,11 @@ export function walletDatumFor(
 /** Label of the wallet's continuation output, which the redeemers point at. */
 export const WALLET_OUTPUT = "wallet";
 
+/** The label the directory entry is built under. */
+export const INDEX_OUTPUT = "index";
+
 /**
- * Mirror of the library's `walletMintParts`, with two differences:
+ * Mirror of the library's `walletMintParts`, with three differences:
  *
  *  - every delegated script is registered by a **reference-script witness**
  *    instead of an inlined one, so minting stays under the size limit however
@@ -657,7 +670,11 @@ export const WALLET_OUTPUT = "wallet";
  *    `smartWalletScriptAddress`. The library passes no stake credential, i.e. an
  *    **enterprise** address whose ada can never be delegated; this deployment
  *    passes the treasury stake credential, so the wallet sits at a base address
- *    whose stake is the DAO's to move.
+ *    whose stake is the DAO's to move;
+ *  - a **directory entry** is minted alongside the wallet NFT (`treasury_index`).
+ *    It has to be this transaction: that policy requires the treasury NFT to be
+ *    minted with it, which is what stops an entry existing without a deployment
+ *    behind it.
  */
 export function walletMintPartsWithReferences(p: {
   script: PlutusScript;
@@ -670,8 +687,16 @@ export function walletMintPartsWithReferences(p: {
   refAddress: string;
   /** The wallet's address: the deployment's base address, not the library's. */
   walletAddress: string;
+  /** The directory entry this deployment publishes; see `treasury_index`. */
+  index: { script: PlutusScript; address: string; datum: string };
 }): PartsInput {
   const policyId = resolveScriptHash(p.script.code, p.script.version);
+  // The entry's asset name is the seed's transaction id, which satisfies the
+  // policy's one-shot rule for free: the seed UTxO is spent below, and an input
+  // can be spent only once - so the name is globally unique and cannot be
+  // re-minted later.
+  const indexPolicy = resolveScriptHash(p.index.script.code, p.index.script.version);
+  const indexUnit = indexPolicy + p.seedUtxo.input.txHash;
   return [
     authorizationParts(p.admin, undefined),
     p.spenders.map((ref) =>
@@ -699,6 +724,22 @@ export function walletMintPartsWithReferences(p: {
         [policyId + p.walletTokenName]: 1n,
       },
       datum: { type: "inline", data: walletDatumToData(p.datum) },
+    }),
+    // The directory entry, and it has to ride in *this* transaction: the policy
+    // requires the treasury NFT to be minted alongside it, which is what stops
+    // an entry existing without a deployment behind it.
+    mint.plutus({
+      script: p.index.script,
+      redeemer: { data: mConStr0([]) },
+      // The name only: `mint.plutus` prepends the policy, as it does for the
+      // wallet's own NFT above. The full unit is only for output values.
+      assets: { [p.seedUtxo.input.txHash]: 1n },
+    }),
+    output({
+      label: INDEX_OUTPUT,
+      address: p.index.address,
+      value: { lovelace: INDEX_MIN_COIN, [indexUnit]: 1n },
+      datum: { type: "inline", data: p.index.datum },
     }),
     // The wallet's own script, so every spend can witness it by reference.
     output({
@@ -1051,6 +1092,26 @@ export async function deployTreasury(
   scenario("mint the wallet, registering every bound by reference");
   log(`\nMinting the wallet with ${spenders.length} bounds ...`);
   const initialDatum = walletDatumFor(spenders, 0, { ada: 0n, assets: {} });
+
+  // The directory entry: what lets a client with no off-chain service find this
+  // DAO at all. Its datum carries the hashes a client cannot derive - every one
+  // of them is a function of the seed - plus the policy that enumerates the
+  // DAO's proposals. `treasury: walletHash` is the field the policy *checks*:
+  // this transaction must mint the treasury NFT under exactly it.
+  const indexScript = useValidator("treasury_index.treasury_index.mint", []);
+  const indexAddr = serializePlutusScript(indexScript, undefined, NETWORK_ID).address;
+  const indexDatum = mConStr0([
+    // The label is the seed out-reference, in text: unique, deterministic, and
+    // known before the transaction is built (the seed's own transaction id is
+    // the entry's asset name, so name and label agree). Mesh encodes a string
+    // as UTF-8, so no hex-encoding here.
+    `${seed.input.txHash}#${seed.input.outputIndex}`,
+    walletHash,
+    dao.proposalPolicy,
+    resolveScriptHash(dao.vote.code, dao.vote.version),
+    resolveScriptHash(dao.settings.code, dao.settings.version),
+  ]);
+
   const mintParts = walletMintPartsWithReferences({
     script: walletScript,
     walletTokenName: WALLET_TOKEN_NAME,
@@ -1060,6 +1121,7 @@ export async function deployTreasury(
     spenders: spenders.map((s) => s.ref),
     refAddress: funder.address,
     walletAddress,
+    index: { script: indexScript, address: indexAddr, datum: indexDatum },
   });
   // Every script this deployment publishes is part of what it ships, so no
   // later transaction of the same deployment may spend one. (The ledger also
@@ -1216,6 +1278,7 @@ export async function deployTreasury(
       proposal: dao.proposalAddr,
       vote: dao.voteAddr,
       registry: registryAddr,
+      index: indexAddr,
     },
   };
 }
