@@ -175,6 +175,14 @@ Ran, this session:
 - `devnet dev` / `clean` flipping the mode, the seam reporting each
 - the whole vitest suite in local mode (green, ~240 s; it waits out a real
   timelock)
+- `preprod-tx` against the devnet: build-only wrote a signed 588-byte
+  transaction and submitted nothing, `--submit` produced a real tx and the
+  wallet lost exactly the fee with the funds never leaving it
+- that a deployment's reference-script ADA is **not** stranded: `deploy.ts`
+  addresses every published script's UTxO to the funder's own wallet
+  (`payer.address`), so the 250 ADA is key-controlled money any later spend
+  consumes - a deployment that fails partway leaves it in the funding wallet,
+  not locked in a script
 
 Not run, with the reason:
 
@@ -185,5 +193,7 @@ Not run, with the reason:
   the only thing the UI talks to, and it is verified.
 - **Ogmios, Kupo and UTxO RPC**, beyond the key being present in the
   environment: nothing on this path calls them.
-- **recovery of the reference-script ADA.** The scripts' UTxOs are the DAO's,
-  but nothing here spends them back yet.
+- **deliberate recovery**: nothing sweeps those reference-script UTxOs into one
+  output or reports their balance, so the wallet shows them mixed in with
+  spendable funds rather than as a recoverable pot. Spending them works through
+  any ordinary transaction; *presenting* them as recoverable does not exist.
