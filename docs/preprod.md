@@ -153,9 +153,23 @@ which chain it is about to deploy to instead of assuming.
    just -f ui/Justfile dev                  # then open the landing page
    ```
 
-   `preprod-setup` goes *through* the running service rather than around it, so
-   the treasury lands in the store the UI's directory reads. It reports what is
-   already there instead of deploying again unless you pass `--force`.
+4. **Back to the local devnet.** Preprod is a *choice*, and one that sticks: the
+   steps above leave `INDEXER_URL` blank, so `serve` comes up on preprod until
+   something changes it. `just -f devnet/Justfile dev` flips it back (it writes
+   `INDEXER_URL` again and starts a devnet), and `just -f devnet/Justfile clean`
+   flips to preprod *and stops the devnet* - so do not run `clean` expecting to
+   keep a local chain. Restart `serve` after either: it reads the mode at
+   startup, so a running service keeps the network it was born with.
+
+**A finished deployment leaves two records** (both gitignored, neither in git):
+the service's store (`.daos-preprod.json`) for the directory, and the
+`TREASURY_*` keys `../.env` for whatever needs the addresses later. The service
+writes the second one, not the client, so a client that times out does not take
+the record with it. `preprod-setup` reads them back and redeploys nothing.
+
+**What exists on preprod as of this writing**: `dao-cd08cb04949a`, minted in
+`cd08cb04…` (block 5517325), with the settings/wallet/stake/proposal/vote/registry
+addresses in `../.env`.
 
 **Refusing to fund a stranger.** `devnetFunder` will not fall back to
 `DEVNET_MNEMONIC` off a devnet: that phrase is committed to this repository and
