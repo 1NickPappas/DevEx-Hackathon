@@ -46,6 +46,9 @@ not worth a new toolchain.
 
 ## 2. What is missing, in priority order
 
+**Status: all four batches landed, 78 → 99 checks.** What remains uncovered at this layer is
+the wrapper layer (Lean plus the devnet flows, §1) and the two off-chain flows named in §4.
+
 ### Batch 1 — the forks' spend paths (our deltas, no coverage today)
 
 `settings.test.ak`:
@@ -117,7 +120,11 @@ Rules that keep these tests worth having:
 - a scenario test must move real state (an input spent, a continuation written) — if it only
   compares values, it belongs in the pure batch;
 - no test may be weakened or dropped to make `aiken check` green. A refusal that cannot be
-  produced is a finding, not a nuisance.
+  produced is a finding, not a nuisance;
+- **every new assertion is checked by mutation**: copy the project, make the logic violate the
+  property, and confirm the test flips. Batch 4's control run shows why — a plausible-looking
+  test that survives a wrong implementation is worse than no test — and the same method tells
+  you when an existing anchor already pins a case, so the duplicate is not added.
 
 ## 4. Non-goals
 

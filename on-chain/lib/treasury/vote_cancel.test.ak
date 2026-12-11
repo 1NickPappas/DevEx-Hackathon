@@ -69,6 +69,12 @@ fn proposal_datum() -> ProposalDatum {
   }
 }
 
+/// The same poll, one second later: its voting phase ends at 5_000 instead of
+/// 4_000, so its cutoff moves with it.
+fn later_proposal_datum() -> ProposalDatum {
+  ProposalDatum { ..proposal_datum(), start_time: start_time + 1_000 }
+}
+
 fn vote_input() -> Input {
   Input {
     output_reference: OutputReference { transaction_id: tx_id, output_index: 0 },
@@ -82,15 +88,34 @@ fn vote_input() -> Input {
   }
 }
 
-fn proposal_input() -> Input {
+fn proposal_input_with(datum: ProposalDatum) -> Input {
   Input {
     output_reference: OutputReference { transaction_id: tx_id, output_index: 1 },
     output: Output {
       address: from_script(proposal_policy),
       value: assets.from_asset(proposal_policy, proposal_name, 1),
-      datum: InlineDatum(proposal_datum()),
+      datum: InlineDatum(datum),
       reference_script: None,
     },
+  }
+}
+
+fn proposal_input() -> Input {
+  proposal_input_with(proposal_datum())
+}
+
+fn cancel_tx_against(
+  proposal: Input,
+  lower: Int,
+  upper: Int,
+  signers: List<VerificationKeyHash>,
+) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [vote_input(), proposal],
+    mint: assets.from_asset(vote_policy, vote_token, -1),
+    extra_signatories: signers,
+    validity_range: interval.between(lower, upper),
   }
 }
 
@@ -99,13 +124,22 @@ fn cancel_tx(
   upper: Int,
   signers: List<VerificationKeyHash>,
 ) -> Transaction {
-  Transaction {
-    ..placeholder,
-    inputs: [vote_input(), proposal_input()],
-    mint: assets.from_asset(vote_policy, vote_token, -1),
-    extra_signatories: signers,
-    validity_range: interval.between(lower, upper),
-  }
+  cancel_tx_against(proposal_input(), lower, upper, signers)
+}
+
+fn validate_against(
+  proposal: ProposalDatum,
+  lower: Int,
+  upper: Int,
+  signers: List<VerificationKeyHash>,
+) -> Bool {
+  validate_vote_cancel(
+    proposal_policy,
+    cancel_cutoff,
+    vote_datum(),
+    vote_input().output_reference,
+    cancel_tx_against(proposal_input_with(proposal), lower, upper, signers),
+  )
 }
 
 fn validate(
@@ -152,4 +186,12 @@ test cancel_without_burning_the_nft_rejected() fail {
     vote_input().output_reference,
     tx,
   )
+}
+
+test the_cutoff_follows_the_live_polls_timing() {
+  // Slot 3_500 is refused for the poll above, whose voting phase ends at 4_000.
+  // The spent proposal UTxO here ends at 5_000, so the same slot is still
+  // outside its cutoff: the guard reads `voting_end` from the live poll, not
+  // from a constant.
+  validate_against(later_proposal_datum(), 3_500, 3_500, [owner])
 }

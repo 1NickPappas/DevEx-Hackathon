@@ -145,7 +145,21 @@ test wrong_next_state_rejected() fail {
   validate(tokens(100), tokens(60), 1500, state(2000, 30), state(2000, 71))
 }
 
+test a_stale_continuation_is_refused() fail {
+  // 40 leaves the wallet (100 → 60), so the continuation must report
+  // 30 + 40. Presenting the stored 30 instead would let a spender reset the
+  // accumulator and spend the same headroom again.
+  validate(tokens(100), tokens(60), 1500, state(2000, 30), state(2000, 30))
+}
+
 // --------------------------------------------------------------- rollover
+
+test lower_at_the_period_boundary_rolls_over() {
+  // The validity lower bound 2000 is *exactly* the end of the stored period
+  // (2000). Periods are `[start, end)`, so this transaction is in the period
+  // ending 3000 and the previous 90 is discarded, not charged against the cap.
+  validate(tokens(100), tokens(60), 2000, state(2000, 90), state(3000, 40))
+}
 
 test rollover_resets_the_accumulator() {
   // The previous 90 is discarded, not carried over.
