@@ -1,0 +1,23 @@
+# UI component (Vite + React + TypeScript + shadcn/ui)
+# Part of DevEx-Hackathon
+#
+# A local, hand-written mock: no wallet connection, no chain reads, nothing
+# signed. It renders what the contracts assert - every scenario card names the
+# flow or test that asserts the same verdict for real - so the claims on screen
+# can be checked against the repository.
+#
+# just dev     serve it on http://localhost:5173 (long-running)
+# just build   install, typecheck and produce dist/
+# just test    typecheck only (there are no behavioural UI tests yet)
+build:
+	@npm install --no-audit --no-fund
+	@npm run build
+
+test:
+	@npm run typecheck
+
+dev:
+	@npm run dev
+
+clean:
+	@rm -rf dist node_modules
