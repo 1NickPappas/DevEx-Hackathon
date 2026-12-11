@@ -32,7 +32,7 @@ export function DaoHeader({ dao }: { dao: Dao }) {
                   </Badge>
                 )}
                 <Badge variant="outline" className="font-normal">
-                  mock — no wallet, no chain, nothing signed
+                  mock — sample data, no chain, nothing signed
                 </Badge>
               </div>
               <p className="font-mono text-xs text-muted-foreground">{dao.address}</p>

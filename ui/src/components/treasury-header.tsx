@@ -17,7 +17,7 @@ export function TreasuryHeader() {
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-semibold">{treasury.label}</h1>
                 <Badge variant="outline" className="font-normal">
-                  mock — no wallet, no chain, nothing signed
+                  mock — sample data, no chain, nothing signed
                 </Badge>
               </div>
               <p className="font-mono text-xs text-muted-foreground">{treasury.address}</p>

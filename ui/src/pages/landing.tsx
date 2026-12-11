@@ -39,7 +39,7 @@ function LandingHeader() {
           <Landmark className="size-5 text-muted-foreground" />
           <span className="text-sm font-medium">Bounded treasury</span>
           <Badge variant="outline" className="font-normal">
-            mock — no wallet, no chain, nothing signed
+            mock — sample data, no chain, nothing signed
           </Badge>
         </div>
         <h1 className="max-w-3xl text-3xl font-semibold tracking-tight">

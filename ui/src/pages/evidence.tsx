@@ -107,10 +107,12 @@ export function Evidence() {
           how to read this mock
         </Badge>
         <p className="text-sm leading-relaxed text-muted-foreground">
-          The treasury state on this site is hand-written, not read from a chain — there is no wallet
-          connection and nothing is signed. Each scenario card names the flow or test that asserts
-          the same verdict for real, so any claim here can be checked against the repository. Where a
-          capability is still being built, the card says so instead of inventing it.
+          The treasury state on this site is hand-written, not read from a chain, and nothing is
+          signed. The separate Wallet page is the one exception: it reads a single real balance from
+          a local test network and says on screen that it is the only part of the site that does.
+          Each scenario card names the flow or test that asserts the same verdict for real, so any
+          claim here can be checked against the repository. Where a capability is still being built,
+          the card says so instead of inventing it.
         </p>
       </div>
     </div>

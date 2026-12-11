@@ -39,7 +39,7 @@ function DocsHeader() {
           <BookOpen className="size-5 text-muted-foreground" />
           <span className="text-sm font-medium">The guide</span>
           <Badge variant="outline" className="font-normal">
-            mock — no wallet, no chain, nothing signed
+            mock — sample data, no chain, nothing signed
           </Badge>
         </div>
         <h1 className="text-2xl font-semibold tracking-tight">New to all this? Start here.</h1>

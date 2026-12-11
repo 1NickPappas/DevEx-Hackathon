@@ -1,5 +1,13 @@
 /// <reference types="vite/client" />
 
+// The devnet connection seam (`src/lib/devnet.ts`) is overridable from the shell,
+// e.g. `VITE_INDEXER_URL=http://127.0.0.1:9/api/v1/ npm run dev` for a failure test.
+interface ImportMetaEnv {
+  readonly VITE_INDEXER_URL?: string;
+  readonly VITE_YACI_ADMIN_URL?: string;
+  readonly VITE_DEVNET_MNEMONIC?: string;
+}
+
 // A `.mdx` file compiles to one React component (see `@mdx-js/rollup` in
 // `vite.config.ts`). The guide imports them directly, so `tsc` needs the shape.
 declare module "*.mdx" {
