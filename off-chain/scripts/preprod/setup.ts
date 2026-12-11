@@ -9,9 +9,9 @@
  * is one place that deploys, and the UI uses it too.
  *
  * Idempotent by design. A deployment parks 50 ADA per published reference
- * script in UTxOs (four bounds here, ~200 ADA) plus fees, so re-running is
- * cheap only if it does nothing: it reports what is already there and stops,
- * unless `--force` asks for another one.
+ * script - four bounds here, so `5 x 50 = 250 ADA` parked plus a 200 ADA
+ * reserve - and re-running is cheap only if it does nothing: it reports what is
+ * already there and stops, unless `--force` asks for another one.
  *
  * The configuration is deliberately operable rather than a copy of the form's
  * placeholders: the operator and the fee beneficiary are the *funding wallet's

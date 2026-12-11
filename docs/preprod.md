@@ -98,9 +98,11 @@ Three gotchas worth keeping:
   under 20/s.
 - **Submissions are serialised** by the deployment service (one process-wide
   queue), which is also what the Submit API's 5/minute wants.
-- **A deployment is ~10 transactions** and publishes 4-7 reference scripts -
-  50 ADA each - so it parks **~200-400 ADA** in script UTxOs, plus min-UTxOs and
-  fees. One deployment per network per session is the budget.
+- **A deployment is ~10 transactions** and publishes one reference script per
+  bound - 50 ADA each, four bounds with no assets, plus a 200 ADA reserve
+  (`ensureLovelace`'s `(bounds + 1) x 50 ADA + 200 ADA`) - so it parks
+  **450 ADA** with no assets, more with each configured asset. One deployment
+  per network per session is the budget.
 - **`429` on this port comes back with an empty body and no `Retry-After`**, so
   a burst is visibly a rate limit rather than a chain error. The flows submit
   one at a time and read with retries, which is what keeps this from happening.
@@ -133,8 +135,10 @@ which chain it is about to deploy to instead of assuming.
 1. **Get testnet ADA.** Create or use a wallet (Lace on preprod), then use the
    faucet linked from
    [docs.cardano.org/cardano-testnets/tools/faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/).
-   Send **at least 500 ADA** to it: a deployment parks ~400 ADA in
-   reference-script UTxOs (recoverable - they are the DAO's own UTxOs) plus fees.
+   Send **at least 450 ADA** to it: a deployment with no assets parks
+   `5 x 50 = 250 ADA` in reference-script UTxOs (recoverable - they are the
+   DAO's own UTxOs) and reserves 200 ADA more, and `ensureLovelace` checks it
+   exactly before publishing anything.
 2. **Put the mnemonic in `.env`.** `MNEMONIC=` is the one value no script can
    derive. The key stays out of git (`.env` is gitignored); `off-chain/.env.local`
    works too.

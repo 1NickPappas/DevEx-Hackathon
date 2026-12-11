@@ -122,11 +122,17 @@ export const NETWORK_NAME: string = ON_DEVNET
 
 /**
  * What a funding wallet must hold on a public network before a deployment can
- * run: `deploy.ts` parks `REF_SCRIPT_COIN` (50 ADA) in each published
- * reference-script UTxO — four fixed bounds plus one per asset, plus the
- * wallet's own script — on top of min-UTxOs and fees. 500 ADA leaves headroom.
+ * run, to warn *before* a run starts rather than partway through.
+ *
+ * The authoritative figure is computed at deploy time by `ensureLovelace`:
+ * `(bounds + 1) x REF_SCRIPT_COIN + 200 ADA`, where `bounds` is `boundsFor`'s
+ * four fixed bounds (recipient allow-list, ADA epoch cap, asset allow-list,
+ * service-fee rate cap) plus one per configured asset. So a deployment with no
+ * assets parks `5 x 50 = 250 ADA` and reserves 200 more: **450 ADA**. This
+ * constant only has to be a floor that covers a run without assets; a run with
+ * assets is checked exactly by `ensureLovelace` itself.
  */
-export const PREPROD_MIN_LOVELACE = 500_000_000n;
+export const PREPROD_MIN_LOVELACE = 450_000_000n;
 
 export const ADMIN_URL =
   process.env.YACI_ADMIN_URL ?? "http://localhost:10000";
@@ -430,14 +436,15 @@ export async function devnetFunder(
     }
   } else if (available < PREPROD_MIN_LOVELACE) {
     // There is no faucet to call out here, and no address of ours to fund: the
-    // wallet has to be the user's own. Say which wallet this is and what a
-    // deployment actually parks - REF_SCRIPT_COIN (50 ADA) per published
-    // reference script, six or seven of them, plus min-UTxOs and fees.
+    // wallet has to be the user's own. The figure below is the floor for a
+    // deployment with no assets; `ensureLovelace` checks it exactly at deploy
+    // time (`(bounds + 1) x 50 ADA + 200 ADA`).
     throw new Error(
       `the MNEMONIC in ../.env derives ${address} on ${NETWORK_NAME}, and it holds ` +
-        `${available} lovelace. One deployment parks ~400 ADA in reference-script ` +
-        `UTxOs plus fees, so send at least ${PREPROD_MIN_LOVELACE} lovelace to the ` +
-        `wallet that mnemonic describes (this address) and retry.`,
+        `${available} lovelace. A deployment parks 50 ADA per published reference ` +
+        `script (four bounds with no assets) plus a 200 ADA reserve, so send at ` +
+        `least ${PREPROD_MIN_LOVELACE} lovelace to the wallet that mnemonic ` +
+        `describes (this address) and retry.`,
     );
   }
 
