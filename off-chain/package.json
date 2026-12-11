@@ -1,7 +1,7 @@
 {
   "name": "DevEx-Hackathon-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard bindings for DevEx-Hackathon — importable as a library",
+  "description": "Off-chain blueprint access for DevEx-Hackathon — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
@@ -10,10 +10,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
-    },
-    "./node": {
-      "types": "./dist/node.d.ts",
-      "import": "./dist/node.js"
     }
   },
   "files": [
@@ -25,8 +21,6 @@
     "build": "tsc",
     "pretypecheck": "npm run bundle-blueprint",
     "typecheck": "tsc --noEmit",
-    "prestart": "npm run bundle-blueprint",
-    "start": "tsx src/cli.ts",
     "pretest": "npm run bundle-blueprint",
     "test": "vitest run --passWithNoTests"
   },

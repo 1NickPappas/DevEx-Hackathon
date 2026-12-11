@@ -13,15 +13,15 @@ It is a development/testing tool, never deployed, which is why it fills the
 
 | Command | What it does |
 |---|---|
-| `just test` | **Self-contained.** Spins up a throwaway devnet, runs the integration test against it, then tears it down — one command, no `just dev` first. If `yaci-devkit` isn't installed, it skips and passes (so CI without it stays green). |
-| `just dev` | Start a **persistent** devnet (for iterating on transactions with the off-chain `create`/`redeem`) and write its connection details into `../.env`. Long-running — Ctrl-C to stop. |
+| `just test` | **Self-contained.** Spins up a throwaway devnet, runs the components' integration suites against it, then tears it down — one command, no `just dev` first. If `yaci-devkit` isn't installed, it skips and passes (so CI without it stays green). |
+| `just dev` | Start a **persistent** devnet (for iterating on the off-chain treasury flows) and write its connection details into `../.env`. Long-running — Ctrl-C to stop. |
 | `just clean` | Stop the devnet and clear the connection details from `../.env`. |
 | `just build` | No-op (a devnet has nothing to build). |
 
 `just test` drives the devnet lifecycle in `scripts/devnet-test.sh` (start →
-wait until the chain is advancing and the faucet can fund an address → run
-`integration.test.mjs` → always tear down). `just dev` is only for interactive
-work where you want a devnet to stay up.
+wait until the chain is advancing and the faucet can fund an address → run each
+component's vitest integration suite → always tear down). `just dev` is only for
+interactive work where you want a devnet to stay up.
 
 ## How off-chain connects to it
 
@@ -63,9 +63,10 @@ devnet:default> topup addr_test1... 1000
 or fund programmatically from off-chain via the admin API at `YACI_ADMIN_URL`
 (MeshJS: `await provider.addressTopup(address, lovelace)`).
 
-## Extending the test
+## The integration suites
 
-`integration.test.mjs` is dependency-free (Node's built-in `fetch`). It checks
-that the devnet serves protocol parameters and that the on-chain blueprint (if
-built) loads. Grow it into real deploy/spend round-trips as your protocol takes
-shape — add a `package.json` and a richer test runner if you outgrow plain Node.
+The devnet smoke test is now the components' own vitest suites: `just test`
+points `INDEXER_URL` at the ephemeral devnet and runs `off-chain`'s flows
+against it, so a real deploy/spend round-trip is what proves the seam. Add a
+flow under `off-chain/tests/` and it is picked up automatically; components
+without a devnet running self-skip, keeping CI green.

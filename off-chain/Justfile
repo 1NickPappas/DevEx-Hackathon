@@ -1,10 +1,10 @@
-# Off-chain component (MeshJS) — GiftCard
+# Off-chain component (MeshJS) — treasury flows
 # Part of DevEx-Hackathon
 #
 # @meshsdk/core is pinned exactly in package.json. Since 1.9.2, MeshWallet
 # caches the wallet's UTxOs for 10 s; on 2.x a transaction's submit() clears
 # that cache, as long as the wallet and the contract share one provider object
-# (see src/node.ts). Otherwise a transaction built right after another one
+# (see scripts/lib/devnet.ts). Otherwise a transaction built right after another one
 # spends UTxOs that one already spent ("Unknown transaction input"). Re-run the
 # devnet integration test before bumping it.
 
@@ -35,24 +35,9 @@ test: _install
 # Run ONE treasury flow as its vitest file (flow selection = file selection):
 #   just -f off-chain/Justfile test-flow registry
 # The flow names are assemble, govern and registry. Same devnet and blueprint
-# prerequisites as the CLI recipes below.
+# prerequisites as the flow recipes below.
 test-flow flow: _install _blueprint
     npx vitest run tests/treasury/{{flow}}.test.ts
-
-# Status: show the loaded blueprint and whether the env is ready for txs.
-dev: _install
-    npm run start
-
-# Create a gift card: mint a token and lock <lovelace> at the script address.
-# Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
-
-# Redeem the gift card produced by the create transaction <txhash>.
-redeem txhash: _install
-    npx tsx src/cli.ts redeem {{txhash}}
 
 # Deploy the DAO (Settings instance + stake validator) and create a
 # token-weighted stake position on the local Yaci devnet, via

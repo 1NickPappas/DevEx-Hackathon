@@ -4,7 +4,7 @@
 
 See `proposal.md` for motivation and `specs/` for the required behavior. Constraints that shape the approach:
 
-- **The scaffold already composes one library contract.** `on-chain/validators/dao_smoke.ak` imports `contracts_library/dao/stake/mint` predicates and compiles against `contracts-library-aiken` 0.2.0 (`on-chain/aiken.toml`). The dependency and the off-chain MeshJS builders (`@contracts-library/meshjs`) are wired; the devnet is Yaci.
+- **The library's DAO is composed end to end.** `contracts-library-aiken` 0.2.0 is pinned in `on-chain/aiken.toml`, and the real DAO round in `off-chain/scripts/treasury/govern.ts` deploys the library DAO and runs propose → vote → tally → close against it. The off-chain MeshJS builders (`@contracts-library/meshjs`) are wired; the devnet is Yaci.
 - **Cardano validators are immutable and content-addressed.** Logic cannot change in place, so "upgradeability" must be an indirection, not a mutation.
 - **eUTxO.** State lives in UTxOs guarded by predicates over the whole transaction; composability requires each validator to assert only about its own UTxOs, its authorization, and the validity range (`docs/reports/contracts-library.md`).
 - **The library is beta / unaudited** ("ready-to-audit"), and some parameters are compile-time (notably `smart_wallet.admin`).

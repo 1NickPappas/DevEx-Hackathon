@@ -1,12 +1,13 @@
 # Ephemeral Yaci devnet lifecycle for `just test`.
 #
 # Starts a throwaway devnet, waits until its Blockfrost-compatible API is
-# serving, runs the integration test against it, then ALWAYS tears it down —
-# the whole round-trip from a single `just test`, with no `just dev` first.
+# serving, runs the components' integration suites against it, then ALWAYS tears
+# it down — the whole round-trip from a single `just test`, with no `just dev`
+# first.
 #
 # Degrades gracefully when yaci-devkit is not installed, so CI without it (and
-# the per-tool build/test smoke gate) stays green: the integration test then
-# runs with no devnet and skips itself.
+# the per-tool build/test smoke gate) stays green: nothing runs and the script
+# exits 0.
 #
 # Set CARDANO_INIT_REQUIRE_DEVNET=1 to turn every graceful skip into a hard
 # failure. The end-to-end CI smoke test uses this so a green run proves the
@@ -28,10 +29,10 @@ if ! command -v yaci-devkit >/dev/null 2>&1; then
     echo "  Install it: npm install -g @bloxbean/yaci-devkit"
     exit 1
   fi
-  echo "• yaci-devkit not installed — running the test without a devnet (it will skip)."
+  echo "• yaci-devkit not installed — no devnet to run the integration suites against."
   echo "  Install it for the full integration test:"
   echo "  npm install -g @bloxbean/yaci-devkit"
-  exec node integration.test.mjs
+  exit 0
 fi
 
 DEVNET_PID=""
@@ -181,12 +182,11 @@ const probe = async () => {
 probe();
 " || { echo "✗ Devnet did not become ready."; exit 1; }
 
-# Devnet is up. Point the test at it explicitly (overrides ../.env) and run the
-# standalone smoke test.
-INDEXER_URL="$API_URL" node integration.test.mjs
-
-# Run any off-chain or fullstack component's suite against this devnet too. Its
-# integration tests pick up INDEXER_URL and self-skip when no devnet is set.
+# Devnet is up. Point each component's integration suite at it explicitly
+# (overrides ../.env) and run it. These suites are the smoke test now: every
+# treasury flow exercises the real seam — the Blockfrost-compatible API and the
+# faucet — end to end through vitest, so there is no separate smoke round-trip
+# left to run.
 for component in off-chain protocol; do
   if [ -f "../$component/Justfile" ]; then
     echo "Running $component integration tests against the devnet ..."
