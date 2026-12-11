@@ -18,6 +18,16 @@ It is a development/testing tool, never deployed, which is why it fills the
 | `just clean` | Stop the devnet and clear the connection details from `../.env`. |
 | `just build` | No-op (a devnet has nothing to build). |
 
+**Launch `just dev` detached** — `setsid -f just -f devnet/Justfile dev > /dev/null 2>&1 < /dev/null`
+— whenever it is not running in a terminal you are watching. Run under a
+command deadline it is killed when that deadline expires, and the devnet dies
+with it: `../.env` still names `http://localhost:8080/api/v1/` while nothing
+listens on 8080, so every later run fails against a URL that looks configured.
+(That is also why a failure from the MeshJS provider can surface as
+`XMLHttpRequest is not defined` — an unreachable endpoint's real error is
+swallowed by the provider's browser-only error path.) To recover: run `just clean`
+to blank the stale key, then launch again.
+
 `just test` drives the devnet lifecycle in `scripts/devnet-test.sh` (start →
 wait until the chain is advancing and the faucet can fund an address → run each
 component's vitest integration suite → always tear down). `just dev` is only for
