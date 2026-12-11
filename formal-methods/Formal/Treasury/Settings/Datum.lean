@@ -277,7 +277,7 @@ def rejects (ctx : ScriptContext) : Prop := ¬ accepts ctx
 
 /-! ## The contexts under test -/
 
-/-- A sane policy: the floor delay `3_600_000` and `500` bps of fee. -/
+/-- A sane policy: the floor delay `60_000` and `500` bps of fee. -/
 def saneCtx : ScriptContext := mkCtx minApplyDelay feeRateBps
 
 /-- The same policy one millisecond under the floor. -/

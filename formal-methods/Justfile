@@ -49,10 +49,10 @@ _deps:
 build:
 	cd {{onchain}} && aiken build -u
 
-# Encode each artifacts/<module>.<validator>.mint.uplc into
-# Scripts/<module>_mint.flat (hex), and each
-# artifacts/<module>.<validator>.withdraw.uplc into Scripts/<module>_withdraw.flat
-# (hex), for the handlers we verify.
+# Encode each artifacts/<module>.<validator>.{mint,spend,withdraw}.uplc into
+# Scripts/<module>_{mint,spend,withdraw}.flat (hex), for the handlers we verify:
+# `treasury_settings` mint, `treasury_registry_settings` mint and spend,
+# `treasury_vote` spend, `asset_period_limit` withdraw.
 flats: build
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -60,7 +60,7 @@ flats: build
 	shopt -s nullglob
 	for f in {{artifacts}}/*.mint.uplc; do
 	  base="$(basename "$f" .mint.uplc)"; module="${base%%.*}"
-	  case "$module" in dao_smoke|treasury_settings) ;; *) continue ;; esac
+	  case "$module" in treasury_settings|treasury_registry_settings) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_mint.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_mint.flat"
 	done
@@ -72,10 +72,23 @@ flats: build
 	done
 	for f in {{artifacts}}/*.spend.uplc; do
 	  base="$(basename "$f" .spend.uplc)"; module="${base%%.*}"
-	  case "$module" in treasury_vote) ;; *) continue ;; esac
+	  case "$module" in treasury_vote|treasury_registry_settings) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_spend.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_spend.flat"
 	done
+
+	# `#import_uplc` reads the flat at elaboration time and registers NO build
+	# dependency on it, so lake happily replays a cached `.olean` whose theorems
+	# were checked against the *previous* bytecode. Observed: after
+	# `min_apply_delay` moved 3_600_000 -> 60_000, the settings proof still ran
+	# against a flat carrying the old constant and reported `sane_datum_accepts`
+	# falsified for a fixture that was already correct. Drop the artefacts of
+	# every module that loads a flat, so each is re-elaborated against the flats
+	# just written.
+	while IFS= read -r src; do
+	  mod="${src#Formal/}"; mod="${mod%.lean}"
+	  rm -f ".lake/build/lib/lean/Formal/${mod}".{olean,ilean,trace,olean.hash,ilean.hash}
+	done < <(grep -rl '#import_uplc' Formal --include='*.lean')
 
 # Re-check every theorem against the current flats.
 verify: flats _deps
