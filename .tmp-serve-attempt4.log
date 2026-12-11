@@ -1,0 +1,19 @@
+DAO creation service on http://localhost:8787
+  network: preprod
+  store:   /Users/speres/Projects/DevEx-Hackathon/off-chain/.daos-preprod.json
+  chain:   https://<key>.cardano-preprod.blockfrost-m1.dmtr.host/
+  CORS:    http://localhost:5173, http://127.0.0.1:5173
+  the preprod chain answers; POST /api/daos will deploy to it
+[deploy] DAO settings at addr_test1wruhzlcavd5gy4yutcdnwzqp0xwcjlzj5vpde2y8jmj7e5cmdna6q; delegation effect f23acd6c62845385110bc541791e8ff06e79d59426d190ad42d3daa8 (withdraw account registered: true)
+[deploy] wallet config (M-of-N, governed) at addr_test1wq2927jfdxhejfw245fxfjrg8xjq9plv9d3v4qy68jpan8g2hmw53
+[deploy] TreasurySettings (fee terms) at addr_test1wqsvtk2raxfus0vd9jcervd2gufwz6pdhgnyj3dcwep4hgcx6eauj
+[deploy] Publishing 4 reference scripts ...
+[deploy] published "recipient allow-list" - 2139 bytes at 134128eafb71bec4c6671e6fc73f04eb53fb6244b926eb459a8f95730202814c#0
+[deploy] published "ADA epoch cap" - 2623 bytes at 134128eafb71bec4c6671e6fc73f04eb53fb6244b926eb459a8f95730202814c#1
+[deploy] published "asset allow-list" - 2587 bytes at 134128eafb71bec4c6671e6fc73f04eb53fb6244b926eb459a8f95730202814c#2
+[deploy] published "service-fee rate cap" - 3600 bytes at 134128eafb71bec4c6671e6fc73f04eb53fb6244b926eb459a8f95730202814c#3
+[deploy] (4 reference scripts, 10949 bytes, in 134128eafb71bec4...; 11360 bytes on the wire, ledger limit 16384)
+[deploy] Minting the wallet with 4 bounds ...
+[deploy] mint 12973 bytes - wallet NFT at addr_test1zrj89refau4h9p8m7qhhtmn9hz8q7zhjjfrgkqf207n7c7d7drzsg5x30j36qsr2nup0fdhw9sxpyta4m2xq6fphsy4qfeny2p
+[deploy] wallet script published - 5930 bytes
+[deploy] registry at addr_test1wpmes5mdxf32c9cukxhefkr8l0j4pawlyxlpf876n9x3jes6qcl53 (policy 7798536d3262..., 0 registered module(s), timelock 300000 ms, apply_auth = treasury_apply b60799838278... registered: true)

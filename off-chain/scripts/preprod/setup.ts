@@ -26,8 +26,6 @@
  *   just -f off-chain/Justfile serve
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
 import {
   describeError,
   devnetFunder,
@@ -36,6 +34,7 @@ import {
   ON_DEVNET,
   STORE_URL_DISPLAY,
 } from "../lib/devnet.js";
+import { readEnv, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
 
 const SERVICE = (
   process.env.DEPLOY_URL ??
@@ -154,6 +153,21 @@ function failureText(json: unknown): string {
   );
 }
 
+/**
+ * Report that a record was written to `../.env`. The service does the writing
+ * (it survives a client timeout); this only says so, and rewrites the same
+ * values so a run that deployed nothing still refreshes the record.
+ */
+function persist(record: DaoRecord, funder: string): void {
+  try {
+    writeEnv(treasuryKeys(record, funder));
+    console.log(`\nwritten to ../.env:`);
+    for (const key of Object.keys(treasuryKeys(record, funder))) console.log(`  ${key}`);
+  } catch (err) {
+    console.error(`\ncould not write ../.env: ${describeError(err)}`);
+  }
+}
+
 function report(record: DaoRecord): void {
   console.log(`  id:      ${record.id}`);
   console.log(`  tx:      ${record.txId}`);
@@ -164,72 +178,14 @@ function report(record: DaoRecord): void {
   console.log(`  open:    http://localhost:5173/dao/${record.id}`);
 }
 
-/** The `../.env` file every component shares. */
-const ENV_PATH = resolve(process.cwd(), "..", ".env");
-
 /**
- * Write what the deployment established into `../.env`, so a later session can
- * use the treasury - read its addresses, open it, operate it - without
- * deploying again. A deployment is the one thing here that costs real ADA and
- * minutes, so its *result* outlives the run that produced it.
- *
- * Keys are replaced in place and appended when missing; every other line, and
- * its comments, are left exactly as they were (the same contract
- * `devnet/scripts/set-env.mjs` keeps for the devnet's keys).
- */
-function persist(record: DaoRecord, funder: string): void {
-  const updates: Record<string, string> = {
-    TREASURY_DAO_ID: record.id,
-    TREASURY_DAO_TX: record.txId,
-    TREASURY_DAO_NETWORK: record.network,
-    TREASURY_FUNDER_ADDRESS: funder,
-  };
-  for (const [role, address] of Object.entries(record.addresses)) {
-    updates[`TREASURY_ADDRESS_${role.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`] = address;
-  }
-
-  const existing = existsSync(ENV_PATH) ? readFileSync(ENV_PATH, "utf8") : "";
-  const out: string[] = [];
-  const written = new Set<string>();
-  for (const line of existing.split("\n")) {
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(line);
-    const key = match?.[1];
-    if (key !== undefined && key in updates) {
-      out.push(`${key}=${updates[key]}`);
-      written.add(key);
-      continue;
-    }
-    out.push(line);
-  }
-  const missing = Object.keys(updates).filter((key) => !written.has(key));
-  if (missing.length > 0) {
-    out.push("", "# The treasury `preprod-setup` deployed - reused, not redeployed.");
-    for (const key of missing) out.push(`${key}=${updates[key]}`);
-  }
-  writeFileSync(ENV_PATH, out.join("\n"));
-
-  console.log(`\nwritten to ${ENV_PATH}:`);
-  for (const key of Object.keys(updates)) console.log(`  ${key}`);
-}
-
-/**
- * The treasury `persist` wrote to `../.env`, or null when there is not a whole
- * one there. It is read back rather than trusted: a half-written record (a key
- * deleted by hand, an interrupted write) must not be reported as a deployment.
- *
- * A record made on another network is not this network's treasury, so the
- * network key has to match before anything is reported.
+ * The treasury `../.env` records, or null when there is not a whole one there.
+ * Read back rather than trusted: a half-written key must not be reported as a
+ * deployment. A record from another network is not this network's treasury, so
+ * the network key has to match.
  */
 function recordedTreasury(): DaoRecord | null {
-  if (!existsSync(ENV_PATH)) return null;
-  const values = new Map<string, string>();
-  for (const line of readFileSync(ENV_PATH, "utf8").split("\n")) {
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
-    if (match?.[1] !== undefined && match[2] !== undefined) {
-      values.set(match[1], match[2].trim());
-    }
-  }
-
+  const values = readEnv();
   const id = values.get("TREASURY_DAO_ID");
   const txId = values.get("TREASURY_DAO_TX");
   const network = values.get("TREASURY_DAO_NETWORK");

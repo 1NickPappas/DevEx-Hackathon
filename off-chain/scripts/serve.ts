@@ -49,6 +49,7 @@ import {
   ON_DEVNET,
   describeError,
 } from "./lib/devnet.js";
+import { treasuryKeys, writeEnv } from "./lib/treasury-env.js";
 
 /** The port the interface is fixed at (the devnet owns 8080/1337/10000/3001). */
 const PORT = Number(process.env.DEPLOY_PORT ?? process.env.PORT ?? 8787);
@@ -184,6 +185,16 @@ async function createDao(config: DaoConfig): Promise<DaoRecord> {
     funder: deployed.funder.address,
   };
   await saveDaos([...daos, record]);
+  // The service writes this, not the client: a client can time out while the
+  // deployment is still finishing (it did, on the first real preprod run), and
+  // the record of what was built must not go with it.
+  try {
+    writeEnv(treasuryKeys(record, record.funder));
+    console.log(`[deploy] recorded ${record.id} in .env`);
+  } catch (err) {
+    // A deployment that landed is not undone by a failed note about it.
+    console.error(`[deploy] could not write .env: ${describeError(err)}`);
+  }
   return record;
 }
 

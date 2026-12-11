@@ -1,0 +1,7 @@
+DAO creation service on http://localhost:8787
+  network: preprod
+  store:   /Users/speres/Projects/DevEx-Hackathon/off-chain/.daos-preprod.json
+  chain:   https://<key>.cardano-preprod.blockfrost-m1.dmtr.host/
+  CORS:    http://localhost:5173, http://127.0.0.1:5173
+  the preprod chain answers; POST /api/daos will deploy to it
+[deploy] failed: {"data":"","headers":{"date":"Fri, 11 Dec 2026 17:05:42 GMT","content-length":"0","connection":"keep-alive","vary":"origin, access-control-request-method, access-control-request-headers","access-control-allow-origin":"*","access-control-expose-headers":"*","nel":"{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}","age":"16","report-to":"{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=2reIUhVKLIQHafrGS23gJIfAgkbkCtjgcWEA%2B0z53OYI9HqmZUXX7dyCYuY3UXkUkVu%2Biv0o5688XQBN3%2Bmru4q0e46L%2F97nz4uuf8O7MZLTI6yr2u94UWGd%2FTPULMpR7TLGi3xf7ojWbnUleaOkqtDto7STLuWu5jJE%2Fmpe96FN8ZaJdZYrs5bZ7tFVGWOvmE0bkKUsHMI%3D\"}]}","cf-cache-status":"DYNAMIC","strict-transport-security":"max-age=31536000; includeSubDomains; preload","server":"cloudflare","cf-ray":"a686135dfebbea73-FCO","alt-svc":"h3=\":443\"; ma=86400"},"status":404}
