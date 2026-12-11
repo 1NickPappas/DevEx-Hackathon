@@ -200,6 +200,7 @@ export async function registerScriptCredential(
   provider: YaciProvider,
   payer: Account,
   scriptHash: string,
+  utxos?: UTxO[],
 ): Promise<boolean> {
   try {
     const tx = await buildWith(
@@ -208,6 +209,7 @@ export async function registerScriptCredential(
       certificate.legacyStakeRegistration({
         stake: serializeRewardAddress(scriptHash, true, NETWORK_ID),
       }),
+      utxos,
     );
     const hash = await signAndSubmit(payer, tx);
     await waitForTx(provider, hash);

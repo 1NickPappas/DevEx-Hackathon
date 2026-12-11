@@ -566,6 +566,11 @@ export async function publishRefScripts(
   if (batch.length > 0) batches.push(batch);
 
   const refs: RefScript[] = [];
+  // Outputs published by an earlier batch are at the payer's address too, so a
+  // later batch's input selection would happily spend one - and then every
+  // reference input pointing at it (the mint's, above all) names a UTxO that no
+  // longer exists. They are reserved from the moment they are published.
+  const reserved = new Set(keepUnspent);
   for (const group of batches) {
     const parts: PartsInput = group.map(({ tag, script }) =>
       output({
@@ -576,7 +581,7 @@ export async function publishRefScripts(
       }),
     );
     const spendable = (await payer.wallet.getUtxos()).filter(
-      (u) => !keepUnspent.includes(outRefKey(u)),
+      (u) => !reserved.has(outRefKey(u)),
     );
     const tx = await buildWith(provider, payer, parts, spendable);
     const hash = await signAndSubmit(payer, tx);
@@ -598,6 +603,7 @@ export async function publishRefScripts(
       total += size;
       log(`  published "${tag}" - ${size} bytes at ${outRefKey(utxo)}`);
       refs.push({ script, hash: scriptHash, utxo });
+      reserved.add(outRefKey(utxo));
     }
     log(
       `  (${group.length} reference scripts, ${total} bytes, in ${hash.slice(0, 16)}...; ` +
@@ -866,10 +872,11 @@ export async function deployTreasury(
     label: string,
     payer: Account,
     parts: PartsInput,
+    utxos?: UTxO[],
   ): Promise<string> => {
     let hash: string;
     try {
-      const tx = await buildWith(provider, payer, parts);
+      const tx = await buildWith(provider, payer, parts, utxos);
       hash = await signAndSubmit(payer, tx);
       await waitForTx(provider, hash);
     } catch (err) {
@@ -1054,7 +1061,15 @@ export async function deployTreasury(
     refAddress: funder.address,
     walletAddress,
   });
-  const mintTx = await buildWith(provider, funder, mintParts);
+  // Every script this deployment publishes is part of what it ships, so no
+  // later transaction of the same deployment may spend one. (The ledger also
+  // forbids a reference input being spent in the same transaction - which is
+  // what the mint would do if its fee selector reached for one of these
+  // 50-ADA outputs at the funder's address.)
+  const published = new Set(spenders.map((s) => outRefKey(s.ref.utxo)));
+  const deploymentSpendable = async (): Promise<UTxO[]> =>
+    (await funder.wallet.getUtxos()).filter((u) => !published.has(outRefKey(u)));
+  const mintTx = await buildWith(provider, funder, mintParts, await deploymentSpendable());
   const mintHash = await signAndSubmit(funder, mintTx);
   await waitForTx(provider, mintHash);
   const minted = await scriptOutputOf(provider, mintHash, walletAddress);
@@ -1064,6 +1079,7 @@ export async function deployTreasury(
     (u) => u.output.scriptHash?.toLowerCase() === walletHash,
   );
   if (!walletRefUtxo) throw new Error(`no published wallet script in ${mintHash}`);
+  published.add(outRefKey(walletRefUtxo));
   log(
     `  wallet script published - ${(walletRefUtxo.output.scriptRef?.length ?? 0) / 2} bytes`,
   );
@@ -1088,6 +1104,7 @@ export async function deployTreasury(
     `register the treasury's script stake credential (RegisterCredential, deposit ${KEY_DEPOSIT} lovelace)`,
     funder,
     [stakeRegistrationPart({ stake: stakeCredential, deposit: KEY_DEPOSIT })],
+    await deploymentSpendable(),
   );
 
   // ----- the upgrade registry ----------------------------------------------
@@ -1103,9 +1120,16 @@ export async function deployTreasury(
     scriptCbor: applyScript.code,
     redeemer: mConStr0([]),
   };
-  const applyRegistered = await registerScriptCredential(provider, funder, applyAuthHash);
+  const applyRegistered = await registerScriptCredential(
+    provider,
+    funder,
+    applyAuthHash,
+    await deploymentSpendable(),
+  );
 
-  const registrySeed = (await funder.wallet.getUtxos())[0];
+  // The seed is spent by the registry's launch, so it must not be one of the
+  // scripts this deployment published (see `published` above).
+  const registrySeed = (await deploymentSpendable())[0];
   const registryParams = [
     outputRefToData(registrySeed.input),
     credentialToData(funderCred),
@@ -1130,6 +1154,7 @@ export async function deployTreasury(
       minUtxoLovelace: REGISTRY_MIN_LOVELACE,
       networkId: NETWORK_ID,
     }),
+    await deploymentSpendable(),
   );
   const registryHash = await signAndSubmit(funder, registryTx);
   await waitForTx(provider, registryHash);
