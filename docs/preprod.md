@@ -107,8 +107,11 @@ Three gotchas worth keeping:
   a burst is visibly a rate limit rather than a chain error. The flows submit
   one at a time and read with retries, which is what keeps this from happening.
 - **Reads may lag ~20 s** (address/account/epoch responses are cached), so a
-  just-submitted transaction can `404` briefly. `waitForTx` already retries; do
-  not treat a young 404 as a failure.
+  just-submitted transaction can look absent for a while. `waitForTx` retries
+  with a budget that reflects this: 90 s on a devnet, **600 s on preprod**. The
+  first real preprod run is what set that number - tx `d98cba27…` was already in
+  block 5517296 when a 90 s budget gave up on it, so a shorter wait abandons
+  deployments that succeeded.
 
 ## What runs where
 

@@ -170,13 +170,20 @@ export function makeProvider(): YaciProvider {
 
   // YaciProvider.submitTx only accepts HTTP 202; Yaci Store answers 200 with
   // the tx hash as the body, so submit directly and accept any 2xx.
+  //
+  // The content type differs by who answers: Yaci Store takes the hex as
+  // `text/plain`, while Blockfrost's `/tx/submit` refuses that with HTTP 415
+  // `Unsupported Media Type` and wants the CBOR itself as
+  // `application/cbor`. Same route, two APIs - so pick by network.
   patch.submitTx = async (...args: unknown[]) => {
     const txHex = args[0] as string;
     try {
       const res = await fetch(`${STORE_URL}tx/submit`, {
         method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        body: txHex,
+        headers: ON_DEVNET
+          ? { "Content-Type": "text/plain" }
+          : { "Content-Type": "application/cbor" },
+        body: ON_DEVNET ? txHex : Buffer.from(txHex, "hex"),
       });
       const body = await res.text();
       if (!res.ok) throw new Error(`HTTP ${res.status}: ${body}`);
@@ -189,6 +196,42 @@ export function makeProvider(): YaciProvider {
       throw new Error(`submitTx rejected: ${describeError(err)}`);
     }
   };
+
+  // A deployment makes hundreds of reads across ~ten transactions, and the
+  // managed preprod port sits behind an edge that intermittently answers with an
+  // empty body (an empty `data` and Cloudflare headers - a transient upstream
+  // hiccup, not a `429`: the port was answering 12/12 reads moments later).
+  // Without a retry, whichever read hits that moment aborts the whole run, which
+  // killed three real preprod deployments at three different steps. Retry the
+  // reads every call site uses; a chain-level answer (`404` for a young tx) is
+  // left to the caller's own polling, which knows what it is waiting for.
+  for (const method of [
+    "fetchAddressUTxOs",
+    "fetchUTxOs",
+    "fetchAccountInfo",
+    "fetchLatestBlock",
+  ] as const) {
+    const original = patch[method]?.bind(provider);
+    if (original === undefined) continue;
+    patch[method] = async (...args: unknown[]) => {
+      let lastError: unknown;
+      for (let attempt = 1; attempt <= 5; attempt += 1) {
+        try {
+          return await original(...args);
+        } catch (err) {
+          lastError = err;
+          // Only the transport's own failures are worth retrying: a contract
+          // refusal or a decode error would fail the same way five times.
+          const message = describeError(err);
+          if (!/timeout|ECONNRESET|ETIMEDOUT|socket hang up|"data":""/.test(message)) {
+            throw err;
+          }
+          await sleep(1000 * attempt);
+        }
+      }
+      throw lastError;
+    };
+  }
 
   return provider;
 }
@@ -296,10 +339,21 @@ export async function devnetSlotConfig(): Promise<SlotConfig> {
   };
 }
 
+/**
+ * Wait for a submitted transaction to be readable back off the chain.
+ *
+ * The budget is network-dependent, and that is not a nicety: on a devnet a
+ * block lands in about a second and the indexer answers immediately, so 90 s is
+ * ample. On preprod blocks are ~20 s apart and Blockfrost caches `/txs/*`
+ * responses for up to 20 s, so a transaction that is *already in a block* can
+ * still take minutes to appear - a 90 s budget abandons a deployment that
+ * actually succeeded. (Seen for real: tx `d98cba27…` was in block 5517296 while
+ * the 90 s wait gave up on it.)
+ */
 export async function waitForTx(
   provider: YaciProvider,
   txHash: string,
-  timeoutMs = 90_000,
+  timeoutMs = ON_DEVNET ? 90_000 : 600_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
