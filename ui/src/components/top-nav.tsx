@@ -6,6 +6,7 @@ const tabs = [
   { to: "/", label: "DAOs" },
   { to: "/control-room", label: "Control room" },
   { to: "/evidence", label: "Evidence" },
+  { to: "/docs", label: "Docs" },
 ];
 
 export function TopNav() {
@@ -21,7 +22,9 @@ export function TopNav() {
               ? pathname.startsWith("/control-room")
               : t.to === "/evidence"
                 ? pathname.startsWith("/evidence")
-                : daoArea;
+                : t.to === "/docs"
+                  ? pathname.startsWith("/docs")
+                  : daoArea;
           return (
             <NavLink
               key={t.to}

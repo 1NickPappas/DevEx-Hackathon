@@ -63,6 +63,13 @@ function LandingHeader() {
             <Link to="/control-room">Open the control room</Link>
           </Button>
         </div>
+        <p className="text-sm text-muted-foreground">
+          Never touched a blockchain?{" "}
+          <Link to="/docs" className="font-medium text-foreground underline underline-offset-4">
+            Read the guide
+          </Link>{" "}
+          — eight short pages, plain words.
+        </p>
       </div>
     </header>
   );

@@ -48,3 +48,27 @@ body {
   @apply bg-background text-foreground antialiased;
   font-synthesis-weight: none;
 }
+
+/* The guide's MDX pages are plain Markdown, so a small scoped style is all the
+   typography they need — no typography plugin, no component map. */
+.docs-prose {
+  @apply flex flex-col gap-4 text-[0.9375rem] leading-7;
+}
+.docs-prose h1 {
+  @apply text-2xl font-semibold tracking-tight;
+}
+.docs-prose h2 {
+  @apply pt-2 text-base font-semibold;
+}
+.docs-prose p {
+  @apply text-muted-foreground;
+}
+.docs-prose strong {
+  @apply font-medium text-foreground;
+}
+.docs-prose ul {
+  @apply list-disc space-y-3 pl-5 text-muted-foreground;
+}
+.docs-prose a {
+  @apply font-medium text-foreground underline underline-offset-4;
+}
