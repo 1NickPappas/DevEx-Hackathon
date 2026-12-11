@@ -14,6 +14,20 @@
 //// > validate every item mapped to it (`delegated_to`). Never register the
 //// > adapter for itself.
 ////
+//// ## Provenance
+////
+//// The library package ships **no validator** for its forwarder - only the
+//// supported `lib/` modules - so a forwarder needs a declaration somewhere,
+//// and this is that declaration: the body is the library's supported
+//// `contracts_library/upgradeability/forward.validate_forward` and nothing
+//// else. Under the same parameters it compiles to the same script hash as the
+//// library's **example** forwarder (`counter_forwarder`, wired off-chain from
+//// `@contracts-library/meshjs`'s examples entry point). It lives here rather
+//// than being imported from an examples path so that production code depends
+//// only on the library's supported surface. Our contribution to
+//// upgradeability is the registry's datum policy
+//// (`treasury_registry_settings`), not this glue.
+////
 //// See `openspec/changes/bounded-liquidity-dao` (capability
 //// `liquidity-adapter`).
 

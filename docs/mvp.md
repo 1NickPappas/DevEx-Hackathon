@@ -71,6 +71,7 @@ The operators move treasury funds into **DEX liquidity** and **lending** venues.
 
 - The **allow-list names the venue's script credential** (the DEX pool script / lending script), so the wallet can only pay the approved script, with an approved datum.
 - The **liquidity adapter** is an `upgradeability` **forwarder**: its address/hash is stable, its logic is repointed via the settings registry (governed + timelocked). A DEX v2 upgrade is a registry change, not a treasury migration.
+  Our `on-chain/validators/treasury_liquidity_adapter.ak` is the **declaration** the library's supported `forward.validate_forward` needs (the package ships no validator); under the same parameters it compiles to the library's example forwarder's hash, so our upgradeability contribution is the registry's datum policy, not the glue.
 - Because the venue's positions come back as UTxOs at a script, the adapter (or a per-venue logic script) validates the round-trip.
 
 **Venue choice** — full evidence in [`reports/cardano-defi.md`](reports/cardano-defi.md):

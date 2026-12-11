@@ -92,7 +92,13 @@ govern: _install _blueprint
 # withdraw-0, an unregistered own-hash and an absent delegate are refused
 # on-chain (attributed to the script that refuses them), and a timelocked
 # registry change repoints the adapter to a new delegate - the new one must run,
-# the old one no longer satisfies it, and the adapter's UTxO does not move.
+# the old one no longer satisfies it, and the adapter's UTxO does not move. The
+# registry rides our `treasury_registry_settings` fork: the datum predicate IS
+# the registry decoder (so a value no forwarder could decode is refused before
+# it is queued), the timelock is a deployment parameter floored at mint, and
+# `Close` is refused in code. It closes with a DAO round (poll -> vote -> tally
+# -> close + Propose -> timelock -> Apply) that installs a repointed map through
+# `propose_auth = Script(treasury_bounds_effect)`.
 # Needs a devnet running (`just -f devnet/Justfile dev`).
 # See scripts/treasury/registry.ts.
 registry: _install _blueprint

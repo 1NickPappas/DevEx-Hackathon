@@ -70,6 +70,16 @@
  *     adapter. `Close` is refused - by the fork's code on an instance whose
  *     `apply_auth` is a key, and by `treasury_apply` on the live one.
  *
+ *  8. **The DAO authorises a repoint** (task 4.6): a second registry instance
+ *     pins `propose_auth = Script(treasury_bounds_effect)` - a deployment
+ *     parameter - and the effect is pinned to the exact map the community votes
+ *     for. The round (poll -> vote -> tally -> close+Propose -> timelock ->
+ *     Apply) installs that map; a `Propose` authorised by anything but the
+ *     effect, and an `Apply` ahead of the timelock, are refused and attributed.
+ *     A forwarder parameterised by that instance cannot be a key in its own
+ *     map (hash cycle: adapter <- registry policy <- effect <- the pinned map
+ *     <- adapter), which the last checks state and demonstrate on-chain.
+ *
  * The delegate pair is the library's own forced-logic pair
  * (`counter_logic` -> `counter_logic_stepped`), driven by the library's
  * counter builders: it is a reference implementation of what a delegate must
@@ -78,10 +88,10 @@
  * to serve. A venue-specific logic is task 7.x work; this flow proves the
  * registry, not the venue.
  *
- * The registry's `propose_auth` in this run is the deployer key, so no DAO poll
- * is needed; the DAO-authorized wiring (`propose_auth = Script(effect)`, the
- * effect pinned to the queued value, `am_i_the_winner`) is `govern`'s round on
- * this same settings protocol, with `expected = registryToData(newMap)`.
+ * The rounds above are key-authorised (`propose_auth` = the deployer key), which
+ * is what makes them fast to reproduce; the round at the end (4.6) is the same
+ * settings protocol with `propose_auth = Script(effect)`, `expected =
+ * registryToData(newMap)` and a real poll behind it.
  *
  * Run against a live devnet (`just -f devnet/Justfile dev`):
  *   just -f off-chain/Justfile registry
@@ -91,10 +101,35 @@
 import { pathToFileURL } from "node:url";
 
 import {
+  acceptDraftParts,
   applyParts,
+  applyRedeemer,
   authorizationParts,
   closeParts,
+  createProposalParts,
+  createStakePositionParts,
+  type DaoSettings,
+  daoSettingsToData,
   type Credential,
+  endProposalParts,
+  endVotingStageParts,
+  mintRedeemer,
+  nftNameFromRef,
+  proposalScript,
+  proposalScriptAddress,
+  type ProposalDatum,
+  type ProposalThresholds,
+  type ProposalTimingConfig,
+  settingsDatumToData,
+  settingsScript,
+  settingsScriptAddress,
+  type StakePositionDatum,
+  stakeScript,
+  stakeScriptAddress,
+  tallyParts,
+  type VoteDatum,
+  voteParts,
+  voteScriptAddress,
   credentialToData,
   launchParts,
   opaqueRedeemer,
@@ -139,6 +174,7 @@ import {
   spend,
   TxBuilder,
   type UTxO,
+  validity,
 } from "@meshsdk/core";
 import { Crypto, deserializeTx } from "@meshsdk/core-cst";
 
@@ -151,6 +187,7 @@ import {
   fundedAccount,
   makeProvider,
   NETWORK_ID,
+  newTxBuilder,
   scriptOutputOf,
   signAndSubmit,
   STORE_URL,
@@ -164,7 +201,7 @@ import {
   printReport,
   type Report,
 } from "../lib/checks.js";
-import { ALWAYS_TRUE } from "../lib/fixtures.js";
+import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
 import { attributeRefusal, firstLine } from "../lib/refusal.js";
 
 // ------------------------------------------------------------------ constants
@@ -196,6 +233,41 @@ const POSITION_LOVELACE = 5_000_000n;
 
 /** Lovelace paid to the address of the *unregistered* forwarder. */
 const UNREGISTERED_LOVELACE = "5000000";
+
+/**
+ * The DAO's staked token, minted by the always-true fixture policy - a token is
+ * all the DAO needs to weight votes (same fixtures as `govern.ts`).
+ */
+const STAKE_TOKEN_NAME = "7374616b65";
+
+/** The DAO thresholds. `execute` is the bar a winning option must clear. */
+const THRESHOLDS: ProposalThresholds = {
+  create: 100_000n,
+  cosign: 50_000n,
+  accept: 100_000n,
+  vote: 10_000n,
+  execute: 200_000n,
+};
+
+/** Phase durations (POSIX ms): 15 s each, so a round stays minutes-long. */
+const TIMINGS: ProposalTimingConfig = {
+  draftLength: 15_000,
+  votingLength: 15_000,
+  tallyLength: 15_000,
+};
+
+/**
+ * Create validity window (ms). `proposal.start_time` is the create
+ * transaction's validity UPPER bound, which the ledger reports as a slot start,
+ * so this must be a multiple of the devnet's slot length.
+ */
+const CREATE_WINDOW_MS = 8_000;
+
+/** The pre-deadline cancel lock our vote fork carries (ms before voting ends). */
+const CANCEL_CUTOFF = 2_000;
+
+/** Label of the DAO-governed registry continuation the redeemers point at. */
+const DAO_OUT = "dao-registry";
 
 /**
  * The counter state token the library's forced logic requires a position to
@@ -451,10 +523,11 @@ export async function runRegistry(): Promise<Report> {
     label: string,
     payer: Account,
     parts: PartsInput,
+    utxos?: UTxO[],
   ): Promise<string> {
     let hash: string;
     try {
-      const tx = await buildWith(provider, payer, parts);
+      const tx = await buildWith(provider, payer, parts, utxos);
       hash = await signAndSubmit(payer, tx);
       await waitForTx(provider, hash);
     } catch (err) {
@@ -1326,6 +1399,620 @@ export async function runRegistry(): Promise<Report> {
     "the registry is still live after the Close attempt and still maps the adapter to v2",
     still.get(adapterHash) === logicV2Hash,
     `readRegistry(${refKey(registryUtxo.input)}) = { ${renderRegistry(still)} }`,
+  );
+
+  // ===================== 4.6 The DAO authorises the repoint ==================
+  //
+  // Everything above was authorised by a key. Here the same registry-shaped
+  // change is authorised by governance: a second instance pins
+  // `propose_auth = Script(treasury_bounds_effect)` (a deployment parameter),
+  // the effect is pinned to exactly the map the community votes for, and the
+  // poll's winner is that effect. The effect is shape-agnostic - it finds its
+  // settings UTxO at run time by "script payment credential + NFT minted under
+  // that same policy" and pins `next == Some(expected)` - so a `Map` pins
+  // exactly as a `TreasurySettings` value does.
+  //
+  // One structural limit, made explicit below: a registry whose `propose_auth`
+  // is the effect cannot name a forwarder that reads IT. The map is pinned by
+  // the effect, the effect's hash is part of the registry's parameters, the
+  // registry's policy is part of the forwarder's parameters, and the map names
+  // the forwarder - a cycle. So this instance's map names the first adapter
+  // (whose hash predates it, and which the rounds above repointed to v2). A
+  // forwarder parameterised by THIS policy is therefore unregistered in it;
+  // that is the last check, refused by the forwarder's own hash.
+  console.log(
+    "\n4.6 The DAO authorises the repoint (propose_auth = Script(effect)):",
+  );
+
+  // 1. The DAO's stake token: the always-true fixture policy (a token is all
+  //    the DAO needs to weight votes).
+  const voter = await fundedAccount(provider, [10_000, 10_000, 5_000]);
+  const stakePolicy = resolveScriptHash(ALWAYS_TRUE.cbor, "V3");
+  const stakeTokenUnit = stakePolicy + STAKE_TOKEN_NAME;
+  await mintTestToken(provider, owner, 1_000_000n, stakePolicy, STAKE_TOKEN_NAME);
+  await mintTestToken(provider, voter, 1_000_000n, stakePolicy, STAKE_TOKEN_NAME);
+
+  // 2. The DAO's own settings instance (the library's, carrying `DaoSettings`) -
+  //    the same deployment `govern.ts` runs, separate from the treasury's.
+  const daoSeed = (await admin.wallet.getUtxos())[0];
+  const daoSettingsScript = settingsScript({
+    seedUtxo: daoSeed.input,
+    proposeAuth: keyCred(admin),
+    applyAuth: keyCred(admin),
+    applyDelay: 4_000,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  });
+  const daoAddr = settingsScriptAddress(daoSettingsScript, NETWORK_ID);
+  const daoPolicy = resolveScriptHash(daoSettingsScript.code, "V3");
+  if (daoPolicy === registryPolicy || daoPolicy === registry2Policy) {
+    throw new Error("a DAO settings instance collided with a registry instance");
+  }
+
+  // 3. The DAO stack: the library's stake + proposal, our vote fork.
+  const daoParams = {
+    stakeTokenPolicy: stakePolicy,
+    stakeTokenName: STAKE_TOKEN_NAME,
+    settingsPolicy: daoPolicy,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  };
+  const stake = stakeScript(daoParams);
+  const proposal = proposalScript(daoParams);
+  const stakeAddr = stakeScriptAddress(stake, NETWORK_ID);
+  const proposalAddr = proposalScriptAddress(proposal, NETWORK_ID);
+  const proposalPolicy = resolveScriptHash(proposal.code, "V3");
+  const daoVoteFork = use("treasury_vote.spend", [
+    stakePolicy,
+    STAKE_TOKEN_NAME,
+    daoPolicy,
+    SETTINGS_TOKEN_NAME,
+    CANCEL_CUTOFF,
+  ]);
+  const daoVoteAddr = voteScriptAddress(daoVoteFork, NETWORK_ID);
+  const daoVotePolicy = resolveScriptHash(daoVoteFork.code, "V3");
+
+  // 4. Launch the DAO settings UTxO: custom, because the `DaoSettings` datum is
+  //    big enough to push the output past the library builder's default.
+  const daoSettings: DaoSettings = {
+    thresholds: THRESHOLDS,
+    timings: TIMINGS,
+    stakeValidator: resolveScriptHash(stake.code, "V3"),
+    proposalValidator: proposalPolicy,
+    voteValidator: daoVotePolicy,
+  };
+  const daoCol = (await admin.wallet.getCollateral())[0];
+  const daoTx = await newTxBuilder(provider)
+    .mintPlutusScriptV3()
+    .mint("1", daoPolicy, SETTINGS_TOKEN_NAME)
+    .mintRedeemerValue(mintRedeemer(0))
+    .mintingScript(daoSettingsScript.code)
+    .txIn(
+      daoSeed.input.txHash,
+      daoSeed.input.outputIndex,
+      daoSeed.output.amount,
+      daoSeed.output.address,
+    )
+    .txOut(daoAddr, [
+      { unit: "lovelace", quantity: "2000000" },
+      { unit: daoPolicy + SETTINGS_TOKEN_NAME, quantity: "1" },
+    ])
+    .txOutInlineDatumValue(
+      settingsDatumToData({
+        current: daoSettingsToData(daoSettings),
+        next: null,
+        nextApply: null,
+      } satisfies SettingsDatum),
+    )
+    .requiredSignerHash(admin.keyHash)
+    .txInCollateral(
+      daoCol.input.txHash,
+      daoCol.input.outputIndex,
+      daoCol.output.amount,
+      daoCol.output.address,
+    )
+    .changeAddress(admin.address)
+    .selectUtxosFrom(await admin.wallet.getUtxos())
+    .complete();
+  const daoHash = await signAndSubmit(admin, daoTx);
+  await waitForTx(provider, daoHash);
+  const daoUtxo = await scriptOutputOf(provider, daoHash, daoAddr);
+  console.log(
+    `  DAO settings at ${daoAddr} (policy ${short(daoPolicy)}, vote fork ${short(daoVotePolicy)})`,
+  );
+
+  // 5. The effect, pinned to the map the round installs, then the registry
+  //    instance whose ONLY proposer is that effect. Order is linear: the effect
+  //    pins the proposal policy and the value, never the instance.
+  const daoOld: Registry = new Map([[adapterHash, logicV1Hash]]);
+  const daoNew: Registry = new Map([[adapterHash, logicV2Hash]]);
+  const daoEffect = use("treasury_bounds_effect.withdraw", [
+    proposalPolicy,
+    SETTINGS_TOKEN_NAME,
+    registryToData(daoNew),
+  ]);
+  const daoEffectHash = resolveScriptHash(daoEffect.code, "V3");
+  const daoEffectRegistered = await registerStakeCredential(
+    provider,
+    admin,
+    daoEffectHash,
+  );
+  console.log(
+    `  effect ${short(daoEffectHash)} pinned to { ${renderRegistry(daoNew)} } ` +
+      `(withdraw account registered: ${daoEffectRegistered})`,
+  );
+
+  const govSeed = (await admin.wallet.getUtxos())[0];
+  const govParams = [
+    outputRefToData(govSeed.input),
+    credentialToData(scriptCred(daoEffectHash)),
+    credentialToData(applyAuth),
+    APPLY_DELAY,
+    SETTINGS_TOKEN_NAME,
+  ];
+  const govScript = use("treasury_registry_settings.spend", govParams);
+  const govMintScript = use("treasury_registry_settings.mint", govParams);
+  const govAddr = serializePlutusScript(
+    govScript,
+    undefined,
+    NETWORK_ID,
+  ).address;
+  const govPolicy = resolveScriptHash(govScript.code, "V3");
+  const govLive: SettingsDatum = {
+    current: registryToData(daoOld),
+    next: null,
+    nextApply: null,
+  };
+  const govHash = await accepted(
+    "4.6 launch a DAO-governed registry (propose_auth = Script(effect))",
+    admin,
+    launchParts({
+      script: govMintScript,
+      seedUtxo: govSeed,
+      datum: govLive,
+      applyAuth,
+      authorizer: applyAuthorizer,
+      minUtxoLovelace: REGISTRY_MIN_LOVELACE,
+      networkId: NETWORK_ID,
+    }),
+  );
+  let govUtxo = await scriptOutputOf(provider, govHash, govAddr);
+  {
+    const map = readRegistry(govUtxo);
+    assert(
+      "4.6 the DAO-governed registry is live with its map and the effect as its only proposer",
+      map.get(adapterHash) === logicV1Hash && !map.has(govPolicy),
+      `readRegistry(${refKey(govUtxo.input)}) = { ${renderRegistry(map)} }; ` +
+        `policy ${short(govPolicy)}; propose_auth = Script(${short(daoEffectHash)})`,
+    );
+  }
+
+  // 6. An unauthorised `Propose`: the same pinned value, but the withdraw-0
+  //    presented is the fixture's - `is_authorized(Script(effect))` is not
+  //    satisfied, so the instance's own spend script refuses it.
+  await refused(
+    "4.6 Propose carrying the pinned map, authorised by a foreign withdraw-0",
+    "treasury_registry_settings.validate_spend -> is_authorized(propose_auth) (the withdrawal is not the effect's)",
+    { purpose: "spend", hash: govPolicy },
+    async () =>
+      proposeParts({
+        script: govScript,
+        settingsUtxo: govUtxo,
+        datum: govLive,
+        newValue: registryToData(daoNew),
+        validFrom: await chainNowMs(),
+        proposeAuth: scriptCred(stakePolicy),
+        authorizer: { scriptCbor: ALWAYS_TRUE.cbor, redeemer: mConStr0([]) },
+        applyDelay: APPLY_DELAY,
+      }),
+    admin,
+  );
+
+  // 7. One round: propose -> vote -> tally -> close the poll AND queue the
+  //    registry `Propose` in one transaction (the effect's withdraw-0 is what
+  //    both the poll's `EndProposal` and the registry's `is_authorized` demand).
+  const stakeBalance = (utxo: UTxO): bigint =>
+    BigInt(
+      utxo.output.amount.find((a) => a.unit === stakeTokenUnit)?.quantity ?? "0",
+    );
+
+  async function createPosition(who: Account, quantity: bigint): Promise<UTxO> {
+    const utxos = await who.wallet.getUtxos();
+    const hash = await accepted(
+      `4.6 stake position (${short(who.keyHash)}, ${quantity} staked)`,
+      who,
+      createStakePositionParts({
+        script: stake,
+        seedUtxo: utxos[0],
+        owner: { keyHash: who.keyHash },
+        datum: {
+          owner: keyCred(who),
+          delegatee: null,
+          locks: [],
+        } satisfies StakePositionDatum,
+        stakedTokens: [{ unit: stakeTokenUnit, quantity: quantity.toString() }],
+      }),
+      utxos,
+    );
+    return scriptOutputOf(provider, hash, stakeAddr);
+  }
+
+  const ownerStake = await createPosition(owner, THRESHOLDS.create);
+  const voterStake = await createPosition(voter, THRESHOLDS.execute);
+
+  const opValidFrom = await chainNowMs();
+  const startTime = opValidFrom + CREATE_WINDOW_MS;
+  const proposalTokenName = nftNameFromRef(ownerStake.input);
+  const ownerInStake = stakeBalance(ownerStake);
+  const results = [daoEffectHash];
+  const draftDatum: ProposalDatum = {
+    thresholds: THRESHOLDS,
+    timingConfig: TIMINGS,
+    startTime,
+    status: { kind: "Draft", cosigningStake: ownerInStake },
+    results,
+  };
+  const createHash = await accepted(
+    `4.6 propose (draft; results = [effect ${short(daoEffectHash)}])`,
+    owner,
+    createProposalParts({
+      proposalScript: proposal,
+      stakeScript: stake,
+      stakeUtxo: ownerStake,
+      stakeDatum: {
+        owner: keyCred(owner),
+        delegatee: null,
+        locks: [
+          {
+            proposalId: proposalTokenName,
+            unlockTime: startTime + TIMINGS.draftLength,
+            stake: ownerInStake,
+          },
+        ],
+      },
+      settingsUtxo: daoUtxo,
+      proposalDatum: draftDatum,
+      validFrom: opValidFrom,
+      validUntil: startTime,
+    }),
+  );
+  const proposalUtxo = await scriptOutputOf(provider, createHash, proposalAddr);
+
+  const votingDatum: ProposalDatum = {
+    ...draftDatum,
+    status: { kind: "Voting" },
+  };
+  const votingHash = await accepted(
+    "4.6 accept draft (Draft -> Voting)",
+    owner,
+    acceptDraftParts({
+      script: proposal,
+      proposalUtxo,
+      datum: draftDatum,
+      validFrom: await chainNowMs(),
+      continuationDatum: votingDatum,
+    }),
+  );
+  const votingUtxo = await scriptOutputOf(provider, votingHash, proposalAddr);
+
+  const votingEnd = startTime + TIMINGS.draftLength + TIMINGS.votingLength;
+  const voterInStake = stakeBalance(voterStake);
+  const voteDatum: VoteDatum = {
+    stakeOwner: keyCred(voter),
+    proposal: proposalTokenName,
+    votedOption: 0,
+    stake: voterInStake,
+  };
+  const voteHash = await accepted(
+    `4.6 vote (option 0, ${voterInStake} staked, execute >= ${THRESHOLDS.execute})`,
+    voter,
+    voteParts({
+      voteScript: daoVoteFork,
+      stakeScript: stake,
+      stakeUtxo: voterStake,
+      stakeDatum: {
+        owner: keyCred(voter),
+        delegatee: null,
+        locks: [
+          {
+            proposalId: proposalTokenName,
+            unlockTime: votingEnd,
+            stake: voterInStake,
+          },
+        ],
+      },
+      proposalUtxo: votingUtxo,
+      proposalDatum: votingDatum,
+      settingsUtxo: daoUtxo,
+      voteDatum,
+      validFrom: await chainNowMs(),
+    }),
+  );
+  const voteUtxo = await scriptOutputOf(provider, voteHash, daoVoteAddr);
+
+  await waitUntilChainTimeMs(votingEnd + PHASE_SLACK);
+  const tallyStageDatum: ProposalDatum = {
+    ...draftDatum,
+    status: { kind: "Tally", votes: [0n] },
+  };
+  const endVotingHash = await accepted(
+    "4.6 end voting stage (Voting -> Tally)",
+    owner,
+    endVotingStageParts({
+      script: proposal,
+      proposalUtxo: votingUtxo,
+      datum: votingDatum,
+      validFrom: await chainNowMs(),
+      continuationDatum: tallyStageDatum,
+    }),
+  );
+  const tallyStageUtxo = await scriptOutputOf(
+    provider,
+    endVotingHash,
+    proposalAddr,
+  );
+
+  const countedDatum: ProposalDatum = {
+    ...draftDatum,
+    status: { kind: "Tally", votes: [voterInStake] },
+  };
+  const tallyHash = await accepted(
+    `4.6 tally (${voterInStake} staked for option 0)`,
+    owner,
+    tallyParts({
+      script: proposal,
+      proposalUtxo: tallyStageUtxo,
+      settingsUtxo: daoUtxo,
+      datum: tallyStageDatum,
+      validFrom: await chainNowMs(),
+      continuationDatum: countedDatum,
+      voteScript: daoVoteFork,
+      votes: [{ voteUtxo, ownerAddress: voter.address }],
+    }),
+  );
+  const talliedUtxo = await scriptOutputOf(provider, tallyHash, proposalAddr);
+
+  const tallyEnd = votingEnd + TIMINGS.tallyLength;
+  await waitUntilChainTimeMs(tallyEnd + PHASE_SLACK);
+
+  // The closure: `EndProposal { winner: effect }` declares the poll's outcome,
+  // the same effect withdraw-0 satisfies the registry's `is_authorized`, and
+  // the registry `Propose` queues the pinned map. One transaction, both gates.
+  async function closure(newValue: Data): Promise<{
+    parts: PartsInput;
+    validFrom: number;
+    timing: { untilMs: number; nextApply: number };
+  }> {
+    const validFrom = await chainNowMs();
+    const end = (
+      endProposalParts({
+        script: proposal,
+        proposalUtxo: talliedUtxo,
+        datum: countedDatum,
+        validFrom,
+        winnerEffect: { script: daoEffect },
+      }) as unknown as Array<{ kind?: string }>
+    ).filter((part) => part?.kind !== "validity");
+    const timing = proposalTiming({ validFrom, applyDelay: APPLY_DELAY });
+    const propose = proposeParts({
+      script: govScript,
+      settingsUtxo: govUtxo,
+      datum: govLive,
+      newValue,
+      validFrom,
+      proposeAuth: scriptCred(daoEffectHash),
+      authorizer: { manual: true },
+      applyDelay: APPLY_DELAY,
+    });
+    return {
+      parts: [...end, ...propose] as unknown as PartsInput,
+      validFrom,
+      timing,
+    };
+  }
+
+  const authorised = await closure(registryToData(daoNew));
+  const authorisedHash = await accepted(
+    "4.6 close poll (EndProposal{winner} + registry Propose, next = the pinned map)",
+    owner,
+    authorised.parts,
+  );
+  govUtxo = await scriptOutputOf(provider, authorisedHash, govAddr);
+  const queuedGov = decodeSettingsDatum(govUtxo.output.plutusData!);
+  const proposalBurned = (await provider.fetchUTxOs(authorisedHash)).every(
+    (u) => u.output.address !== proposalAddr,
+  );
+  {
+    const currentUnchanged =
+      readRegistry(govUtxo).get(adapterHash) === logicV1Hash;
+    const pendingIsPinned = sameData(queuedGov.next, registryToData(daoNew));
+    const pendingAhead =
+      queuedGov.nextApply !== null &&
+      queuedGov.nextApply === authorised.timing.nextApply;
+    assert(
+      "4.6 the DAO's decision landed in the registry and is queued behind the timelock",
+      currentUnchanged && pendingIsPinned && pendingAhead && proposalBurned,
+      `current = { ${renderRegistry(readRegistry(govUtxo))} }; ` +
+        `next = { ${renderRegistry(daoNew)} }; ` +
+        `next_apply ${asDate(queuedGov.nextApply ?? 0)} ` +
+        `(proposer baked ${asDate(authorised.timing.nextApply)}); ` +
+        `proposal NFT burned: ${proposalBurned}`,
+    );
+  }
+
+  // 8. The Apply gate, ahead of the timelock. The library's `applyParts`
+  //    refuses it client-side; the same apply is built by hand below so the
+  //    SCRIPT weighs in.
+  const pendingGov: SettingsDatum = {
+    current: registryToData(daoNew),
+    next: registryToData(daoNew),
+    nextApply: queuedGov.nextApply,
+  };
+  try {
+    applyParts({
+      script: govScript,
+      settingsUtxo: govUtxo,
+      datum: pendingGov,
+      validFrom: await chainNowMs(),
+      applyAuth,
+      authorizer: applyAuthorizer,
+    });
+    console.log("  i applyParts would build the early apply (unexpected)");
+  } catch (err) {
+    console.log(
+      `  i the library's applyParts refuses the same apply client-side: "${firstLine(err).slice(0, 110)}"`,
+    );
+  }
+  await refused(
+    "4.6 Apply before next_apply elapses (the timelock gate)",
+    "treasury_registry_settings.validate_spend -> validate_apply (validity lower bound < next_apply)",
+    { purpose: "spend", hash: govPolicy },
+    async (): Promise<PartsInput> => [
+      ...authorizationParts(applyAuth, applyAuthorizer),
+      spend.plutus({
+        utxo: govUtxo,
+        script: govScript,
+        redeemer: { data: (tx) => applyRedeemer(tx.output(DAO_OUT)) },
+      }),
+      output({
+        label: DAO_OUT,
+        address: govUtxo.output.address,
+        value: govUtxo.output.amount,
+        datum: {
+          type: "inline",
+          data: settingsDatumToData({
+            current: pendingGov.next!,
+            next: null,
+            nextApply: null,
+          }),
+        },
+      }),
+      validity({ from: await chainNowMs() }),
+    ],
+    admin,
+  );
+
+  // 9. The Apply after the delay, built and paid for by the third party: the
+  //    authorisation is the `treasury_apply` withdraw-0, never the deployer key.
+  console.log(
+    `  the change opens at ${asDate(queuedGov.nextApply ?? 0)}; waiting out the timelock on chain ...`,
+  );
+  await waitUntilChainTimeMs((queuedGov.nextApply ?? 0) + PHASE_SLACK, 300_000);
+  const govApplyTx = await buildWith(
+    provider,
+    owner,
+    applyParts({
+      script: govScript,
+      settingsUtxo: govUtxo,
+      datum: pendingGov,
+      validFrom: await chainNowMs(),
+      applyAuth,
+      authorizer: applyAuthorizer,
+    }),
+  );
+  const govApplySigned = await owner.wallet.signTx(govApplyTx, true);
+  const govSigners = await signerKeyHashes(govApplySigned);
+  const govByOwner = govSigners.includes(owner.keyHash);
+  const govByAdmin = govSigners.includes(admin.keyHash);
+  assert(
+    "4.6 the post-delay Apply needs no key: paid by the third party, not the deployer",
+    govByOwner && !govByAdmin,
+    `signers ${govSigners.map(short).join(", ") || "(none parsed)"} (deployer signed: ${govByAdmin})`,
+  );
+  const govApplyHash = await owner.wallet.submitTx(govApplySigned);
+  await waitForTx(provider, govApplyHash);
+  govUtxo = await scriptOutputOf(provider, govApplyHash, govAddr);
+  const govApplied: Registry = readRegistry(govUtxo);
+  assert(
+    "4.6 the DAO-authorised repoint landed: the registry maps the adapter to the new delegate",
+    govApplied.get(adapterHash) === logicV2Hash &&
+      registeredDelegate(govUtxo, adapterHash) === logicV2Hash,
+    `readRegistry(${refKey(govUtxo.input)}) = { ${renderRegistry(govApplied)} }`,
+  );
+
+  // 10. A forwarded spend through the mapped adapter runs the new delegate.
+  {
+    const parts = [
+      ...authorizationParts(scriptCred(logicV2Hash), v2Authorizer),
+      referenceInput({ utxo: registryUtxo }),
+      spend.plutus({
+        utxo: position,
+        script: adapter,
+        redeemer: { data: tickRedeemer() },
+      }),
+      output({
+        address: adapterAddr,
+        value: position.output.amount,
+        datum: { type: "inline", data: steppedContinuationFor(position) },
+      }),
+    ] as unknown as PartsInput;
+    const ranHash = await accepted(
+      "4.6 a forwarded spend through the mapped adapter runs the new delegate",
+      admin,
+      parts,
+    );
+    const ran = await scriptOutputOf(provider, ranHash, adapterAddr);
+    const state = steppedCounterFromUtxo(ran);
+    assert(
+      "4.6 the new delegate ran on that spend (the continuation is its `Stepped` schema)",
+      state.step === 1 && state.prevInput !== null,
+      `position ${refKey(ran.input)}: count ${state.count}, step ${state.step}` +
+        (state.prevInput === null ? "" : `, prev_input ${refKey(state.prevInput)}`),
+    );
+    position = ran;
+  }
+
+  // 11. The cycle, on-chain: the forwarder parameterised by THIS registry is
+  //     not - and cannot be - a key in the map the effect pinned, so its lookup
+  //     resolves to nothing and the forwarder refuses the spend. (A forwarder
+  //     that discovers its registry at run time would lift this; that is an
+  //     on-chain change, not an off-chain ordering trick.)
+  const cycled = use("treasury_liquidity_adapter.else", [
+    govPolicy,
+    SETTINGS_TOKEN_NAME,
+  ]);
+  const cycledHash = resolveScriptHash(cycled.code, "V3");
+  const cycledAddr = serializePlutusScript(
+    cycled,
+    undefined,
+    NETWORK_ID,
+  ).address;
+  assert(
+    "4.6 the hash cycle is visible in the map: the registry cannot name a forwarder parameterised by itself",
+    govApplied.get(adapterHash) === logicV2Hash && !govApplied.has(cycledHash),
+    `own hash ${short(cycledHash)} is absent from readRegistry(${refKey(govUtxo.input)}); ` +
+      `the map names the first adapter (${short(adapterHash)}) - adapter <- policy <- effect <- pinned map <- adapter`,
+  );
+  const cycledFundHash = await accepted(
+    "4.6 fund the address of a forwarder that reads the DAO-governed registry",
+    admin,
+    [
+      output({
+        address: cycledAddr,
+        value: [{ unit: "lovelace", quantity: UNREGISTERED_LOVELACE }],
+      }),
+    ] as unknown as PartsInput,
+  );
+  const cycledUtxo = await scriptOutputOf(
+    provider,
+    cycledFundHash,
+    cycledAddr,
+  );
+  await refused(
+    "4.6 that forwarder is unregistered in the registry it reads (the cycle, refused on-chain)",
+    "forward.validate_forward -> registry.lookup (no entry for this own hash: the effect pinned the map, so its keys predate the instance)",
+    { purpose: "spend", hash: cycledHash },
+    async (): Promise<PartsInput> => [
+      referenceInput({ utxo: govUtxo }),
+      spend.plutus({
+        utxo: cycledUtxo,
+        script: cycled,
+        redeemer: { data: opaqueRedeemer() },
+      }),
+      output({
+        address: cycledAddr,
+        value: cycledUtxo.output.amount,
+      }),
+    ],
+    admin,
   );
 
   } catch (err) {
