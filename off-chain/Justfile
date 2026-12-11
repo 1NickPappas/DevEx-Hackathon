@@ -51,8 +51,17 @@ dao-play: _install
 # reference script, an in-bounds spend is accepted, and one out-of-bounds spend
 # per bound is rejected by the ledger. Prints the all-bounds spend's size in
 # bytes (the point: with reference scripts it stays well under the ledger's
-# 16384-byte limit, where inlining the witnesses does not fit at all). Needs a
-# devnet running (`just -f devnet/Justfile dev`). See scripts/treasury/assemble.ts.
+# 16384-byte limit, where inlining the witnesses does not fit at all).
+# Beyond the bounds: the wallet is minted at a BASE address whose stake half is
+# the treasury stake credential (the library's builder would put it at an
+# enterprise address), so the deployment carries the DAO stack the credential
+# pins; its stake credential registers through its own publish rule and refuses
+# a zero withdrawal; one charge is asserted against the governed rate applied to
+# what moved (the charge that IS `rate_bps x moved` is accepted, one lovelace
+# above is refused); and a DAO vote replaces the wallet's operator set, after
+# which the new set's spend is accepted and the rotated-out operator's is
+# refused. Needs a devnet running (`just -f devnet/Justfile dev`).
+# See scripts/treasury/assemble.ts.
 treasury-assemble: _install _blueprint
     npx tsx scripts/treasury/assemble.ts
 
@@ -105,20 +114,23 @@ cancel: _install _blueprint
     npx tsx scripts/treasury/cancel.ts
 
 # Staking - what the treasury's wallet actually does about its stake credential.
-# The pitch says idle ada in the smart_wallet stays delegated. This flow first
-# pins what is shipped: the library's address builder puts the wallet at an
-# ENTERPRISE script address (no stake credential), so the ada in it is not
-# delegated at all. It then proves the property the pitch needs, using only what
-# the contract already allows: the mint rule checks only the payment credential
-# and every later path keeps the input's address, so a wallet minted at a base
-# address stays delegated across a spend. The flow mints one at a base address
-# (stake = the owner's key), registers and delegates that credential to the pool
-# the devnet's block producer operates, spends the wallet in bounds through the
-# library's own builder, reads the delegation back, and finally proves the rule
-# that makes it structural: a spend whose continuation leaves the base address is
-# refused by the wallet validator. Rewards are not claimed (a devnet epoch is
-# ~10 minutes and rewards settle epochs later) - the delegation state is.
-# Needs a devnet running (`just -f devnet/Justfile dev`).
+# The deployment (`assemble.ts`) mints the wallet at a base address whose stake
+# half is the treasury stake credential; this flow proves that credential end to
+# end. It first pins what the library's own address builder would give instead: an
+# ENTERPRISE script address, no stake credential, so the ada in it is not
+# delegated at all. Then, against a fresh deployment: the wallet is minted at the
+# base address (payment = the wallet script, stake = the treasury stake
+# credential) and the ledger reports that address shape back; the credential
+# registers through its own `publish` handler (a deposit-carrying
+# `RegisterCredential`) and the ledger reports it active; a delegation
+# certificate with no poll behind it is REFUSED by the credential, while the
+# certificate the DAO poll's closure names is accepted and the ledger reports
+# the committed pool controlling the stake; a zero withdrawal is REFUSED (the
+# credential will not be anyone's withdraw-0 witness); and a spend whose
+# continuation leaves the base address is REFUSED by the wallet, while an
+# in-bounds spend leaves the delegation intact. Rewards are not claimed - a
+# devnet has none to harvest - so what is proved is the delegation state, not
+# accrual. Needs a devnet running (`just -f devnet/Justfile dev`).
 # See scripts/treasury/staking.ts.
 staking: _install _blueprint
     npx tsx scripts/treasury/staking.ts
