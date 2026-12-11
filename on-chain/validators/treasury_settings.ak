@@ -18,7 +18,9 @@ use cardano/address.{Credential}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
 use contracts_library/settings/reference
-use contracts_library/settings/types.{MintRedeemer, SettingsDatum, SpendRedeemer}
+use contracts_library/settings/types.{
+  MintRedeemer, SettingsDatum, SpendRedeemer,
+}
 use treasury/settings.{validate_datum, validate_spend}
 
 validator treasury_settings(

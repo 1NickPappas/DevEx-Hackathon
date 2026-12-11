@@ -22,8 +22,7 @@ const settings_policy =
 
 const settings_name = "settings"
 
-const adapter_hash =
-  #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const adapter_hash = #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 const delegate_hash =
   #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
@@ -32,8 +31,7 @@ const other_delegate =
   #"99999999999999999999999999999999999999999999999999999999"
 
 /// A second settings instance: another policy, hence another registry.
-const decoy_policy =
-  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+const decoy_policy = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
 fn ref(index: Int) -> OutputReference {
   OutputReference { transaction_id: tx_id, output_index: index }
@@ -78,9 +76,9 @@ fn settings_ref(entries: Pairs<ByteArray, ScriptHash>) -> Input {
 /// A decoy registry instance: a settings UTxO under `decoy_policy` that also
 /// maps the adapter, to a delegate the adapter's parameters never name.
 fn decoy_ref() -> Input {
-  let registry: Dict<ByteArray, ScriptHash> = dict.from_pairs([
-    Pair(adapter_hash, other_delegate),
-  ])
+  let registry: Dict<ByteArray, ScriptHash> = dict.from_pairs(
+    [Pair(adapter_hash, other_delegate)],
+  )
   Input {
     output_reference: ref(98),
     output: Output {
@@ -125,7 +123,10 @@ test adapter_forwards_when_the_registered_delegate_runs() {
 }
 
 test adapter_rejects_an_unregistered_own_hash() fail {
-  forward([Pair(other_delegate, delegate_hash)], [Pair(Script(delegate_hash), 0)])
+  forward(
+    [Pair(other_delegate, delegate_hash)],
+    [Pair(Script(delegate_hash), 0)],
+  )
 }
 
 test adapter_rejects_when_the_delegate_does_not_run() {
@@ -133,16 +134,28 @@ test adapter_rejects_when_the_delegate_does_not_run() {
 }
 
 test adapter_rejects_when_another_script_runs() {
-  !forward([Pair(adapter_hash, delegate_hash)], [Pair(Script(other_delegate), 0)])
+  !forward(
+    [Pair(adapter_hash, delegate_hash)],
+    [Pair(Script(other_delegate), 0)],
+  )
 }
 
 /// Repointing the registry changes which delegate must run — the whole point
 /// of the adapter, and it moves no UTxO.
 test repointing_changes_which_delegate_must_run() {
   and {
-    forward([Pair(adapter_hash, delegate_hash)], [Pair(Script(delegate_hash), 0)]),
-    forward([Pair(adapter_hash, other_delegate)], [Pair(Script(other_delegate), 0)]),
-    !forward([Pair(adapter_hash, other_delegate)], [Pair(Script(delegate_hash), 0)]),
+    forward(
+      [Pair(adapter_hash, delegate_hash)],
+      [Pair(Script(delegate_hash), 0)],
+    ),
+    forward(
+      [Pair(adapter_hash, other_delegate)],
+      [Pair(Script(other_delegate), 0)],
+    ),
+    !forward(
+      [Pair(adapter_hash, other_delegate)],
+      [Pair(Script(delegate_hash), 0)],
+    ),
   }
 }
 
@@ -189,6 +202,9 @@ test an_adapter_registered_for_itself_is_admitted_by_its_own_withdrawal() {
   // this; another script's withdrawal is not accepted in its place.
   and {
     forward([Pair(adapter_hash, adapter_hash)], [Pair(Script(adapter_hash), 0)]),
-    !forward([Pair(adapter_hash, adapter_hash)], [Pair(Script(delegate_hash), 0)]),
+    !forward(
+      [Pair(adapter_hash, adapter_hash)],
+      [Pair(Script(delegate_hash), 0)],
+    ),
   }
 }

@@ -19,8 +19,12 @@ use cardano/address.{Credential}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/transaction.{OutputReference, Transaction}
 use contracts_library/settings/reference
-use contracts_library/settings/types.{MintRedeemer, SettingsDatum, SpendRedeemer}
-use treasury/registry_settings.{validate_datum, validate_deployment, validate_spend}
+use contracts_library/settings/types.{
+  MintRedeemer, SettingsDatum, SpendRedeemer,
+}
+use treasury/registry_settings.{
+  validate_datum, validate_deployment, validate_spend,
+}
 
 validator treasury_registry_settings(
   seed_utxo: OutputReference,
@@ -35,7 +39,15 @@ validator treasury_registry_settings(
     own_ref: OutputReference,
     self: Transaction,
   ) {
-    validate_spend(propose_auth, apply_auth, apply_delay, datum, redeemer, own_ref, self)
+    validate_spend(
+      propose_auth,
+      apply_auth,
+      apply_delay,
+      datum,
+      redeemer,
+      own_ref,
+      self,
+    )
   }
 
   mint(redeemer: MintRedeemer, own_policy: PolicyId, self: Transaction) {

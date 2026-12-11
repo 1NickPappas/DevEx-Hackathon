@@ -31,7 +31,10 @@ pub type AssetPeriodState {
 /// started and nothing spent.
 pub fn initial_state_valid(data: Data) -> Bool {
   expect state: AssetPeriodState = data
-  and { state.period == 0, state.acc_spend == 0 }
+  and {
+    state.period == 0,
+    state.acc_spend == 0,
+  }
 }
 
 /// Whether the script parameters are usable: a positive period length and a
@@ -80,7 +83,13 @@ pub fn validate_withdraw(
     own_hash,
   )
   if params_valid(interval, max_spend) {
-    let tx_spend = net_outflow(self, wallet, wallet_token_name, policy, asset_name)
+    let tx_spend = net_outflow(
+      self,
+      wallet,
+      wallet_token_name,
+      policy,
+      asset_name,
+    )
     let period = period_end(lower, interval)
     let same_period = if self.validity_range.upper_bound.is_inclusive {
       upper < period
@@ -132,5 +141,9 @@ fn net_outflow(
     wallet_token_name,
   )
   let output = sum_at_credential(self.outputs, wallet, wallet_token_name)
-  quantity_of(input, policy, asset_name) - quantity_of(output, policy, asset_name)
+  quantity_of(input, policy, asset_name) - quantity_of(
+    output,
+    policy,
+    asset_name,
+  )
 }

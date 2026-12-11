@@ -11,7 +11,6 @@
 
 use cardano/address.{from_script, from_verification_key}
 use cardano/assets.{Assets, PolicyId}
-use cardano/assets
 use cardano/transaction.{
   Input, NoDatum, Output, OutputReference, ScriptPurpose, Spend, Transaction,
   placeholder,
@@ -24,8 +23,7 @@ const settings_policy =
 
 const other_policy = #"55555555555555555555555555555555555555555555555555555555"
 
-const owner =
-  #"22222222222222222222222222222222222222222222222222222222"
+const owner = #"22222222222222222222222222222222222222222222222222222222"
 
 const settings_token_name = "settings"
 
@@ -41,7 +39,11 @@ fn ref(index: Int) -> OutputReference {
 /// An input at `credential_policy`'s script address carrying a one-shot token
 /// under `nft_policy`. A settings UTxO is exactly the case where both are the
 /// same policy; splitting them lets a test move one half at a time.
-fn input_at(credential_policy: PolicyId, nft_policy: PolicyId, index: Int) -> Input {
+fn input_at(
+  credential_policy: PolicyId,
+  nft_policy: PolicyId,
+  index: Int,
+) -> Input {
   Input {
     output_reference: ref(index),
     output: Output {
@@ -146,7 +148,12 @@ test rejects_a_mint_that_no_settings_output_receives() {
     settings_token_name,
     creation_tx(
       [pubkey_input()],
-      [Output { ..settings_output(settings_policy), address: from_verification_key(owner) }],
+      [
+        Output {
+          ..settings_output(settings_policy),
+          address: from_verification_key(owner),
+        },
+      ],
       minted(settings_policy),
     ),
   )
@@ -230,7 +237,10 @@ test rejects_when_the_credential_is_not_the_nft_policy() {
   // two halves of the identification disagree.
   !authorizes(
     settings_token_name,
-    spend_tx([input_at(settings_policy, other_policy, 1)], [Pair(Spend(ref(1)), apply_r())]),
+    spend_tx(
+      [input_at(settings_policy, other_policy, 1)],
+      [Pair(Spend(ref(1)), apply_r())],
+    ),
   )
 }
 
@@ -238,6 +248,9 @@ test rejects_when_the_nft_policy_is_not_the_credential() {
   // The mirror image: the token is the settings one, the address is not.
   !authorizes(
     settings_token_name,
-    spend_tx([input_at(other_policy, settings_policy, 1)], [Pair(Spend(ref(1)), apply_r())]),
+    spend_tx(
+      [input_at(other_policy, settings_policy, 1)],
+      [Pair(Spend(ref(1)), apply_r())],
+    ),
   )
 }

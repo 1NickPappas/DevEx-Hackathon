@@ -66,7 +66,10 @@ pub fn authorizes(
 ///
 /// Both halves are needed. The credential alone would match any script input;
 /// the token alone would match any UTxO that happens to hold the settings NFT.
-fn settings_utxo(input: Input, settings_token_name: AssetName) -> Option<PolicyId> {
+fn settings_utxo(
+  input: Input,
+  settings_token_name: AssetName,
+) -> Option<PolicyId> {
   when input.output.address.payment_credential is {
     Script(s) ->
       if has_nft_strict(input.output.value, s, settings_token_name) {
@@ -81,12 +84,14 @@ fn settings_utxo(input: Input, settings_token_name: AssetName) -> Option<PolicyI
 /// The settings instance this transaction is changing, identified among the
 /// spent inputs. `expect` on the search result is the point: a transaction that
 /// changes no self-identifying settings UTxO is refused.
-fn settings_instance(self: Transaction, settings_token_name: AssetName) -> PolicyId {
-  expect Some(instance) =
-    list.find_map(
-      self.inputs,
-      fn(input) { settings_utxo(input, settings_token_name) },
-    )
+fn settings_instance(
+  self: Transaction,
+  settings_token_name: AssetName,
+) -> PolicyId {
+  expect Some(instance) = list.find_map(
+    self.inputs,
+    fn(input) { settings_utxo(input, settings_token_name) },
+  )
   instance
 }
 
@@ -105,8 +110,11 @@ fn proposes_expected(
   let continuations = list.filter(
     self.outputs,
     fn(output) {
-      output.address == settings_addr
-        && has_nft_strict(output.value, settings_policy, settings_token_name)
+      output.address == settings_addr && has_nft_strict(
+        output.value,
+        settings_policy,
+        settings_token_name,
+      )
     },
   )
   expect [continuation] = continuations

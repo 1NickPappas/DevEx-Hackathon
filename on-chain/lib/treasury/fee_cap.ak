@@ -99,7 +99,11 @@ pub fn fee_within_rate(
 /// `amount * 10_000 <= rate_bps * moved`, with an inflow (negative `moved`)
 /// treated as a zero budget. Exact integer arithmetic, no rounding.
 fn within(amount: Int, moved: Int, rate_bps: Int) -> Bool {
-  let movable = if moved > 0 { moved } else { 0 }
+  let movable = if moved > 0 {
+    moved
+  } else {
+    0
+  }
   amount * 10_000 <= rate_bps * movable
 }
 
@@ -135,11 +139,11 @@ fn outflow(
   policy: PolicyId,
   name: AssetName,
 ) -> Int {
-  quantity_of(
-    wallet_inputs(self, wallet, wallet_token_name),
+  quantity_of(wallet_inputs(self, wallet, wallet_token_name), policy, name) - quantity_of(
+    wallet_outputs(self, wallet, wallet_token_name),
     policy,
     name,
-  ) - quantity_of(wallet_outputs(self, wallet, wallet_token_name), policy, name)
+  )
 }
 
 fn wallet_inputs(

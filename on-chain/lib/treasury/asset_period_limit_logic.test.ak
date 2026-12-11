@@ -13,14 +13,12 @@ use treasury/asset_period_limit_logic.{
   AssetPeriodState, initial_state_valid, params_valid, validate_withdraw,
 }
 
-const own_hash =
-  #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const own_hash = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 const wallet_policy =
   #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const asset_policy =
-  #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+const asset_policy = #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
 const tx_id =
   #"0000000000000000000000000000000000000000000000000000000000000000"

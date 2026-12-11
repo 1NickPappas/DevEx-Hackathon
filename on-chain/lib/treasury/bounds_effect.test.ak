@@ -5,10 +5,10 @@
 use aiken/crypto.{ScriptHash}
 use aiken/interval
 use cardano/address.{Script, VerificationKey, from_script}
-use cardano/assets
 use cardano/assets.{PolicyId}
 use cardano/transaction.{
-  InlineDatum, Input, NoDatum, Output, OutputReference, Spend, Transaction, placeholder,
+  InlineDatum, Input, NoDatum, Output, OutputReference, Spend, Transaction,
+  placeholder,
 }
 use contracts_library/dao/types.{
   EndProposal, ProposalDatum, ProposalStatus, ProposalThresholds,
@@ -24,14 +24,11 @@ const proposal_policy =
 const settings_policy =
   #"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
-const effect_hash =
-  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+const effect_hash = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
-const other_hash =
-  #"55555555555555555555555555555555555555555555555555555555"
+const other_hash = #"55555555555555555555555555555555555555555555555555555555"
 
-const owner =
-  #"22222222222222222222222222222222222222222222222222222222"
+const owner = #"22222222222222222222222222222222222222222222222222222222"
 
 const settings_token_name = "settings"
 
@@ -114,7 +111,11 @@ fn settings_output_at(policy: PolicyId, next: Option<Data>) -> Output {
     value: assets.from_lovelace(2_000_000)
       |> assets.add(policy, settings_token_name, 1),
     datum: InlineDatum(
-      settings_types.SettingsDatum { current: expected(), next, next_apply: None },
+      settings_types.SettingsDatum {
+        current: expected(),
+        next,
+        next_apply: None,
+      },
     ),
     reference_script: None,
   }
@@ -127,7 +128,10 @@ fn settings_output(next: Option<Data>) -> Output {
 
 /// The settings UTxO the `Propose` spends — what the effect identifies.
 fn settings_input() -> Input {
-  Input { output_reference: ref(1), output: settings_output_at(settings_policy, None) }
+  Input {
+    output_reference: ref(1),
+    output: settings_output_at(settings_policy, None),
+  }
 }
 
 /// A script input that is *not* a settings UTxO: script credential, no NFT
@@ -204,7 +208,10 @@ test rejects_a_decoy_continuation() fail {
     expected(),
     closure_tx(
       Some(effect_hash),
-      [settings_output(Some(expected())), settings_output(Some(a_different_value()))],
+      [
+        settings_output(Some(expected())),
+        settings_output(Some(a_different_value())),
+      ],
       [settings_input()],
     ),
   )

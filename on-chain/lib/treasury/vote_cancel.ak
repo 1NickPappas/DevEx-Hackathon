@@ -13,9 +13,7 @@
 use aiken/interval.{Finite}
 use cardano/address.{Script}
 use cardano/assets.{PolicyId, quantity_of}
-use cardano/transaction.{
-  InlineDatum, OutputReference, Transaction, find_input,
-}
+use cardano/transaction.{InlineDatum, OutputReference, Transaction, find_input}
 use contracts_library/authorization.{is_authorized}
 use contracts_library/dao/types.{ProposalDatum, VoteDatum}
 use contracts_library/dao/utils.{find_proposal_input, get_unique_token_name}
@@ -54,9 +52,8 @@ pub fn validate_vote_cancel(
   own_ref: OutputReference,
   self: Transaction,
 ) -> Bool {
-  let Transaction {
-    inputs, extra_signatories, withdrawals, validity_range, ..
-  } = self
+  let Transaction { inputs, extra_signatories, withdrawals, validity_range, .. }
+    = self
   let proposal_input = find_proposal_input(
     inputs,
     proposal_policy,

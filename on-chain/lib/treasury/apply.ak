@@ -86,12 +86,13 @@ fn creates_settings_instance(
   self: Transaction,
   settings_token_name: AssetName,
 ) -> Bool {
-  when list.filter_map(
-    self.outputs,
-    fn(output) { settings_output_policy(output, settings_token_name) },
-  ) is {
-    [policy] ->
-      and {
+  when
+    list.filter_map(
+      self.outputs,
+      fn(output) { settings_output_policy(output, settings_token_name) },
+    )
+  is {
+    [policy] -> and {
         quantity_of(self.mint, policy, settings_token_name) == 1,
         list.all(
           self.inputs,
@@ -130,10 +131,12 @@ fn applies_settings_instance(
   self: Transaction,
   settings_token_name: AssetName,
 ) -> Bool {
-  when list.find_map(
-    self.inputs,
-    fn(input) { settings_input_ref(input, settings_token_name) },
-  ) is {
+  when
+    list.find_map(
+      self.inputs,
+      fn(input) { settings_input_ref(input, settings_token_name) },
+    )
+  is {
     Some(own_ref) -> is_apply_redeemer(self, own_ref)
     None -> False
   }
@@ -164,7 +167,12 @@ fn spend_redeemer(self: Transaction, own_ref: OutputReference) -> Option<Data> {
     self.redeemers,
     fn(pair) {
       when pair is {
-        Pair(Spend(ref), data) -> if ref == own_ref { Some(data) } else { None }
+        Pair(Spend(ref), data) ->
+          if ref == own_ref {
+            Some(data)
+          } else {
+            None
+          }
         _ -> None
       }
     },

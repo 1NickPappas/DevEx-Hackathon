@@ -23,11 +23,9 @@ const settings_policy =
 
 const settings_token_name = "settings"
 
-const beneficiary =
-  #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+const beneficiary = #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
-const usdcx_policy =
-  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+const usdcx_policy = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
 const tx_id =
   #"0000000000000000000000000000000000000000000000000000000000000000"
@@ -66,8 +64,7 @@ fn beneficiary_output(value: Assets) -> Output {
 }
 
 /// Somebody who is not the community's named beneficiary.
-const third_party =
-  #"11111111111111111111111111111111111111111111111111111111"
+const third_party = #"11111111111111111111111111111111111111111111111111111111"
 
 fn third_party_output(value: Assets) -> Output {
   Output {
@@ -90,7 +87,10 @@ fn policy(rate_bps: Int) -> TreasurySettings {
 fn settings_ref(rate_bps: Int) -> Input {
   let current: Data = policy(rate_bps)
   Input {
-    output_reference: OutputReference { transaction_id: tx_id, output_index: 99 },
+    output_reference: OutputReference {
+      transaction_id: tx_id,
+      output_index: 99,
+    },
     output: Output {
       address: from_script(settings_policy),
       value: assets.from_lovelace(2_000_000)

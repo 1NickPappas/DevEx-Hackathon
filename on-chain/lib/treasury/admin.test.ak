@@ -21,11 +21,9 @@ use contracts_library/dao/types.{
 const proposal_policy =
   #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const admin_hash =
-  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+const admin_hash = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
-const other_hash =
-  #"55555555555555555555555555555555555555555555555555555555"
+const other_hash = #"55555555555555555555555555555555555555555555555555555555"
 
 const start = 500
 

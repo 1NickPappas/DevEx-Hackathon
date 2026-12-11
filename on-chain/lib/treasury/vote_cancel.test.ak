@@ -15,14 +15,12 @@ use contracts_library/dao/types.{
 }
 use treasury/vote_cancel.{validate_vote_cancel}
 
-const vote_policy =
-  #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const vote_policy = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 const proposal_policy =
   #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const owner =
-  #"22222222222222222222222222222222222222222222222222222222"
+const owner = #"22222222222222222222222222222222222222222222222222222222"
 
 const vote_token = "VOTE"
 
@@ -142,11 +140,7 @@ fn validate_against(
   )
 }
 
-fn validate(
-  lower: Int,
-  upper: Int,
-  signers: List<VerificationKeyHash>,
-) -> Bool {
+fn validate(lower: Int, upper: Int, signers: List<VerificationKeyHash>) -> Bool {
   validate_vote_cancel(
     proposal_policy,
     cancel_cutoff,

@@ -19,6 +19,7 @@
 ////
 //// See `openspec/changes/bounded-liquidity-dao` (design D3) and
 //// `docs/business-case.md`.
+
 use aiken/interval
 use cardano/address.{Credential, VerificationKey, from_script}
 use cardano/assets.{AssetName, Assets}
@@ -26,7 +27,9 @@ use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction, placeholder,
 }
 use contracts_library/dao/locks.{Lock}
-use contracts_library/dao/stake/spend.{validate_stake_vote, validate_stake_withdraw}
+use contracts_library/dao/stake/spend.{
+  validate_stake_vote, validate_stake_withdraw,
+}
 use contracts_library/dao/types.{
   DaoSettings, ProposalDatum, ProposalStatus, ProposalThresholds,
   ProposalTimingConfig, StakePositionDatum,
@@ -48,7 +51,8 @@ const pos_nft = "POS"
 
 const owner_hash = #"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
-const tx_id = #"1111111111111111111111111111111111111111111111111111111111111111"
+const tx_id =
+  #"1111111111111111111111111111111111111111111111111111111111111111"
 
 /// Three distinct live proposals, so the locks are genuinely concurrent.
 const proposal_a = #"01"
@@ -62,7 +66,8 @@ const unlock_time = 2_000
 
 /// The sibling validators the DAO's settings publish, so a vote can name the
 /// poll it reads and mint its artifact under the vote policy.
-const proposal_hash = #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const proposal_hash =
+  #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 const vote_hash = #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
@@ -128,7 +133,14 @@ fn withdraws_from(stake: Int, amount: Int, locks: List<Lock>) -> Bool {
     extra_signatories: [owner_hash],
     validity_range: interval.after(now),
   }
-  validate_stake_withdraw(gov_policy, gov_name, stake_datum(locks), amount, pos_ref(), tx)
+  validate_stake_withdraw(
+    gov_policy,
+    gov_name,
+    stake_datum(locks),
+    amount,
+    pos_ref(),
+    tx,
+  )
 }
 
 /// The same, on a position holding 100 staked tokens: both locks are unexpired
