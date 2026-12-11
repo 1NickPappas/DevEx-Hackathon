@@ -1,8 +1,8 @@
 import { Wallet } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
-import { truncateAddress } from "@/lib/devnet";
-import { useWallet } from "@/lib/wallet-context";
+import { preferredCip30Wallet, truncateAddress } from "@/lib/devnet";
+import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
 import { cn } from "@/lib/utils";
 
 const tabs = [
@@ -13,12 +13,15 @@ const tabs = [
 ];
 
 /**
- * The wallet control: `Connect` while disconnected, the truncated address once a
- * real balance has been read (see `/wallet`). It reflects state, it does not
- * invent one — a failed read shows the connection as failed, never as connected.
+ * The wallet control. With a CIP-30 wallet present, `Connect` asks that wallet to
+ * open its own popup (`connectCip30`); with none, it links to `/wallet`, which
+ * says there is nothing to connect to. Once a real balance has been read it shows
+ * the truncated address. It reflects state, it does not invent one — a failed read
+ * shows the connection as failed, never as connected.
  */
 function WalletControl() {
-  const { state } = useWallet();
+  const { state, connectCip30 } = useWallet();
+  const wallets = useCip30Wallets();
   const base = "flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium";
 
   if (state.status === "connected") {
@@ -46,6 +49,19 @@ function WalletControl() {
     );
   }
 
+  if (state.status === "declined") {
+    return (
+      <NavLink
+        to="/wallet"
+        title="The wallet declined the connection — open the wallet page to try again"
+        className={cn(base, "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100")}
+      >
+        <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
+        Connect?
+      </NavLink>
+    );
+  }
+
   if (state.status === "error") {
     return (
       <NavLink
@@ -56,6 +72,21 @@ function WalletControl() {
         <span className="size-1.5 rounded-full bg-amber-500" aria-hidden />
         Connect?
       </NavLink>
+    );
+  }
+
+  const wallet = preferredCip30Wallet(wallets);
+  if (wallet !== undefined) {
+    return (
+      <button
+        type="button"
+        onClick={() => void connectCip30(wallet.key, wallet.name)}
+        title={`Open the ${wallet.name} wallet popup and connect this site`}
+        className={cn(base, "cursor-pointer border-border text-foreground hover:bg-accent")}
+      >
+        <Wallet className="size-3.5" aria-hidden />
+        Connect
+      </button>
     );
   }
 

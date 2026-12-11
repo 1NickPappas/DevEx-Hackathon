@@ -156,11 +156,32 @@ export async function connectToDevnet(): Promise<WalletRead> {
 }
 
 /**
- * The CIP-30 alternative, offered only when the browser actually exposes an
- * extension. Same read-only shape: enable, ask for the change address, network and
- * balance. MeshJS's `BrowserWallet` decodes the extension's CBOR balance for us,
- * and here the extension itself is the only source — there is no separate endpoint
- * to cross-check it against, and the screen says so.
+ * The wallet declined: `enable()` was rejected because the user closed the
+ * extension's popup, or the extension threw. This is a normal answer, not a
+ * failure — the screen renders it as "not connected", never as an error.
+ *
+ * `name` is set explicitly so the context can recognise it across the dynamic
+ * import (HMR can hand back a different module instance, so `instanceof` alone is
+ * not enough).
+ */
+export class Cip30DeclinedError extends Error {
+  constructor(
+    readonly walletKey: string,
+    readonly displayName: string,
+    cause: unknown,
+  ) {
+    super(`the ${displayName} wallet declined the connection request — ${describeError(cause)}`);
+    this.name = "Cip30DeclinedError";
+  }
+}
+
+/**
+ * The CIP-30 path: connect to the browser wallet itself and read everything from
+ * it. `BrowserWallet.enable` calls `window.cardano[walletName].enable()`, which is
+ * what opens the extension's popup; MeshJS then decodes the extension's CBOR
+ * address and balance for us. The extension is the only source here — no indexer,
+ * no provider, no second endpoint to cross-check against, and the screen says so.
+ * A rejected `enable()` is the wallet declining (see `Cip30DeclinedError`).
  */
 export async function connectWithCip30(
   walletName: string,
@@ -170,7 +191,7 @@ export async function connectWithCip30(
   try {
     wallet = await BrowserWallet.enable(walletName);
   } catch (err) {
-    throw new Error(`could not enable the CIP-30 extension "${walletName}" — ${describeError(err)}`);
+    throw new Cip30DeclinedError(walletName, displayName, err);
   }
   try {
     const [address, networkId, balance] = await Promise.all([

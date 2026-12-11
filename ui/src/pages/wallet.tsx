@@ -1,5 +1,4 @@
 import { AlertTriangle, PlugZap, RefreshCw, Terminal, Wallet } from "lucide-react";
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { Badge } from "@/components/ui/badge";
@@ -7,14 +6,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Shell } from "@/components/shell";
 import {
-  cip30WalletNames,
+  CIP30_INSTALL_URL,
   INDEXER_URL,
   networkName,
   truncateAddress,
+  walletNetworkName,
   YACI_ADMIN_URL,
 } from "@/lib/devnet";
 import type { WalletRead } from "@/lib/mesh-read";
-import { useWallet } from "@/lib/wallet-context";
+import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
 
 /** Lovelace → ADA, exactly, without a float in the way. */
 function ada(lovelace: bigint): string {
@@ -47,11 +47,17 @@ function WalletHeader() {
           <span className="text-sm font-medium">Wallet</span>
           {state.status === "connected" ? (
             <Badge variant="accepted" className="font-normal">
-              real — read live from a local test network
+              {state.read.via === "cip30"
+                ? "real — read live from your wallet"
+                : "real — read live from a local test network"}
             </Badge>
           ) : state.status === "error" ? (
             <Badge variant="refused" className="font-normal">
               read failed
+            </Badge>
+          ) : state.status === "declined" ? (
+            <Badge variant="pending" className="font-normal">
+              not connected — the wallet declined
             </Badge>
           ) : (
             <Badge variant="outline" className="font-normal">
@@ -64,10 +70,11 @@ function WalletHeader() {
         </h1>
         <p className="max-w-3xl text-muted-foreground">
           Everywhere else this site is a mock: the balances, the names and the proposals are
-          hand-written examples, and it says so on every page. This page is different. It can derive a
-          real address on a local Yaci DevKit devnet, connect to that devnet's indexer, and read the
-          address's actual balance off the chain. It reads only — it never signs, sends or moves
-          anything — and it says on screen which number came from the chain and which did not.
+          hand-written examples, and it says so on every page. This page is different. It can connect
+          to your own browser wallet over CIP-30 and read that wallet's real address and balance
+          straight from the wallet — or, if you would rather not use a real wallet, derive a throwaway
+          address on a local Yaci DevKit devnet and read that instead. It reads only — it never signs,
+          sends or moves anything — and it says on screen which number came from where.
         </p>
       </div>
     </header>
@@ -77,85 +84,122 @@ function WalletHeader() {
 /** What connecting will do, before it is asked to. */
 function DisconnectedIntro() {
   const { connect, connectCip30 } = useWallet();
-  const [cip30, setCip30] = useState<string[]>([]);
-
-  useEffect(() => {
-    setCip30(cip30WalletNames());
-  }, []);
+  const wallets = useCip30Wallets();
 
   return (
-    <Card className="gap-4">
-      <CardHeader>
-        <CardTitle className="text-base">Connect</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <dl className="flex flex-col gap-2 text-sm">
-          <div className="flex flex-wrap gap-x-2">
-            <dt className="text-muted-foreground">What it does:</dt>
-            <dd>
-              derives the devnet's standard throwaway address and reads its balance through a MeshJS
-              <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">YaciProvider</code>
-              against the local indexer below. Nothing is signed; no key leaves the page.
-            </dd>
+    <div className="flex flex-col gap-6">
+      <Card className="gap-4 border-emerald-300 bg-emerald-50/40">
+        <CardHeader className="gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="text-base">Connect your browser wallet</CardTitle>
+            <Badge variant="accepted" className="font-normal">
+              CIP-30 — the real wallet
+            </Badge>
           </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt className="text-muted-foreground">Indexer it will read:</dt>
-            <dd className="font-mono text-xs">{INDEXER_URL}</dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt className="text-muted-foreground">Faucet admin API:</dt>
-            <dd className="font-mono text-xs">{YACI_ADMIN_URL}</dd>
-          </div>
-          <div className="flex flex-wrap gap-x-2">
-            <dt className="text-muted-foreground">If the devnet is down:</dt>
-            <dd>
-              this fails and names the endpoint it tried. It never shows a stand-in number while
-              pretending to be connected.
-            </dd>
-          </div>
-        </dl>
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={() => void connect()}>
-            <PlugZap />
-            Connect to the local devnet
-          </Button>
-        </div>
-        {cip30.length > 0 ? (
-          <div className="flex flex-col gap-2 border-t pt-4">
-            <p className="text-sm text-muted-foreground">
-              This browser also exposes CIP-30 extension{cip30.length > 1 ? "s" : ""}. Same read-only
-              use: enable it, ask for its address and balance. Which chain it is on is the extension's
-              answer, not this page's.
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {cip30.map((name) => (
-                <Button
-                  key={name}
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void connectCip30(name, name)}
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          {wallets.length > 0 ? (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {wallets.length > 1 ? "This browser exposes these CIP-30 wallets" : "This browser exposes a CIP-30 wallet"}.
+                Clicking connect asks the wallet to open its own popup and approve this site — the
+                extension is what decides, and it is what decides which chain it is on. This page only
+                ever reads: it asks the wallet for an address, its network and a balance, and it never
+                signs, sends or moves anything.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {wallets.map((wallet) => (
+                  <Button key={wallet.key} onClick={() => void connectCip30(wallet.key, wallet.name)}>
+                    <PlugZap />
+                    Connect {wallet.name}
+                  </Button>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                The address and balance come from the wallet itself. No indexer and no provider are
+                involved on this path.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm">
+                No CIP-30 wallet was detected in this browser, so there is nothing to connect to — and
+                this page will not pretend there is.
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Install a browser wallet that speaks CIP-30 — Lace is the one this page is built
+                around — then reload this page and the connect button appears here.{" "}
+                <a
+                  className="font-medium text-foreground underline underline-offset-4"
+                  href={CIP30_INSTALL_URL}
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  Use {name}
-                </Button>
-              ))}
-            </div>
+                  Get Lace
+                </a>
+              </p>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="gap-4">
+        <CardHeader className="gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle className="text-base">Connect to the local devnet</CardTitle>
+            <Badge variant="outline" className="font-normal">
+              local test network
+            </Badge>
           </div>
-        ) : null}
-      </CardContent>
-    </Card>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <dl className="flex flex-col gap-2 text-sm">
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="text-muted-foreground">What it does:</dt>
+              <dd>
+                derives the devnet's standard throwaway address and reads its balance through a MeshJS
+                <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">YaciProvider</code>
+                against the local indexer below. Nothing is signed; no key leaves the page.
+              </dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="text-muted-foreground">Indexer it will read:</dt>
+              <dd className="font-mono text-xs">{INDEXER_URL}</dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="text-muted-foreground">Faucet admin API:</dt>
+              <dd className="font-mono text-xs">{YACI_ADMIN_URL}</dd>
+            </div>
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="text-muted-foreground">If the devnet is down:</dt>
+              <dd>
+                this fails and names the endpoint it tried. It never shows a stand-in number while
+                pretending to be connected.
+              </dd>
+            </div>
+          </dl>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => void connect()}>
+              <PlugZap />
+              Connect to the local devnet
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
 
-function ConnectingCard() {
+function ConnectingCard({ label }: { label: string }) {
   return (
     <Card className="gap-4">
       <CardHeader>
-        <CardTitle className="text-base">Reading the devnet…</CardTitle>
+        <CardTitle className="text-base">Connecting…</CardTitle>
       </CardHeader>
       <CardContent>
         <p className="text-sm text-muted-foreground">
-          Asking <span className="font-mono text-xs">{INDEXER_URL}</span> for the balance. No mock
-          number is shown in the meantime.
+          Waiting on <span className="font-mono text-xs">{label}</span>. No number is shown in the
+          meantime.
         </p>
       </CardContent>
     </Card>
@@ -164,9 +208,10 @@ function ConnectingCard() {
 
 /** The real read. Distinct frame, and it names itself as the only real thing here. */
 function ConnectedCard({ read, readAt }: { read: WalletRead; readAt: Date }) {
-  const { disconnect, connect } = useWallet();
+  const { disconnect, reconnect } = useWallet();
   const lovelace = read.balance.find((b) => b.unit === "lovelace");
   const tokens = read.balance.filter((b) => b.unit !== "lovelace");
+  const viaWallet = read.via === "cip30";
 
   return (
     <Card className="gap-5 border-emerald-300 bg-emerald-50/40">
@@ -177,11 +222,11 @@ function ConnectedCard({ read, readAt }: { read: WalletRead; readAt: Date }) {
               real data — read from the chain, not from the mock
             </Badge>
             <Badge variant="outline" className="font-normal">
-              {read.via === "devnet-mnemonic" ? "local test network" : "CIP-30 extension"}
+              {viaWallet ? "your browser wallet (CIP-30)" : "local test network"}
             </Badge>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={() => void connect()}>
+            <Button variant="outline" size="sm" onClick={() => void reconnect()}>
               <RefreshCw />
               Re-read
             </Button>
@@ -206,7 +251,9 @@ function ConnectedCard({ read, readAt }: { read: WalletRead; readAt: Date }) {
           </div>
           <div className="flex flex-col gap-1">
             <span className="text-xs text-muted-foreground">Network</span>
-            <span className="text-sm">{networkName(read.networkId)}</span>
+            <span className="text-sm">
+              {viaWallet ? walletNetworkName(read.networkId) : networkName(read.networkId)}
+            </span>
           </div>
         </div>
 
@@ -219,7 +266,9 @@ function ConnectedCard({ read, readAt }: { read: WalletRead; readAt: Date }) {
             <span className="font-mono text-xs text-muted-foreground">
               {lovelace
                 ? `${lovelace.quantity} lovelace`
-                : "the indexer confirms: no lovelace UTxO at this address"}
+                : viaWallet
+                  ? "the wallet reports no lovelace at this address"
+                  : "the indexer confirms: no lovelace UTxO at this address"}
             </span>
           </div>
 
@@ -269,10 +318,49 @@ function ConnectedCard({ read, readAt }: { read: WalletRead; readAt: Date }) {
             </div>
           </dl>
           <p className="text-xs text-muted-foreground">
-            {read.via === "devnet-mnemonic"
-              ? "A local throwaway devnet, funded by its own faucet. Test funds only: this address and this balance do not exist on mainnet."
-              : "The balance is whatever the extension reports; this page did not choose the network."}
+            {viaWallet
+              ? "Read from the wallet itself, not from the local devnet indexer. The wallet reports only its own network id, and preprod and preview both answer 0 — the same id the local devnet uses — so a wallet on preprod is never labelled as the devnet. This figure is whatever this wallet holds."
+              : "A local throwaway devnet, funded by its own faucet. Test funds only: this address and this balance do not exist on mainnet."}
           </p>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * The wallet declined: its popup was closed, or the extension refused. A normal
+ * answer, so it is framed as "not connected" — never an error page — and it shows
+ * no number at all.
+ */
+function DeclinedCard({ displayName, reason }: { displayName: string; reason: string }) {
+  const { reconnect, disconnect } = useWallet();
+  return (
+    <Card className="gap-4 border-amber-300 bg-amber-50/50">
+      <CardHeader className="gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="pending" className="gap-1 font-normal">
+            <AlertTriangle className="size-3" />
+            not connected — the wallet declined
+          </Badge>
+        </div>
+        <CardTitle className="text-base">{displayName} did not connect.</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <p className="text-sm">
+          The wallet's own popup was closed, or the extension refused the request, so this site is
+          not connected. That is a normal answer, not a failure — nothing is broken, and no balance is
+          shown.
+        </p>
+        <p className="text-sm text-amber-900">{reason}</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={() => void reconnect()}>
+            <RefreshCw />
+            Try again
+          </Button>
+          <Button variant="ghost" size="sm" onClick={disconnect}>
+            Dismiss
+          </Button>
         </div>
       </CardContent>
     </Card>
@@ -281,7 +369,7 @@ function ConnectedCard({ read, readAt }: { read: WalletRead; readAt: Date }) {
 
 /** The failure state. It names the endpoint and shows no number at all. */
 function ErrorCard({ message, endpoint }: { message: string; endpoint: string }) {
-  const { connect, disconnect } = useWallet();
+  const { reconnect, disconnect } = useWallet();
   return (
     <Card className="gap-4 border-rose-300 bg-rose-50/50">
       <CardHeader className="gap-2">
@@ -292,7 +380,7 @@ function ErrorCard({ message, endpoint }: { message: string; endpoint: string })
           </Badge>
         </div>
         <CardTitle className="text-base">
-          The devnet could not be reached, so there is no balance to show.
+          The read failed, so there is no balance to show.
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
@@ -308,7 +396,7 @@ function ErrorCard({ message, endpoint }: { message: string; endpoint: string })
           error, so this page shows the failure and names the endpoint instead.
         </p>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" onClick={() => void connect()}>
+          <Button variant="outline" size="sm" onClick={() => void reconnect()}>
             <RefreshCw />
             Try again
           </Button>
@@ -328,9 +416,12 @@ export function WalletPage() {
     <Shell header={<WalletHeader />}>
       <div className="flex max-w-4xl flex-col gap-6">
         {state.status === "disconnected" ? <DisconnectedIntro /> : null}
-        {state.status === "connecting" ? <ConnectingCard /> : null}
+        {state.status === "connecting" ? <ConnectingCard label={state.label} /> : null}
         {state.status === "connected" ? (
           <ConnectedCard read={state.read} readAt={state.readAt} />
+        ) : null}
+        {state.status === "declined" ? (
+          <DeclinedCard displayName={state.displayName} reason={state.reason} />
         ) : null}
         {state.status === "error" ? (
           <ErrorCard message={state.message} endpoint={state.endpoint} />
