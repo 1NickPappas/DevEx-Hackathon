@@ -28,6 +28,10 @@ listens on 8080, so every later run fails against a URL that looks configured.
 swallowed by the provider's browser-only error path.) To recover: run `just clean`
 to blank the stale key, then launch again.
 
+A devnet started with `nohup`/`&` also **ends with the session that started it**,
+leaving exactly that stale `.env`. `just clean` handles both cases and is a
+no-op when nothing is running, so the recovery is the same either way.
+
 `just test` drives the devnet lifecycle in `scripts/devnet-test.sh` (start →
 wait until the chain is advancing and the faucet can fund an address → run each
 component's vitest integration suite → always tear down). `just dev` is only for
