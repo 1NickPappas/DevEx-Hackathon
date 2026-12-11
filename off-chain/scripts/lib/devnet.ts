@@ -41,7 +41,7 @@ export const ADMIN_URL =
   process.env.YACI_ADMIN_URL ?? "http://localhost:10000";
 
 /** Pull the most informative message out of an error (axios bodies, etc.). */
-function describeError(err: unknown): string {
+export function describeError(err: unknown): string {
   const e = err as
     | { response?: { data?: unknown }; message?: unknown }
     | string;
@@ -257,6 +257,93 @@ export async function fundedAccount(
     NETWORK_ID,
   );
   return { wallet, address, keyHash: pubKeyHash, enterpriseAddress };
+}
+
+/**
+ * The devnet's standard throwaway mnemonic. Yaci DevKit derives its prefunded
+ * `Default Addresses` from it and prints the phrase on startup; it is the same
+ * public devnet seed the UI's `/wallet` page reads (`ui/src/lib/devnet.ts`).
+ * Never a real one: it funds nothing outside this local chain.
+ */
+export const DEVNET_MNEMONIC: string =
+  process.env.DEVNET_MNEMONIC ??
+  "test test test test test test test test test test test test test test test test test test test test test test test sauce";
+
+/**
+ * The devnet's own funded account: a **stable** wallet derived from the
+ * devnet's standard mnemonic, so repeated deployments pay from (and return
+ * change to) one address rather than brewing a new key each time. Topped up
+ * from the faucet when its balance is short of `minLovelace`.
+ *
+ * The flows' `fundedAccount` is the right shape for a throwaway test account;
+ * this is the right shape for a long-running service.
+ */
+export async function devnetFunder(
+  provider: YaciProvider,
+  minLovelace = 5_000_000_000n,
+): Promise<Account> {
+  const wallet = new MeshWallet({
+    networkId: NETWORK_ID,
+    fetcher: provider,
+    submitter: provider,
+    key: {
+      type: "mnemonic",
+      words: (process.env.MNEMONIC ?? DEVNET_MNEMONIC).trim().split(/\s+/),
+    },
+  });
+  await wallet.init();
+  const address = await wallet.getChangeAddress();
+
+  const balance = async (): Promise<bigint> => {
+    const utxos = await provider.fetchAddressUTxOs(address);
+    return utxos.reduce(
+      (sum, utxo) =>
+        sum +
+        BigInt(
+          utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0",
+        ),
+      0n,
+    );
+  };
+
+  if ((await balance()) < minLovelace) {
+    await provider.addressTopup(address, "10000");
+    await waitForUtxoCount(provider, address, 1);
+  }
+
+  const { pubKeyHash } = deserializeAddress(address);
+  return {
+    wallet,
+    address,
+    keyHash: pubKeyHash,
+    enterpriseAddress: serializeAddressObj(pubKeyAddress(pubKeyHash), NETWORK_ID),
+  };
+}
+
+/**
+ * The devnet's own epoch length, in milliseconds, read off the chain (Yaci
+ * reports each epoch's `start_time`/`end_time`). This is the period a
+ * deployment's per-epoch caps charge to, so "per epoch" is the chain's epoch
+ * and not a constant of ours. Falls back to 600_000 ms (the devnet's default
+ * epoch) when the indexer does not answer.
+ */
+export async function devnetEpochMs(fallbackMs = 600_000): Promise<number> {
+  try {
+    const res = await fetch(`${STORE_URL}epochs/latest`);
+    if (!res.ok) return fallbackMs;
+    const epoch = (await res.json()) as {
+      start_time?: number;
+      end_time?: number;
+    };
+    const { start_time, end_time } = epoch;
+    if (typeof start_time !== "number" || typeof end_time !== "number") {
+      return fallbackMs;
+    }
+    const ms = (end_time - start_time) * 1000;
+    return ms > 0 ? ms : fallbackMs;
+  } catch {
+    return fallbackMs;
+  }
 }
 
 async function waitForUtxoCount(

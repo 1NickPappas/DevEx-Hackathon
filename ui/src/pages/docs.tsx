@@ -39,7 +39,7 @@ function DocsHeader() {
           <BookOpen className="size-5 text-muted-foreground" />
           <span className="text-sm font-medium">The guide</span>
           <Badge variant="outline" className="font-normal">
-            mock — sample data, no chain, nothing signed
+            sample data — the mock is hand-written; a DAO you deploy here is real and labelled
           </Badge>
         </div>
         <h1 className="text-2xl font-semibold tracking-tight">New to all this? Start here.</h1>

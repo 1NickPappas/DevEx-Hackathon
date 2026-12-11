@@ -1,5 +1,16 @@
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Clock, Coins, Scale, ShieldCheck, Users, XCircle } from "lucide-react";
+import type { ReactNode } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Clock,
+  Coins,
+  Loader2,
+  Scale,
+  ShieldCheck,
+  Users,
+  XCircle,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,6 +18,9 @@ import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { DaoHeader } from "@/components/dao-header";
+import { useDaoDirectory } from "@/lib/dao-directory";
+import { DEPLOY_URL } from "@/lib/deploy-service";
+import { CreatedDaoDetail } from "@/pages/created-dao";
 import {
   epochUsage,
   findDao,
@@ -288,7 +302,7 @@ function Treasury({ dao }: { dao: Dao }) {
   );
 }
 
-function NotFound() {
+function NotFound({ note }: { note?: ReactNode }) {
   return (
     <Shell
       header={
@@ -304,6 +318,7 @@ function NotFound() {
         <p className="text-sm text-muted-foreground">
           This mock ships four DAOs. Pick one from the list, or create a new configuration.
         </p>
+        {note}
         <Link to="/" className="flex items-center gap-1.5 text-sm font-medium hover:underline">
           <ArrowLeft className="size-4" />
           Back to the DAOs
@@ -313,12 +328,8 @@ function NotFound() {
   );
 }
 
-export function DaoDetail() {
-  const { id } = useParams();
-  const dao = id ? findDao(id) : undefined;
-
-  if (!dao) return <NotFound />;
-
+/** One of the DAOs this site ships: Project X, or an illustrative treasury. */
+function MockDaoDetail({ dao }: { dao: Dao }) {
   const active = dao.proposals.filter(isActive);
   const history = dao.proposals.filter((p) => !isActive(p));
 
@@ -417,5 +428,59 @@ export function DaoDetail() {
         </div>
       </div>
     </Shell>
+  );
+}
+
+/** The directory is still being read, so a non-mock id cannot be resolved yet. */
+function DirectoryLookup({ id }: { id: string | undefined }) {
+  return (
+    <Shell
+      header={
+        <header className="border-b bg-card">
+          <div className="mx-auto flex max-w-[1400px] items-center gap-2 px-6 py-5">
+            <Loader2 className="size-5 animate-spin text-muted-foreground" />
+            <h1 className="text-base font-semibold">Looking up {id}…</h1>
+          </div>
+        </header>
+      }
+    >
+      <p className="max-w-xl text-sm text-muted-foreground">
+        This id is not one of the DAOs this site ships, so it is being looked up in the deployment
+        service's directory at <span className="font-mono text-xs">{DEPLOY_URL}</span>.
+      </p>
+    </Shell>
+  );
+}
+
+/**
+ * One page, three sources, never mixed: the DAOs this site ships (mock), the
+ * deployments the service reports (real, rendered from its own response), and —
+ * when that service cannot be reached — that fact, rather than an invented DAO.
+ */
+export function DaoDetail() {
+  const { id } = useParams();
+  const directory = useDaoDirectory();
+  const dao = id ? findDao(id) : undefined;
+
+  if (dao) return <MockDaoDetail dao={dao} />;
+
+  if (directory.state.status === "loading") return <DirectoryLookup id={id} />;
+
+  if (directory.state.status === "ready") {
+    const created = directory.state.daos.find((d) => d.id === id);
+    if (created) return <CreatedDaoDetail dao={created} />;
+    return <NotFound />;
+  }
+
+  return (
+    <NotFound
+      note={
+        <p className="text-sm text-amber-900">
+          This id may belong to a treasury created here, but that cannot be checked either: the
+          deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> could not be
+          reached ({directory.state.message}). Only the DAOs this site ships can be shown right now.
+        </p>
+      }
+    />
   );
 }

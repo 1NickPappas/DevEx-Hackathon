@@ -37,7 +37,43 @@ just -f devnet/Justfile clean        # stop it and clear those .env keys
 just test-integration                # ephemeral devnet: smoke test, then teardown
 just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
 just -f off-chain/Justfile treasury-assemble  # publish the bounds as reference scripts, put all of them on ONE wallet, prove each on-chain
+just -f off-chain/Justfile serve     # the DAO-creation HTTP interface on http://localhost:8787 (long-running; needs a devnet)
 ```
+
+### The DAO-creation service (`serve`)
+
+`just -f off-chain/Justfile serve` starts a small HTTP service on **port 8787**
+(the devnet owns 8080/1337/10000/3001) that deploys a treasury for real — the same
+`deployTreasury()` (`off-chain/scripts/lib/deploy.ts`) that `treasury-assemble` drives,
+with the configuration from the request body instead of hardcoded demo values.
+
+```bash
+curl -s http://localhost:8787/api/daos | jq          # what it has deployed
+curl -s -X POST http://localhost:8787/api/daos -H 'content-type: application/json' -d '{
+  "threshold": 2,
+  "operators": ["<56-hex key hash>", "<56-hex key hash>"],
+  "recipients": ["<56-hex credential hash>", "addr_test1..."],
+  "adaCap": 50000000,
+  "assets": [{ "unit": "<policy id><asset name hex>", "cap": 1000 }],
+  "feeBps": 200,
+  "feeBeneficiary": "<56-hex key hash>",
+  "applyDelaySecs": 60
+}' | jq
+```
+
+- `POST /api/daos` → **201** `{ id, createdAt, txId, network, params, addresses, funder }`
+  with the real addresses and transaction id of the deployment it just landed; **400**
+  for a malformed body (types, hex, `1 <= threshold <= operators.length`); **502** when
+  the chain refused it (`refusedBy` names the refusing script) or the devnet is
+  unreachable (the error names the endpoint it tried).
+- The body is validated **structurally only**: the settings validator's own datum check
+  (sub-floor apply delay, out-of-band fee rate) and the bounds' parameter checks (a
+  negative cap) are left to the chain, and a refusal is reported as a 502 — a refused
+  deployment is the contract doing its job.
+- A deployment is not instant (~ten transactions) and **not idempotent**: it is funded
+  from the devnet's own funded mnemonic (topped up from the faucet when short), and
+  concurrent POSTs are serialized. Created DAOs are stored in `off-chain/.daos.json`
+  (gitignored). CORS allows `http://localhost:5173`, the UI's dev server.
 
 **Never invoke the `yaci-devkit` CLI while a devnet is running** — not even `yaci-devkit --help` or `--version`: every invocation kills the running `yaci-cli` process, and the devnet with it (then the next `up` fails on a held port 10000 until the strays are cleared). To read its options, read the installed package under `$(npm root -g)/@bloxbean/yaci-devkit`; to restart the devnet, use `just -f devnet/Justfile dev` and wait for port 8080.
 

@@ -33,21 +33,15 @@ import { pathToFileURL } from "node:url";
 
 import {
   type AccountInfo,
-  applyParamsToScript,
   type Asset,
-  certificate,
   customNetwork,
-  type Data,
   deserializeAddress,
   guard,
   mConStr0,
-  mint,
   output,
   type PartsInput,
-  type PlutusScript,
   referenceInput,
   resolveScriptHash,
-  serializePlutusScript,
   type SlotConfig,
   spend,
   stringToHex,
@@ -59,46 +53,26 @@ import {
 } from "@meshsdk/core";
 import {
   applyParts,
-  assetAllowListScript,
-  authorizationParts,
   type Credential,
-  credentialToData,
   feeCapScript,
-  fullRecipientAllowListScript,
-  launchParts,
-  lovelaceSpendingPeriodLimitScript,
-  outputRefToData,
   proposeParts,
   proposalTiming,
-  SETTINGS_TOKEN_NAME,
-  settingsScript,
-  settingsScriptAddress,
-  type SettingsDatum,
-  smartWalletScript,
   smartWalletScriptAddress,
-  spendingPeriodStateToData,
   walletConfigToData,
   walletDatumToData,
   walletDepositParts,
-  walletSpendRedeemer,
   type WalletDatum,
+  walletSpendRedeemer,
 } from "@contracts-library/meshjs";
 import {
   asDate,
-  delegationEffect,
   fundStakeToken,
-  launchDao,
-  registerScriptCredential,
-  rewardAddressOf,
   runPollRound,
   scriptCred,
-  stakeRegistrationPart,
-  treasuryStakeScript,
-  useValidator,
   waitUntilChainTimeMs,
   zeroWithdrawal,
 } from "../lib/dao-round.js";
-import { bundledBlueprint, findValidator } from "../../src/contract.js";
+import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
 import {
   type Account,
   buildWith,
@@ -113,13 +87,29 @@ import {
   type YaciProvider,
 } from "../lib/devnet.js";
 import {
+
+  type DaoConfig,
+  type PeriodSpend,
+  type RefScript,
+  type Spender,
+  WALLET_OUTPUT,
+  type Wallet,
+  type WalletState,
+  deployTreasury,
+  outRefKey,
+  periodEnd,
+  refSource,
+  subtractAssets,
+  submitSigned,
+  walletDatumFor,
+} from "../lib/deploy.js";
+import {
   Checks,
   counts,
   describeError,
   printReport,
   type Report,
 } from "../lib/checks.js";
-import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
 import {
   attributeRefusal,
   firstLine,
@@ -127,7 +117,6 @@ import {
 } from "../lib/refusal.js";
 
 const ADA = 1_000_000n;
-const WALLET_TOKEN_NAME = stringToHex("treasury");
 const USDCX_NAME = stringToHex("USDCx");
 const TOKEN_NAME = stringToHex("TOK");
 /**
@@ -163,48 +152,11 @@ const FUNDING: Asset[] = [
 ];
 /** The ledger's maximum transaction size in bytes - the number to beat. */
 const MAX_TX_BYTES = 16_384;
-/**
- * Lovelace carried by every published reference-script UTxO. Comfortably above
- * the minimum for a several-KB script (the script bytes count towards it).
- */
-const REF_SCRIPT_COIN = "50000000";
-/** Lovelace the wallet's own UTxO carries at mint: its datum lists every bound. */
-const WALLET_MIN_COIN = 5_000_000n;
-/** The devnet's `keyDeposit` protocol parameter, stated on the stake certificate. */
-const KEY_DEPOSIT = 2_000_000n;
-/** Label of the wallet's continuation output, which the redeemers point at. */
-const WALLET_OUTPUT = "wallet";
-
-// --------------------------------------------------------------- asset helpers
-
-/** `amount` with `subtract`'s quantities (summed per unit) removed. */
-function subtractAssets(amount: Asset[], subtract: Asset[]): Asset[] {
-  return amount.map((a) => {
-    const total = subtract
-      .filter((x) => x.unit === a.unit)
-      .reduce((acc, x) => acc + BigInt(x.quantity), 0n);
-    return {
-      unit: a.unit,
-      quantity: (BigInt(a.quantity) - total).toString(),
-    };
-  });
-}
-
 // ------------------------------------------------------------------- math
-
-/** The end of the `[start, end)` period containing `time`. */
-function periodEnd(time: number, interval: number): number {
-  return (Math.floor(time / interval) + 1) * interval;
-}
 
 /** POSIX ms at `slot`. */
 function startMs(cfg: SlotConfig, slot: number): number {
   return cfg.zeroTime + (slot - cfg.zeroSlot) * cfg.slotLength;
-}
-
-/** `txHash#outputIndex`, the key the builder names an input by. */
-function outRefKey(utxo: UTxO): string {
-  return `${utxo.input.txHash.toLowerCase()}#${utxo.input.outputIndex}`;
 }
 
 /**
@@ -226,189 +178,6 @@ async function payerAddresses(payer: Account): Promise<string[]> {
       ...utxos.map((u) => u.output.address),
       FEE_ESTIMATION_CHANGE_ADDRESS,
     ]),
-  ];
-}
-
-// ------------------------------------------------------- reference scripts
-
-/** A script published as a reference-script UTxO, with what MeshJS needs to read it back. */
-interface RefScript {
-  script: PlutusScript;
-  hash: string;
-  utxo: UTxO;
-}
-
-/**
- * MeshJS's reference form of a script. The UTxO is passed whole, so MeshJS reads
- * the script back from it (`utxo.scriptRef`) and cross-checks the version and
- * hash we state, failing loudly on any mismatch.
- */
-function refSource(ref: RefScript) {
-  return { reference: ref.utxo, version: ref.script.version, scriptHash: ref.hash };
-}
-
-/**
- * Publish every script as a reference-script UTxO, one output each, in a single
- * transaction. `keepUnspent` holds out refs the payer must not spend (the
- * wallet's one-shot seed, which the mint needs later).
- */
-async function publishRefScripts(
-  ctx: Context,
-  scripts: { tag: string; script: PlutusScript }[],
-  keepUnspent: string[] = [],
-): Promise<RefScript[]> {
-  const parts: PartsInput = scripts.map(({ tag, script }) =>
-    output({
-      label: tag,
-      address: ctx.admin.address,
-      value: [{ unit: "lovelace", quantity: REF_SCRIPT_COIN }],
-      scriptRef: script,
-    }),
-  );
-  const spendable = (await ctx.admin.wallet.getUtxos()).filter(
-    (u) => !keepUnspent.includes(outRefKey(u)),
-  );
-  const tx = await buildWith(ctx.provider, ctx.admin, parts, spendable);
-  const hash = await signAndSubmit(ctx.admin, tx);
-  await waitForTx(ctx.provider, hash);
-
-  const published = await ctx.provider.fetchUTxOs(hash);
-  let total = 0;
-  const refs = scripts.map(({ tag, script }) => {
-    const scriptHash = resolveScriptHash(script.code, script.version);
-    const utxo = published.find(
-      (u) => u.output.scriptHash?.toLowerCase() === scriptHash,
-    );
-    if (!utxo)
-      throw new Error(`no published reference script "${tag}" (${scriptHash}) in ${hash}`);
-    const bytes = (utxo.output.scriptRef?.length ?? 0) / 2;
-    total += bytes;
-    console.log(
-      `  published "${tag}" - ${bytes} bytes at ${outRefKey(utxo)}`,
-    );
-    return { script, hash: scriptHash, utxo };
-  });
-  console.log(`  (${refs.length} reference scripts, ${total} bytes, in ${hash.slice(0, 16)}...)`);
-  return refs;
-}
-
-// ---------------------------------------------------------------- the wallet
-
-/** One spending bound, before its script is published. */
-interface Bound {
-  /** Name used in logs, and the label of the UTxO that publishes it. */
-  tag: string;
-  script: PlutusScript;
-  /** The datum entry this bound stores once `spent` has moved in `period`. */
-  next(period: number, spent: { ada: bigint; usdcx: bigint }): Data;
-}
-
-interface Spender extends Bound {
-  ref: RefScript;
-}
-
-/** The accumulators the stateful bounds carry in the wallet datum. */
-interface WalletState {
-  /** End (POSIX ms) of the period the accumulators are charged to; 0 = never spent. */
-  period: number;
-  /** Lovelace moved in `period` (the ADA epoch cap). */
-  ada: bigint;
-  /** USDCx moved in `period` (the per-asset epoch cap). */
-  usdcx: bigint;
-}
-
-interface Wallet {
-  /** The wallet's own script, published as a reference script. */
-  ref: RefScript;
-  address: string;
-  spenders: Spender[];
-  /** The wallet UTxO being spent, re-read after every accepted spend. */
-  utxo: UTxO;
-  /** The accumulators its current UTxO's datum stores. */
-  state: WalletState;
-}
-
-/** The wallet datum listing every bound with its accumulator. */
-function walletDatumFor(
-  spenders: Spender[],
-  period: number,
-  state: { ada: bigint; usdcx: bigint },
-): WalletDatum {
-  return {
-    spenders: spenders.map((s) => ({
-      scriptHash: s.ref.hash,
-      data: s.next(period, state),
-    })),
-    depositors: [],
-  };
-}
-
-/**
- * Mirror of the library's `walletMintParts`, with two differences:
- *
- *  - every delegated script is registered by a **reference-script witness**
- *    instead of an inlined one, so minting stays under the size limit however
- *    many bounds the wallet carries. Each referenced UTxO is also a reference
- *    input, as the ledger requires for a reference witness. The wallet's own
- *    script is still inlined (a script published in this transaction cannot
- *    witness it);
- *  - the wallet output sits at `walletAddress`, not at the library's
- *    `smartWalletScriptAddress`. The library passes no stake credential, i.e. an
- *    **enterprise** address whose ada can never be delegated; this deployment
- *    passes the treasury stake credential, so the wallet sits at a base address
- *    whose stake is the DAO's to move (see `scripts/treasury/staking.ts` and
- *    `on-chain/lib/treasury/stake.ak`). The mint rule checks only the payment
- *    credential, and every later path keeps the input's address.
- */
-function walletMintPartsWithReferences(p: {
-  script: PlutusScript;
-  walletTokenName: string;
-  seedUtxo: UTxO;
-  datum: WalletDatum;
-  admin: Credential;
-  spenders: RefScript[];
-  /** Where the wallet's own script is published as a reference script. */
-  refAddress: string;
-  /** The wallet's address: the deployment's base address, not the library's. */
-  walletAddress: string;
-}): PartsInput {
-  const policyId = resolveScriptHash(p.script.code, p.script.version);
-  return [
-    authorizationParts(p.admin, undefined),
-    p.spenders.map((ref) =>
-      certificate.stakeRegistration({
-        stake: { type: "SCRIPT", value: ref.hash },
-        witness: {
-          plutus: refSource(ref),
-          redeemer: { data: mConStr0([]) },
-        },
-      }),
-    ),
-    mint.plutus({
-      script: p.script,
-      redeemer: {
-        data: (tx) => mConStr0([tx.output(WALLET_OUTPUT)]),
-      },
-      assets: { [p.walletTokenName]: 1n },
-    }),
-    spend.pubKey({ utxo: p.seedUtxo }),
-    output({
-      label: WALLET_OUTPUT,
-      address: p.walletAddress,
-      value: {
-        lovelace: WALLET_MIN_COIN,
-        [policyId + p.walletTokenName]: 1n,
-      },
-      datum: { type: "inline", data: walletDatumToData(p.datum) },
-    }),
-    // The wallet's own script, so every spend can witness it by reference.
-    output({
-      label: "wallet-ref",
-      address: p.refAddress,
-      value: [{ unit: "lovelace", quantity: REF_SCRIPT_COIN }],
-      scriptRef: p.script,
-    }),
-    ...p.spenders.map((ref) => referenceInput({ utxo: ref.utxo })),
   ];
 }
 
@@ -507,29 +276,6 @@ interface Context {
   usdcx: string;
   token: string;
 }
-
-/** Our `TreasurySettings` datum: `{ apply_delay, fee: { beneficiary, rate_bps } }`. */
-function treasurySettingsData(
-  applyDelay: number,
-  beneficiary: Credential,
-  rateBps: number,
-): Data {
-  return mConStr0([applyDelay, mConStr0([credentialToData(beneficiary), rateBps])]);
-}
-
-function script(code: string): PlutusScript {
-  return { code, version: "V3" };
-}
-
-/** Sign with several accounts (partial signatures) and submit. */
-async function submitSigned(accounts: Account[], tx: string): Promise<string> {
-  let signed = tx;
-  for (const account of accounts) {
-    signed = await account.wallet.signTx(signed, true);
-  }
-  return accounts[0].wallet.submitTx(signed);
-}
-
 /** An extra plain output, e.g. the service fee paid alongside the payout. */
 function outputPart(address: string, lovelace: bigint): PartsInput {
   return {
@@ -598,135 +344,100 @@ export async function runAssemble(): Promise<Report> {
     return hash;
   }
 
-  checks.scenario("the DAO the treasury answers to");
-  // ----- the DAO -----------------------------------------------------------
+  /** The operator set the vote below installs - the value the effect is pinned to. */
+  const votedOperators = [memberA.keyHash, operatorC.keyHash];
+  /** The operator set the wallet config carries until that vote lands. */
+  const liveOperators = [memberA.keyHash, memberB.keyHash];
+  /** Where a payer-funded transaction emits outputs (see `payerAddresses`). */
+  const allowedPayer = await payerAddresses(admin);
+
+  // The deployment's configuration: exactly the parameters `POST /api/daos`
+  // takes, with this flow's own demo values (see `scripts/lib/deploy.ts`).
+  const config: DaoConfig = {
+    threshold: THRESHOLD,
+    operators: liveOperators,
+    recipients: [
+      ...allowedPayer,
+      venue.enterpriseAddress,
+      service.enterpriseAddress,
+    ],
+    adaCap: Number(ADA_CAP),
+    assets: [{ unit: USDCX, cap: USDCX_CAP }],
+    feeBps: FEE_RATE_BPS,
+    feeBeneficiary: service.keyHash,
+    applyDelaySecs: APPLY_DELAY / 1_000,
+  };
+
+  // ----- the whole deployment, in one parameterized call -------------------
   //
   // The treasury's stake credential is a script that pins the proposal
   // validator's hash and a fixed delegation effect, so the DAO is part of the
   // deployment: without it the wallet's stake half could never be delegated.
   // This flow only deploys it (its own checks below use it for the operator
   // vote); `staking.ts` runs the poll that actually delegates the credential.
-  const dao = await launchDao({ provider, payer: admin, accepted });
-  const delegation = delegationEffect(dao.proposalPolicy);
-  const delegationHash = resolveScriptHash(delegation.code, delegation.version);
-  const delegationRegistered = await registerScriptCredential(
+  const deployed = await deployTreasury(config, {
     provider,
-    admin,
-    delegationHash,
-  );
-  console.log(
-    `  DAO settings at ${dao.settingsAddr}; delegation effect ` +
-      `${delegationHash} (withdraw account registered: ${delegationRegistered})`,
-  );
-
-  checks.scenario("the wallet config, and the operator set a vote installs");
-  // ----- the wallet config, governed by the DAO ----------------------------
-  //
-  // Two operator sets: the live one, which the wallet's M-of-N floor reads
-  // until the vote below lands, and the one the effect is pinned to. The config
-  // instance's `propose_auth` is the effect's hash, so no key can write a new
-  // operator set - and the effect only runs inside a closed poll whose value
-  // binding is the set the community voted for.
-  const liveOperators = [memberA.keyHash, memberB.keyHash];
-  const votedOperators = [memberA.keyHash, operatorC.keyHash];
-  const operatorEffect = useValidator("treasury_bounds_effect.withdraw", [
-    dao.proposalPolicy,
-    SETTINGS_TOKEN_NAME,
-    walletConfigToData({ members: votedOperators, threshold: THRESHOLD }),
-  ]);
-  const operatorEffectHash = resolveScriptHash(
-    operatorEffect.code,
-    operatorEffect.version,
-  );
-  const operatorRegistered = await registerScriptCredential(
-    provider,
-    admin,
-    operatorEffectHash,
-  );
-
-  const configSeed = (await admin.wallet.getUtxos())[0];
-  const config = settingsScript({
-    seedUtxo: configSeed.input,
-    proposeAuth: scriptCred(operatorEffectHash),
-    applyAuth: adminCred,
-    applyDelay: CONFIG_APPLY_DELAY,
-    settingsTokenName: SETTINGS_TOKEN_NAME,
-  });
-  const configAddr = settingsScriptAddress(config, NETWORK_ID);
-  const configPolicy = resolveScriptHash(config.code, config.version);
-  const configDatum: SettingsDatum = {
-    current: walletConfigToData({ members: liveOperators, threshold: THRESHOLD }),
-    next: null,
-    nextApply: null,
-  };
-  const configHash = await accepted(
-    `launch the wallet's M-of-N config (${liveOperators.length} members, threshold ${THRESHOLD}), ` +
-      `proposable only by ${operatorEffectHash.slice(0, 12)}... ` +
-      `(its withdraw account registered: ${operatorRegistered})`,
-    admin,
-    launchParts({
-      script: config,
-      seedUtxo: configSeed,
-      datum: configDatum,
-      applyAuth: adminCred,
-      // The `Propose` continuation carries the same lovelace with a larger
-      // datum (`next = Some(...)`), and it must clear the larger min-UTxO -
-      // otherwise the change could never be queued at all.
-      minUtxoLovelace: 3_000_000n,
-      networkId: NETWORK_ID,
-    }),
-  );
-  const configUtxo = await scriptOutputOf(provider, configHash, configAddr);
-  console.log(`Wallet config (M-of-N, governed) at ${configAddr}`);
-
-  checks.scenario("our TreasurySettings instance - the fee terms");
-  // ----- our TreasurySettings instance (the fee terms) --------------------
-
-  const treasurySeed = (await admin.wallet.getUtxos())[0];
-  const treasurySettings = script(
-    applyParamsToScript(
-      findValidator(bundledBlueprint, "treasury_settings.spend"),
-      [
-        outputRefToData(treasurySeed.input),
-        credentialToData(adminCred),
-        credentialToData(adminCred),
-        SETTINGS_TOKEN_NAME,
-      ],
-      "Mesh",
-    ),
-  );
-  const treasuryAddr = settingsScriptAddress(treasurySettings, NETWORK_ID);
-  const treasuryPolicy = resolveScriptHash(
-    treasurySettings.code,
-    treasurySettings.version,
-  );
-  const treasuryTx = await buildWith(
-    provider,
-    admin,
-    launchParts({
-      script: treasurySettings,
-      seedUtxo: treasurySeed,
-      datum: {
-        current: treasurySettingsData(
-          APPLY_DELAY,
-          { kind: "key", hash: service.keyHash },
-          FEE_RATE_BPS,
-        ),
-        next: null,
-        nextApply: null,
+    funder: admin,
+    checks,
+    interval,
+    // The governed wallet config carries its own (short) floor so the flow can
+    // apply an operator change inside one devnet run.
+    configApplyDelayMs: CONFIG_APPLY_DELAY,
+    // The set the vote below installs: the `treasury_bounds_effect` the config's
+    // `propose_auth` names is pinned to it, so no key can write a new operator
+    // set - only a closed poll whose value binding is that set.
+    effectOperators: { members: votedOperators, threshold: THRESHOLD },
+    // A bound this flow proves but the community does not configure through the
+    // API: the wallet's per-transaction fee cap.
+    extraBounds: ({ wallet: walletCred, walletTokenName }) => [
+      {
+        tag: "transaction-fee cap",
+        script: feeCapScript({
+          wallet: walletCred,
+          walletTokenName,
+          // Chosen with headroom over the wallet's real spend fees: a cap below
+          // them would block every spend (see `fee_cap_logic.ak`).
+          maxFee: Number(TX_FEE_CAP),
+        }),
+        next: () => 0,
       },
-      applyAuth: adminCred,
-      networkId: NETWORK_ID,
-    }),
+    ],
+  });
+  const {
+    dao,
+    config: walletConfig,
+    settings,
+    wallet,
+    spenders,
+    walletHash,
+    stakeHash,
+    operatorEffect,
+    operatorEffectHash,
+  } = deployed;
+
+  checks.scenario("the treasury's address: base, not enterprise");
+  // The library's own address builder would put the wallet at an ENTERPRISE
+  // script address - no stake credential, so the ada in it could never be
+  // delegated; the deployment mints it at a base address whose stake half is the
+  // treasury stake credential instead.
+  const libraryAddress = smartWalletScriptAddress(
+    deployed.walletScript,
+    NETWORK_ID,
   );
-  const treasuryHash = await signAndSubmit(admin, treasuryTx);
-  await waitForTx(provider, treasuryHash);
-  const treasuryUtxo = await scriptOutputOf(
-    provider,
-    treasuryHash,
-    treasuryAddr,
+  const mintedAt = deserializeAddress(deployed.minted.output.address);
+  checks.record(
+    "the treasury is minted at a base address: payment = the wallet script, stake = the treasury stake credential",
+    deployed.minted.output.address === deployed.walletAddress &&
+      mintedAt.scriptHash === deployed.walletHash &&
+      mintedAt.stakeCredentialHash === stakeHash,
+    `wallet UTxO ${outRefKey(deployed.minted)} at ${deployed.minted.output.address}; ` +
+      `payment = Script(${mintedAt.scriptHash?.slice(0, 12)}...), ` +
+      `stake = Script(${stakeHash.slice(0, 12)}...) ` +
+      `(the treasury stake credential - registered and delegated in ` +
+      `scripts/treasury/staking.ts); the library builder would instead give ` +
+      `${libraryAddress} (stake credential: ${deserializeAddress(libraryAddress).stakeCredentialHash || "(none)"}), ` +
+      `whose ada can never be delegated`,
   );
-  console.log(`TreasurySettings (fee terms) at ${treasuryAddr}`);
 
   const ctx: Context = {
     provider,
@@ -737,153 +448,20 @@ export async function runAssemble(): Promise<Report> {
     stranger,
     slotConfig,
     interval,
-    config: { policy: configPolicy, utxo: configUtxo },
-    settings: { policy: treasuryPolicy, utxo: treasuryUtxo },
+    config: { policy: walletConfig.policy, utxo: walletConfig.utxo },
+    settings: { policy: settings.policy, utxo: settings.utxo },
     fixturePolicy,
     usdcx: USDCX,
     token: TOKEN,
   };
 
-  checks.scenario("the one wallet, and the bounds it must carry");
-  // ----- the one wallet, and the bounds it must carry ---------------------
-
-  // The wallet's one-shot seed UTxO: it must stay unspent until the mint, so
-  // the publish transaction below is built from the admin's other UTxOs.
-  const seed = (await admin.wallet.getUtxos())[0];
-  const walletScript = smartWalletScript({
-    seedUtxo: seed.input,
-    settingsPolicy: configPolicy,
-    settingsTokenName: SETTINGS_TOKEN_NAME,
-    walletTokenName: WALLET_TOKEN_NAME,
-    admin: adminCred,
-  });
-  const walletHash = resolveScriptHash(walletScript.code, walletScript.version);
-  const walletCred: Credential = { kind: "script", hash: walletHash };
-  /**
-   * The wallet's **stake half**: the treasury stake credential, whose
-   * parameters pin the wallet's payment script, the wallet NFT, the proposal
-   * validator and the fixed delegation effect. Deploy order is linear - the
-   * effect pins only the proposal policy, the credential pins the effect's
-   * hash and the wallet's, and the wallet's parameters never mention the
-   * credential - so there is no hash cycle.
-   */
-  const stakeCredential = treasuryStakeScript({
-    treasuryPaymentHash: walletHash,
-    walletTokenName: WALLET_TOKEN_NAME,
-    proposalPolicy: dao.proposalPolicy,
-    delegationEffect: delegationHash,
-  });
-  const stakeHash = resolveScriptHash(
-    stakeCredential.code,
-    stakeCredential.version,
-  );
-  /**
-   * The address the treasury is minted at: payment = the wallet script, stake =
-   * the stake credential. The library's `smartWalletScriptAddress` would put the
-   * wallet at an enterprise address instead - no stake credential, no
-   * delegation, no rewards - which is what `staking.ts` pins.
-   */
-  const walletAddress = serializePlutusScript(
-    walletScript,
-    stakeHash,
-    NETWORK_ID,
-  ).address;
-  const libraryAddress = smartWalletScriptAddress(walletScript, NETWORK_ID);
-
-  const allowedPayer = await payerAddresses(admin);
-  const bounds: Bound[] = [
-    {
-      tag: "recipient allow-list",
-      script: fullRecipientAllowListScript({
-        wallet: walletCred,
-        walletTokenName: WALLET_TOKEN_NAME,
-        // The approved destinations, plus everything a payer-funded
-        // transaction emits to (see `payerAddresses`).
-        allowed: [
-          ...allowedPayer,
-          venue.enterpriseAddress,
-          service.enterpriseAddress,
-        ],
-      }),
-      next: () => 0,
-    },
-    {
-      tag: "ADA epoch cap",
-      script: lovelaceSpendingPeriodLimitScript({
-        wallet: walletCred,
-        walletTokenName: WALLET_TOKEN_NAME,
-        interval,
-        maxSpend: Number(ADA_CAP),
-      }),
-      next: (period, spent) =>
-        spendingPeriodStateToData({ period, accSpend: Number(spent.ada) }),
-    },
-    {
-      tag: "asset allow-list",
-      script: assetAllowListScript({
-        wallet: walletCred,
-        walletTokenName: WALLET_TOKEN_NAME,
-        allowed: [[fixturePolicy, [USDCX_NAME]]],
-      }),
-      next: () => 0,
-    },
-    {
-      tag: "per-asset epoch cap",
-      script: script(
-        applyParamsToScript(
-          findValidator(bundledBlueprint, "asset_period_limit.withdraw"),
-          [
-            credentialToData(walletCred),
-            WALLET_TOKEN_NAME,
-            interval,
-            fixturePolicy,
-            USDCX_NAME,
-            USDCX_CAP,
-          ],
-          "Mesh",
-        ),
-      ),
-      next: (period, spent) => mConStr0([period, Number(spent.usdcx)]),
-    },
-    {
-      tag: "service-fee rate cap",
-      script: script(
-        applyParamsToScript(
-          findValidator(bundledBlueprint, "treasury_fee_cap.withdraw"),
-          [
-            credentialToData(walletCred),
-            WALLET_TOKEN_NAME,
-            treasuryPolicy,
-            SETTINGS_TOKEN_NAME,
-          ],
-          "Mesh",
-        ),
-      ),
-      next: () => 0,
-    },
-    {
-      tag: "transaction-fee cap",
-      script: feeCapScript({
-        wallet: walletCred,
-        walletTokenName: WALLET_TOKEN_NAME,
-        // Chosen with headroom over the wallet's real spend fees: a cap below
-        // them would block every spend (see `fee_cap_logic.ak`).
-        maxFee: Number(TX_FEE_CAP),
-      }),
-      next: () => 0,
-    },
-  ];
-
-  checks.scenario("publish every bound as a reference script, in one transaction");
-  // ----- publish every bound as a reference script, in one transaction -----
-
-  console.log(`\nPublishing ${bounds.length} reference scripts ...`);
-  const refs = await publishRefScripts(ctx, bounds, [outRefKey(seed)]);
-  const spenders: Spender[] = bounds.map((b, i) => ({ ...b, ref: refs[i] }));
-
   /** What a refusal must name to prove the bound tagged `tag` fired. */
   const boundRefusal = (tag: string): RefusalExpectation => {
-    const spender = spenders.find((s) => s.tag === tag);
+    // A per-asset bound is tagged with the asset's unit (there may be several),
+    // so a plain tag resolves to it by prefix.
+    const spender =
+      spenders.find((s) => s.tag === tag) ??
+      spenders.find((s) => s.tag.startsWith(`${tag} (`));
     if (!spender) {
       throw new Error(
         `no bound "${tag}" among ${spenders.map((s) => s.tag).join(", ")}`,
@@ -891,64 +469,7 @@ export async function runAssemble(): Promise<Report> {
     }
     // The evaluator's part label for a bound's withdraw-0 is the label we gave
     // it, so a rejection also names the bound, not just its script hash.
-    return { hash: spender.ref.hash, purpose: `withdrawal "${tag}"` };
-  };
-
-  checks.scenario("mint the wallet, registering every bound by reference");
-  // ----- mint the wallet, registering every bound by reference -------------
-
-  console.log(`\nMinting the wallet with ${spenders.length} bounds ...`);
-  const initialDatum = walletDatumFor(spenders, 0, { ada: 0n, usdcx: 0n });
-  const mintParts = walletMintPartsWithReferences({
-    script: walletScript,
-    walletTokenName: WALLET_TOKEN_NAME,
-    seedUtxo: seed,
-    datum: initialDatum,
-    admin: adminCred,
-    spenders: spenders.map((s) => s.ref),
-    refAddress: admin.address,
-    walletAddress,
-  });
-  const mintTx = await buildWith(provider, admin, mintParts);
-  const mintHash = await signAndSubmit(admin, mintTx);
-  await waitForTx(provider, mintHash);
-  const minted = await scriptOutputOf(provider, mintHash, walletAddress);
-  const mintedAt = deserializeAddress(minted.output.address);
-  checks.scenario("the treasury's address: base, not enterprise");
-  checks.record(
-    "the treasury is minted at a base address: payment = the wallet script, stake = the treasury stake credential",
-    minted.output.address === walletAddress &&
-      mintedAt.scriptHash === walletHash &&
-      mintedAt.stakeCredentialHash === stakeHash,
-    `wallet UTxO ${outRefKey(minted)} at ${minted.output.address}; ` +
-      `payment = Script(${mintedAt.scriptHash?.slice(0, 12)}...), ` +
-      `stake = Script(${stakeHash.slice(0, 12)}...) ` +
-      `(the treasury stake credential - registered and delegated in ` +
-      `scripts/treasury/staking.ts); the library builder would instead give ` +
-      `${libraryAddress} (stake credential: ${deserializeAddress(libraryAddress).stakeCredentialHash || "(none)"}), ` +
-      `whose ada can never be delegated`,
-  );
-  console.log(
-    `  mint ${mintTx.length / 2} bytes - wallet NFT at ${walletAddress}`,
-  );
-
-  // The wallet's own script is published in the mint transaction (it cannot
-  // witness a script published in the same one).
-  const walletRefUtxo = (await provider.fetchUTxOs(mintHash)).find(
-    (u) => u.output.scriptHash?.toLowerCase() === walletHash,
-  );
-  if (!walletRefUtxo)
-    throw new Error(`no published wallet script in ${mintHash}`);
-  console.log(
-    `  wallet script published - ${(walletRefUtxo.output.scriptRef?.length ?? 0) / 2} bytes`,
-  );
-
-  const wallet: Wallet = {
-    ref: { script: walletScript, hash: walletHash, utxo: walletRefUtxo },
-    address: walletAddress,
-    spenders,
-    utxo: minted,
-    state: { period: 0, ada: 0n, usdcx: 0n },
+    return { hash: spender.ref.hash, purpose: `withdrawal "${spender.tag}"` };
   };
 
   checks.scenario("fund it");
@@ -977,15 +498,19 @@ export async function runAssemble(): Promise<Report> {
       provider,
       funder,
       walletDepositParts({
-        script: walletScript,
+        script: deployed.walletScript,
         walletUtxo: wallet.utxo,
-        datum: initialDatum,
+        datum: deployed.initialDatum,
         deposit: funding,
       }),
     ),
   );
   await waitForTx(provider, depositHash);
-  wallet.utxo = await scriptOutputOf(provider, depositHash, walletAddress);
+  wallet.utxo = await scriptOutputOf(
+    provider,
+    depositHash,
+    deployed.walletAddress,
+  );
   console.log(
     `  deposit at ${outRefKey(wallet.utxo)} (${funding.map((a) => `${a.quantity} ${a.unit.slice(0, 8)}`).join(", ")})`,
   );
@@ -1199,18 +724,16 @@ export async function runAssemble(): Promise<Report> {
   // the certificate, and reads the controlling pool back off the ledger.
   // Nothing here can harvest rewards either - a devnet epoch is ~10 minutes and
   // rewards settle epochs later, so there is no reward to withdraw.
+  // The registration itself is part of the deployment (`deployTreasury`); these
+  // are the stake half's two devnet-assertable facts read back off the chain.
   checks.scenario("the treasury's stake credential");
-  const stakeAddress = rewardAddressOf(stakeHash);
-  await accepted(
-    `register the treasury's script stake credential (RegisterCredential, deposit ${KEY_DEPOSIT} lovelace)`,
-    admin,
-    [stakeRegistrationPart({ stake: stakeCredential, deposit: KEY_DEPOSIT })],
+  const stakeAccount: AccountInfo = await provider.fetchAccountInfo(
+    deployed.stakeAddress,
   );
-  const stakeAccount: AccountInfo = await provider.fetchAccountInfo(stakeAddress);
   checks.record(
     "the ledger reports the stake credential registered - its publish rule accepted RegisterCredential",
     stakeAccount.active,
-    `accounts/${stakeAddress} -> active: ${stakeAccount.active}; ` +
+    `accounts/${deployed.stakeAddress} -> active: ${stakeAccount.active}; ` +
       `pool_id ${stakeAccount.poolId ?? "(none)"}; controlled ${stakeAccount.balance} lovelace, ` +
       `rewards ${stakeAccount.rewards}. The credential is delegated by the DAO poll ` +
       `that scripts/treasury/staking.ts closes for it; a devnet run cannot harvest ` +
@@ -1220,7 +743,7 @@ export async function runAssemble(): Promise<Report> {
     checks,
     "a zero withdrawal from the stake credential (it refuses to be anyone's withdraw-0 witness)",
     { hash: stakeHash, purpose: "withdrawal" },
-    () => buildWith(provider, admin, [zeroWithdrawal(stakeCredential)]),
+    () => buildWith(provider, admin, [zeroWithdrawal(deployed.stakeCredential)]),
   );
 
   // ----- the operator set, replaced by a vote -----------------------------
@@ -1251,9 +774,9 @@ export async function runAssemble(): Promise<Report> {
   const closeParts = await operatorPoll.closure(operatorEffect, (from) => {
     proposeFrom = from;
     return proposeParts({
-      script: config,
-      settingsUtxo: configUtxo,
-      datum: configDatum,
+      script: walletConfig.script,
+      settingsUtxo: walletConfig.utxo,
+      datum: walletConfig.datum,
       newValue: votedConfig,
       validFrom: from,
       proposeAuth: scriptCred(operatorEffectHash),
@@ -1280,15 +803,15 @@ export async function runAssemble(): Promise<Report> {
   await waitUntilChainTimeMs(nextApply + 1_000, 120_000);
   // The queued value: what the `Propose` left at the config address, re-read
   // off the chain rather than assumed.
-  const queuedUtxo = await scriptOutputOf(provider, roundHash, configAddr);
+  const queuedUtxo = await scriptOutputOf(provider, roundHash, walletConfig.address);
   const appliedHash = await accepted(
     "apply the operator change once the timelock has elapsed",
     admin,
     applyParts({
-      script: config,
+      script: walletConfig.script,
       settingsUtxo: queuedUtxo,
       datum: {
-        current: configDatum.current,
+        current: walletConfig.datum.current,
         next: votedConfig,
         nextApply,
       },
@@ -1298,7 +821,7 @@ export async function runAssemble(): Promise<Report> {
   );
   // From here the wallet must read the applied config, or its floor is the old
   // operator set's.
-  ctx.config.utxo = await scriptOutputOf(provider, appliedHash, configAddr);
+  ctx.config.utxo = await scriptOutputOf(provider, appliedHash, walletConfig.address);
 
   checks.scenario("the new operator set governs");
   // 1 ADA: above the payout output's min-UTxO (849_070), and small enough that
@@ -1389,14 +912,24 @@ async function planSpend(
   if (opts.token) payout.push({ unit: ctx.token, quantity: opts.token.toString() });
 
   const serviceFee = opts.serviceFee ?? 0n;
-  const moved = { ada: opts.ada + serviceFee, usdcx: opts.usdcx ?? 0n };
+  // What this spend moves: lovelace (the payout plus the service fee) and the
+  // per-asset quantities the payout carries. The epoch caps charge to the
+  // period's totals, so the accumulators the datum stores are those totals.
+  const moved: PeriodSpend = {
+    ada: opts.ada + serviceFee,
+    assets: { [ctx.usdcx]: opts.usdcx ?? 0n },
+  };
 
   const period = periodEnd(validFrom, ctx.interval);
   const samePeriod = wallet.state.period === period;
+  const carried = (unit: string): bigint =>
+    samePeriod ? (wallet.state.assets[unit] ?? 0n) : 0n;
   const next: WalletState = {
     period,
     ada: (samePeriod ? wallet.state.ada : 0n) + moved.ada,
-    usdcx: (samePeriod ? wallet.state.usdcx : 0n) + moved.usdcx,
+    assets: {
+      [ctx.usdcx]: carried(ctx.usdcx) + (moved.assets[ctx.usdcx] ?? 0n),
+    },
   };
 
   const removed =
@@ -1498,7 +1031,7 @@ async function expectAccepted(
     label,
     `accepted (${hash.slice(0, 16)}..., ${plan.tx.length / 2} bytes, ` +
       `${Number(plan.fee) / 1_000_000} ADA fee; ${Number(wallet.state.ada) / 1_000_000} ADA ` +
-      `and ${wallet.state.usdcx} USDCx charged)`,
+      `and ${wallet.state.assets[ctx.usdcx] ?? 0n} USDCx charged)`,
   );
   return hash;
 }

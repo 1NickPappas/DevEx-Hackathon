@@ -12,13 +12,16 @@ So the behavior you read about on the other pages is behavior that was run, not 
 
 ## This website is not
 
-This website is a mock. It is a pretend version that shows the shape of the real thing.
+This website is mostly a mock. It is a pretend version that shows the shape of the real thing.
 
-Nothing you click here is signed. No money moves.
+Nothing you click here is signed by your wallet, and no money moves.
 
-One page is the exception, and it says so: the **Wallet** page can connect to your own browser wallet (CIP-30) and read that wallet's real address and balance straight from the wallet — or, without a real wallet, derive a throwaway address on a local test network and read that instead. It only reads — it never signs and never sends — it names which of the two answered, and when a network is not running it names the endpoint it tried instead of showing a number.
+Two pages are the exception, and both say so on screen:
 
-The balances, the names and the proposals are examples, chosen to make the rules easy to read.
+- the **Wallet** page can connect to your own browser wallet (CIP-30) and read that wallet's real address and balance straight from the wallet — or, without a real wallet, derive a throwaway address on a local test network and read that instead. It only reads — it never signs and never sends — it names which of the two answered, and when a network is not running it names the endpoint it tried instead of showing a number.
+- the **Create a DAO** page submits the form to a local deployment service, which builds and submits the whole deployment to the local test network. A treasury created that way is labelled **created here** wherever it appears; its own page renders the deployment's tx id, addresses and parameters exactly as the service returned them, and it shows no proposals because none exist. When that service is not running the page says so and shows nothing in its place.
+
+The balances, the names and the proposals of the other DAOs are examples, chosen to make the rules easy to read.
 
 ## What is not finished yet
 

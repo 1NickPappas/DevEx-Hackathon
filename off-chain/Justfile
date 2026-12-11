@@ -135,5 +135,18 @@ cancel: _install _blueprint
 staking: _install _blueprint
     npx tsx scripts/treasury/staking.ts
 
+# Serve the DAO-creation HTTP interface on http://localhost:8787 (the devnet
+# owns 8080/1337/10000/3001). POST /api/daos deploys the whole stack
+# (settings + smart wallet + DAO + registry) to the running devnet from the
+# devnet's own funded account and answers 201 with the real addresses and tx id;
+# GET /api/daos lists what it has deployed, from the gitignored store it writes.
+# A body the chain refuses (e.g. applyDelaySecs 0) is answered 502 with the
+# script hash that refused it, and a devnet that is not running is answered 502
+# naming the endpoint it tried - never a success-shaped response.
+# Long-running: Ctrl-C to stop. Needs a devnet running
+# (`just -f devnet/Justfile dev`). See scripts/serve.ts.
+serve: _install _blueprint
+    npx tsx scripts/serve.ts
+
 clean:
     @rm -rf node_modules dist

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Info, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, CircleCheck, Loader2, Plus, Trash2 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,15 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { Textarea } from "@/components/ui/textarea";
+import { AddressesCard, DeploymentCard } from "@/components/deployment-record";
+import { useDaoDirectory } from "@/lib/dao-directory";
+import {
+  deployDao,
+  DEPLOY_URL,
+  type CreatedDao,
+  type DeployAsset,
+  type DeployFailure,
+} from "@/lib/deploy-service";
 
 const lines = (value: string) =>
   value
@@ -51,20 +60,129 @@ function CreateHeader() {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">Create a DAO</h1>
           <Badge variant="outline" className="font-normal">
-            mock — nothing is submitted
+            deploys to the local test network — nothing is signed by this browser
           </Badge>
         </div>
         <p className="max-w-3xl text-sm text-muted-foreground">
           One form per deployment. Every field here is a parameter the contracts actually take, so
-          this is the whole configuration surface — there is no hidden setting. Nothing is signed and
-          no transaction is built.
+          this is the whole configuration surface — there is no hidden setting. Submitting asks the
+          deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and
+          submit the whole stack to the local Yaci devnet, so it takes tens of seconds and produces a
+          real transaction. This page shows nothing until the chain answers, and your browser wallet
+          is never asked to sign.
         </p>
       </div>
     </header>
   );
 }
 
+type DeployState =
+  | { status: "idle" }
+  | { status: "pending" }
+  | { status: "created"; dao: CreatedDao }
+  | { status: "failed"; failure: DeployFailure };
+
+/** The real result of a 201: the service's own record, with nothing added or substituted. */
+function CreatedResult({ dao }: { dao: CreatedDao }) {
+  return (
+    <>
+      <Card className="gap-3 border-emerald-300 bg-emerald-50/40">
+        <CardHeader className="gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="accepted" className="gap-1 font-normal">
+              <CircleCheck className="size-3" />
+              deployed — a real transaction on the local test network
+            </Badge>
+            {dao.network.length > 0 ? (
+              <Badge variant="outline" className="font-normal">
+                {dao.network}
+              </Badge>
+            ) : null}
+          </div>
+          <CardTitle className="text-base">
+            The treasury was created, as <span className="font-mono text-sm">{dao.id}</span>
+          </CardTitle>
+          <p className="max-w-3xl text-sm text-emerald-900">
+            Everything below came back from the deployment itself: the tx id, the funder and every
+            address. Nothing here is a placeholder, and the treasury now appears in the directory on
+            the DAOs page.
+          </p>
+        </CardHeader>
+        <CardContent>
+          <Button variant="outline" size="sm" asChild>
+            <Link to={`/dao/${dao.id}`}>
+              Open the treasury
+              <ArrowRight />
+            </Link>
+          </Button>
+        </CardContent>
+      </Card>
+      <DeploymentCard dao={dao} />
+      <AddressesCard dao={dao} />
+    </>
+  );
+}
+
+/** The service's answer, verbatim — or the fact that there was no answer at all. */
+function DeployFailureCard({ failure }: { failure: DeployFailure }) {
+  if (failure.kind === "unreachable") {
+    return (
+      <Card className="gap-4 border-rose-300 bg-rose-50/50">
+        <CardHeader className="gap-2">
+          <Badge variant="refused" className="w-fit gap-1 font-normal">
+            <AlertTriangle className="size-3" />
+            could not reach the deployment service
+          </Badge>
+          <CardTitle className="text-base">Nothing was deployed.</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <p className="text-sm">{failure.message}</p>
+          <dl className="flex flex-col gap-1 text-xs">
+            <div className="flex flex-wrap gap-x-2">
+              <dt className="text-muted-foreground">Endpoint tried:</dt>
+              <dd className="font-mono break-all">{DEPLOY_URL}/api/daos</dd>
+            </div>
+          </dl>
+          <p className="text-sm text-rose-900">
+            The service that builds and submits this deployment is not running, so no treasury was
+            created. Nothing is rendered in its place: no tx id, no address, no stand-in.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const refused = failure.kind === "refused";
+  return (
+    <Card className="gap-4 border-rose-300 bg-rose-50/50">
+      <CardHeader className="gap-2">
+        <Badge variant="refused" className="w-fit gap-1 font-normal">
+          <AlertTriangle className="size-3" />
+          {refused ? "the chain refused the transaction" : "the service rejected the request"}
+        </Badge>
+        <CardTitle className="text-base">Nothing was deployed.</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <p className="text-sm">{failure.error}</p>
+        {failure.detail !== undefined ? (
+          <p className="font-mono text-xs break-all text-rose-900">{failure.detail}</p>
+        ) : null}
+        {refused && failure.refusedBy !== undefined ? (
+          <p className="text-sm text-rose-900">
+            Refused by script{" "}
+            <span className="font-mono break-all text-xs">{failure.refusedBy}</span>.
+          </p>
+        ) : null}
+        <p className="text-xs text-muted-foreground">
+          The service's own message is shown verbatim, and no treasury is shown in its place.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function CreateDao() {
+  const { refresh } = useDaoDirectory();
   const [threshold, setThreshold] = useState("3");
   const [operators, setOperators] = useState(
     ["4a7c…9f21", "b8e1…3d47", "1f95…c608", "e2d4…7a19", "6c30…f8b2"].join("\n"),
@@ -81,13 +199,49 @@ export function CreateDao() {
   const [beneficiary, setBeneficiary] = useState("d91c…5d9a");
   const [applyDelay, setApplyDelay] = useState("60");
   const [delayUnit, setDelayUnit] = useState("seconds");
-  const [submitted, setSubmitted] = useState(false);
+  const [deploy, setDeploy] = useState<DeployState>({ status: "idle" });
 
   const operatorList = lines(operators);
   const recipientList = lines(recipients);
   const thresholdNum = Number.parseInt(threshold, 10);
   const thresholdValid =
     Number.isInteger(thresholdNum) && thresholdNum >= 1 && thresholdNum <= operatorList.length;
+
+  const adaCapNum = Number.parseInt(adaCap, 10);
+  const feeBpsNum = Number.parseInt(feeRate, 10);
+  const delayAmount = Number(applyDelay);
+  const delayUnitSecs = delayUnit === "hours" ? 3_600 : delayUnit === "days" ? 86_400 : 1;
+  const delaySecs = Math.round(delayAmount * delayUnitSecs);
+  const assetRows: DeployAsset[] = assets
+    .map((row) => ({ unit: row.asset.trim(), cap: Number.parseInt(row.cap, 10) }))
+    .filter((row) => row.unit.length > 0 || Number.isFinite(row.cap));
+  const numbersValid =
+    Number.isFinite(adaCapNum) &&
+    Number.isFinite(feeBpsNum) &&
+    Number.isFinite(delayAmount) &&
+    delayAmount > 0;
+  const canSubmit = thresholdValid && numbersValid && beneficiary.trim().length > 0;
+
+  const submit = async () => {
+    setDeploy({ status: "pending" });
+    const result = await deployDao({
+      threshold: thresholdNum,
+      operators: operatorList,
+      recipients: recipientList,
+      adaCap: adaCapNum,
+      assets: assetRows,
+      feeBps: feeBpsNum,
+      feeBeneficiary: beneficiary.trim(),
+      applyDelaySecs: delaySecs,
+    });
+    if (result.ok) {
+      setDeploy({ status: "created", dao: result.dao });
+      // The new treasury is now in the directory the DAOs pages read.
+      void refresh();
+    } else {
+      setDeploy({ status: "failed", failure: result.failure });
+    }
+  };
 
   return (
     <Shell header={<CreateHeader />}>
@@ -285,17 +439,32 @@ export function CreateDao() {
             </p>
           </Section>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={() => setSubmitted(true)} disabled={!thresholdValid}>
-              Deploy (mock)
-            </Button>
-            {submitted ? (
-              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                <Info className="size-4" />
-                Nothing was submitted — this is a mock. A real deployment would build one transaction
-                per instance: settings + wallet + DAO + registry.
+          <div className="flex flex-col gap-4">
+            {!numbersValid ? (
+              <p className="text-sm text-rose-700">
+                Every numeric field — the caps, the fee rate and the delay — has to be a number before
+                this can be submitted.
               </p>
             ) : null}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                onClick={() => void submit()}
+                disabled={!canSubmit || deploy.status === "pending"}
+              >
+                {deploy.status === "pending" ? <Loader2 className="animate-spin" /> : null}
+                {deploy.status === "pending" ? "Deploying…" : "Deploy to the local test network"}
+              </Button>
+              {deploy.status === "pending" ? (
+                <p className="max-w-xl text-sm text-muted-foreground">
+                  Building and submitting one transaction per instance: settings + wallet + DAO +
+                  registry, on the local test network at{" "}
+                  <span className="font-mono text-xs">{DEPLOY_URL}</span>. A real deployment takes
+                  tens of seconds — nothing is shown until the chain answers.
+                </p>
+              ) : null}
+            </div>
+            {deploy.status === "created" ? <CreatedResult dao={deploy.dao} /> : null}
+            {deploy.status === "failed" ? <DeployFailureCard failure={deploy.failure} /> : null}
           </div>
         </div>
 

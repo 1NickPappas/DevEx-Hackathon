@@ -6,6 +6,9 @@ interface ImportMetaEnv {
   readonly VITE_INDEXER_URL?: string;
   readonly VITE_YACI_ADMIN_URL?: string;
   readonly VITE_DEVNET_MNEMONIC?: string;
+  // The deployment service (`src/lib/deploy-service.ts`) — the local service that
+  // builds and submits a treasury. Its `just` recipe starts it on port 8787.
+  readonly VITE_DEPLOY_URL?: string;
 }
 
 // A `.mdx` file compiles to one React component (see `@mdx-js/rollup` in
