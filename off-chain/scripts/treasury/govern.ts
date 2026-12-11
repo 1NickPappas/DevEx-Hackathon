@@ -664,6 +664,7 @@ export async function runGovern(): Promise<Report> {
       `fixture ${fixtureRegistered ? "registered" : "already registered"}`,
   );
 
+  checks.scenario("Unauthorised gates");
   console.log("\nUnauthorised gates (each must be refused, and by what):");
 
   // 6. A `Propose` with no winning poll. The transaction is otherwise the
@@ -737,6 +738,7 @@ export async function runGovern(): Promise<Report> {
   );
 
   // ------------------------------------------------------------------ a round
+  checks.scenario("One authorised round");
   console.log("\nOne authorised round (propose -> vote/tally -> close + Propose):");
 
   const stakeBalance = (utxo: UTxO): bigint =>
@@ -924,6 +926,7 @@ export async function runGovern(): Promise<Report> {
   // `EndProposal` part's own validity is dropped so the single remaining
   // validity range is the `Propose`'s - it carries the finite upper bound the
   // settings validator anchors `next_apply` to.
+  checks.scenario("close the poll and settings Propose");
   async function closure(newValue: Data): Promise<{
     parts: PartEntry[];
     validFrom: number;
@@ -989,6 +992,7 @@ export async function runGovern(): Promise<Report> {
     (u) => u.output.address !== proposalAddr,
   );
 
+  checks.scenario("Read back from the chain - the queued change");
   console.log("\nRead back from the chain (the queued change):");
   console.log(
     `  settings UTxO ${termsUtxo.input.txHash}#${termsUtxo.input.outputIndex} at ${termsAddr}`,
@@ -1013,6 +1017,7 @@ export async function runGovern(): Promise<Report> {
   // The pending value was read back and asserted to be exactly `votedTerms`
   // (step 10), so rebuild that same MeshJS value for the builder: the
   // deserializer's node form is for reading, not for re-encoding.
+  checks.scenario("The Apply gate, ahead of the delay");
   const pendingDatum: SettingsDatum = {
     current: votedTerms,
     next: votedTerms,
@@ -1099,6 +1104,7 @@ export async function runGovern(): Promise<Report> {
   // needed" means exactly "the non-admin payer signed and the admin did not".
   const signedByOwner = signers.includes(owner.keyHash);
   const signedByAdmin = signers.includes(admin.keyHash);
+  checks.scenario("The post-delay `Apply` needs no key");
   console.log("\nThe post-delay `Apply` needs no key:");
   console.log(`  built and paid by     : owner (${short(owner.keyHash)})`);
   console.log(
@@ -1122,6 +1128,7 @@ export async function runGovern(): Promise<Report> {
   const nowLive = sameData(applied.current, votedTerms);
   const pendingCleared = applied.next === null && applied.nextApply === null;
 
+  checks.scenario("Read back from the chain - the applied change");
   console.log("\nRead back from the chain (the applied change):");
   console.log(
     `  elapsed wait          : ${(waitedMs / 1_000).toFixed(1)}s (proposer baked ${asDate(authorised.timing.nextApply)})`,

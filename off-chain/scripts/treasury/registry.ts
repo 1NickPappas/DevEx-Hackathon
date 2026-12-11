@@ -611,6 +611,7 @@ export async function runRegistry(): Promise<Report> {
   // map, which that fork refuses - so 4.5 added `treasury_registry_settings`,
   // whose predicate is the registry decoder. The probe keeps that distinction
   // on the record; the rest of the run rides the registry fork.
+  checks.scenario("why the registry has a fork of its own");
   console.log("\nTwo settings shapes (the bounds fork refuses a registry map):");
 
   const forkSeed = (await admin.wallet.getUtxos())[0];
@@ -671,6 +672,7 @@ export async function runRegistry(): Promise<Report> {
   // credentials, the deployment timelock (a validator parameter, so it cannot
   // be shortened by a governed `Apply`), then the NFT name. All three handlers
   // are one program, so the same parameters go into each purpose's entry.
+  checks.scenario("1. the registry instance");
   const registrySeed = (await admin.wallet.getUtxos())[0];
   const registryParams = [
     outputRefToData(registrySeed.input),
@@ -749,6 +751,7 @@ export async function runRegistry(): Promise<Report> {
   }
 
   // ------------------------- 2. an undecodable governed value never lands
+  checks.scenario("2. an undecodable governed value never lands");
   console.log(
     "\nThe fork's predicate: a value no forwarder could decode must never become `current`:",
   );
@@ -810,6 +813,7 @@ export async function runRegistry(): Promise<Report> {
   }
 
   // ------------------------------ 3. the deployment floor is enforced at mint
+  checks.scenario("3. the deployment floor is enforced at mint");
   const floorSeed = (await admin.wallet.getUtxos())[0];
   const floorParams = [
     outputRefToData(floorSeed.input),
@@ -842,6 +846,7 @@ export async function runRegistry(): Promise<Report> {
 
   // ------------------------------------------------ the delegates must be able
   // to run as withdraw-0 at all
+  checks.scenario("the delegates must be able to run as withdraw-0 at all");
   const logicV1Registered = await registerStakeCredential(
     provider,
     admin,
@@ -872,6 +877,7 @@ export async function runRegistry(): Promise<Report> {
   );
 
   // ----------------------------- 3. the adapter forwards to the registered logic
+  checks.scenario("the adapter forwards to the registered logic");
   console.log("\nRegistration: the adapter forwards to its registered delegate:");
 
   const genesisHash = await accepted(
@@ -985,6 +991,7 @@ export async function runRegistry(): Promise<Report> {
   );
 
   // ----------------------------------- 4. unregistered own-hash / absent delegate
+  checks.scenario("unregistered own-hash / absent delegate");
   console.log("\nThe adapter's gates (each must be refused, and by what):");
 
   // A forwarder's own hash must be IN the registry it reads. This second
@@ -1181,6 +1188,7 @@ export async function runRegistry(): Promise<Report> {
   }
 
   // ------------------------------------------- 5. repoint the registry (governed)
+  checks.scenario("repoint the registry, governed");
   console.log("\nRepointing the registry (Propose -> timelock -> Apply):");
 
   const repointed: Registry = new Map([[adapterHash, logicV2Hash]]);
@@ -1299,6 +1307,7 @@ export async function runRegistry(): Promise<Report> {
   );
 
   // --------------------------------- 6. the new delegate is the one that runs
+  checks.scenario("the new delegate is the one that runs");
   console.log("\nAfter the repoint, the NEW delegate is the one that must run:");
 
   // v2 reads either counter shape and writes `Stepped`; the library has no
@@ -1420,6 +1429,7 @@ export async function runRegistry(): Promise<Report> {
   // (whose hash predates it, and which the rounds above repointed to v2). A
   // forwarder parameterised by THIS policy is therefore unregistered in it;
   // that is the last check, refused by the forwarder's own hash.
+  checks.scenario("4.6 The DAO authorises the repoint");
   console.log(
     "\n4.6 The DAO authorises the repoint (propose_auth = Script(effect)):",
   );

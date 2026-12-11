@@ -525,6 +525,7 @@ export async function runAssemble(): Promise<Report> {
   const TOKEN = fixturePolicy + TOKEN_NAME;
   console.log(`Test assets live under ${fixturePolicy}`);
 
+  checks.scenario("the base M-of-N settings instance - the wallet config");
   // ----- the base M-of-N settings instance (the wallet config) -------------
 
   const adminCred: Credential = { kind: "key", hash: admin.keyHash };
@@ -561,6 +562,7 @@ export async function runAssemble(): Promise<Report> {
   const configUtxo = await scriptOutputOf(provider, configHash, configAddr);
   console.log(`Wallet config (M-of-N) at ${configAddr}`);
 
+  checks.scenario("our TreasurySettings instance - the fee terms");
   // ----- our TreasurySettings instance (the fee terms) --------------------
 
   const treasurySeed = (await admin.wallet.getUtxos())[0];
@@ -625,6 +627,7 @@ export async function runAssemble(): Promise<Report> {
     token: TOKEN,
   };
 
+  checks.scenario("the one wallet, and the bounds it must carry");
   // ----- the one wallet, and the bounds it must carry ---------------------
 
   // The wallet's one-shot seed UTxO: it must stay unspent until the mint, so
@@ -725,6 +728,7 @@ export async function runAssemble(): Promise<Report> {
     },
   ];
 
+  checks.scenario("publish every bound as a reference script, in one transaction");
   // ----- publish every bound as a reference script, in one transaction -----
 
   console.log(`\nPublishing ${bounds.length} reference scripts ...`);
@@ -744,6 +748,7 @@ export async function runAssemble(): Promise<Report> {
     return { hash: spender.ref.hash, purpose: `withdrawal "${tag}"` };
   };
 
+  checks.scenario("mint the wallet, registering every bound by reference");
   // ----- mint the wallet, registering every bound by reference -------------
 
   console.log(`\nMinting the wallet with ${spenders.length} bounds ...`);
@@ -785,6 +790,7 @@ export async function runAssemble(): Promise<Report> {
     state: { period: 0, ada: 0n, usdcx: 0n },
   };
 
+  checks.scenario("fund it");
   // ----- fund it ----------------------------------------------------------
 
   const funding = FUNDING.map((a) =>
@@ -823,6 +829,7 @@ export async function runAssemble(): Promise<Report> {
     `  deposit at ${outRefKey(wallet.utxo)} (${funding.map((a) => `${a.quantity} ${a.unit.slice(0, 8)}`).join(", ")})`,
   );
 
+  checks.scenario("the bounds, each proven with a real transaction");
   // ----- the bounds, each proven with a real transaction ------------------
 
   console.log(`\nAll bounds on one wallet @ ${wallet.address}`);
