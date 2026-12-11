@@ -15,16 +15,25 @@ same as "covered here":
 
 | module (the logic) | tests | style today | Lean proof |
 |---|---|---|---|
-| `adapter.ak` — forced forwarder | 5 | **scenario** (full tx fixtures) | — |
-| `admin.ak` — DAO-approved admin act | 3 | **scenario** | — |
-| `apply.ak` — the `apply_auth` cast | 12 | **scenario** | — |
-| `asset_period_limit_logic.ak` — epoch cap | 11 | pure state machine | ✅ `AssetPeriodLimit/Cap` |
-| `bounds_effect.ak` — DAO-pinned value | 9 | **scenario** | — |
-| `dao_stake_lock` — the library's commitment rule | 2 | **scenario** | — |
-| `fee_cap.ak` — service-fee rate | 11 | pure asset math | — |
-| `registry_settings.ak` — **our fork** | 11 | 10 pure + 1 `placeholder` | ⏳ §4.5 obligation, in flight |
-| `settings.ak` — **our fork** | 9 | 8 pure + 1 `placeholder` | ✅ `Settings/Datum` (red on a stale fixture; fix in flight) |
-| `vote_cancel.ak` — **our fork** | 5 | **scenario** | ✅ `VoteCancel/Cutoff` |
+| `adapter.ak` — forced forwarder | 8 | **scenario** (full tx fixtures) | ✅ `LiquidityAdapter` (21) |
+| `admin.ak` — DAO-approved admin act | 3 | **scenario** | ✅ `Admin` (12) |
+| `apply.ak` — the `apply_auth` cast | 12 | **scenario** | ✅ `Apply` (14) |
+| `asset_period_limit_logic.ak` — epoch cap | 13 | pure state machine + the slot edge | ✅ `AssetPeriodLimit/Cap` (3) |
+| `bounds_effect.ak` — DAO-pinned value | 9 | **scenario** | ✅ `BoundsEffect` (16) |
+| `dao_stake_lock` — the library's commitment rule | 5 | **scenario** | — (the library's rule, not ours) |
+| `fee_cap.ak` — service-fee rate | 12 | pure asset math | ✅ `FeeCap` (20) |
+| `registry_settings.ak` — **our fork** | 17 | **scenario** (spend path + predicate on a continuation) | ✅ `Registry` (9) |
+| `settings.ak` — **our fork** | 14 | **scenario** (spend path + predicate on a continuation) | ✅ `Settings` (4) |
+| `vote_cancel.ak` — **our fork** | 6 | **scenario** | ✅ `VoteCancel/Cutoff` (3) |
+
+Every module is now scenario-level where a scenario is possible at this layer, and all eight
+validators we wrote have their compiled handler proven (102 theorems Valid). One sharpening
+worth knowing: `fee_cap.test.ak`'s fixture uses `spenders: []`, so it exercises
+`fee_within_rate` but would **fail the compiled handler**, which additionally requires
+`role_stateless_unchanged` (the wallet's input *and* output datums listing the script with
+`Data 0`). The devnet flows provide that registration and the proof pins it
+(`wallet_output_without_own_entry_rejected`), so the unit file must not be read as "the fee
+cap works end to end".
 
 **Every module has a test file. The gap is depth, not breadth.** Two shapes of depth are
 missing, and both are on the two modules that carry our own forks:
@@ -44,7 +53,7 @@ from an `aiken check` test at all (validators are not callable from tests). It i
 the Lean proofs where they exist and by the devnet flows everywhere; that is deliberate and
 not worth a new toolchain.
 
-## 2. What is missing, in priority order
+## 2. What was missing, and what closed it
 
 **Status: all four batches landed, 78 → 99 checks.** What remains uncovered at this layer is
 the wrapper layer (Lean plus the devnet flows, §1) and the two off-chain flows named in §4.

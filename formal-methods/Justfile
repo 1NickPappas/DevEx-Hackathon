@@ -49,10 +49,15 @@ _deps:
 build:
 	cd {{onchain}} && aiken build -u
 
-# Encode each artifacts/<module>.<validator>.{mint,spend,withdraw}.uplc into
-# Scripts/<module>_{mint,spend,withdraw}.flat (hex), for the handlers we verify:
-# `treasury_settings` mint, `treasury_registry_settings` mint and spend,
-# `treasury_vote` spend, `asset_period_limit` and `treasury_apply` withdraw.
+# Encode each artifacts/<module>.<validator>.{mint,spend,withdraw,else}.uplc
+# into Scripts/<module>_{mint,spend,withdraw,else}.flat (hex), for the handlers
+# we verify: `treasury_settings` mint, `treasury_registry_settings` mint and
+# spend, `treasury_vote` spend, `asset_period_limit`, `treasury_apply`,
+# `treasury_admin`, `treasury_bounds_effect` and `treasury_fee_cap` withdraw,
+# and `treasury_liquidity_adapter`, which declares no withdraw arm so its only
+# dump is the `else` one (`aiken build -u` writes the whole compiled
+# multivalidator per declared purpose, so a validator's dumps are byte-identical
+# - and equal to the wrapper, purpose dispatch included).
 flats: build
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -66,7 +71,7 @@ flats: build
 	done
 	for f in {{artifacts}}/*.withdraw.uplc; do
 	  base="$(basename "$f" .withdraw.uplc)"; module="${base%%.*}"
-	  case "$module" in asset_period_limit|treasury_apply) ;; *) continue ;; esac
+	  case "$module" in asset_period_limit|treasury_apply|treasury_admin|treasury_bounds_effect|treasury_fee_cap) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_withdraw.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_withdraw.flat"
 	done
@@ -75,6 +80,12 @@ flats: build
 	  case "$module" in treasury_vote|treasury_registry_settings) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_spend.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_spend.flat"
+	done
+	for f in {{artifacts}}/*.else.uplc; do
+	  base="$(basename "$f" .else.uplc)"; module="${base%%.*}"
+	  case "$module" in treasury_liquidity_adapter) ;; *) continue ;; esac
+	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_else.flat"
+	  echo "  encode $f -> {{scripts}}/${module}_else.flat"
 	done
 
 	# `#import_uplc` reads the flat at elaboration time and registers NO build
