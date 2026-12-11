@@ -54,3 +54,6 @@ node_modules/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local run logs captured while testing against preprod.
+/.tmp-serve*.log
