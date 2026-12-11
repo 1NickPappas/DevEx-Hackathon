@@ -176,8 +176,8 @@ function CreatedRow({ dao }: { dao: CreatedDao }) {
           ) : null}
         </div>
         <p className="text-sm text-muted-foreground">
-          Deployed to the local test network from this browser; every number here comes from that
-          deployment's response.
+          Deployed to {dao.network.length > 0 ? dao.network : "the service's network"} from this
+          browser; every number here comes from that deployment's response.
         </p>
         <p className="font-mono text-xs break-all text-muted-foreground">tx {dao.txId}</p>
       </div>
@@ -288,9 +288,10 @@ export function Landing() {
           <p className="max-w-3xl text-sm text-muted-foreground">
             Project X is this repository's real deployment on the local test network. The illustrative
             treasuries are hand-written examples — sample data, no chain, nothing signed. A treasury
-            labelled <span className="font-medium text-foreground">created here</span> was deployed to
-            the local test network by this browser through the deployment service, and every number of
-            its own comes from that deployment's response.
+            labelled <span className="font-medium text-foreground">created here</span> was deployed by
+            this browser through the deployment service, to whatever network that service is pointed
+            at (it names it on each row), and every number of its own comes from that deployment's
+            response.
           </p>
           <DirectoryNote state={state} />
           <div className="flex flex-col gap-3">
