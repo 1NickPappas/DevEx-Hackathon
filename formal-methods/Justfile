@@ -52,7 +52,7 @@ build:
 # Encode each artifacts/<module>.<validator>.{mint,spend,withdraw}.uplc into
 # Scripts/<module>_{mint,spend,withdraw}.flat (hex), for the handlers we verify:
 # `treasury_settings` mint, `treasury_registry_settings` mint and spend,
-# `treasury_vote` spend, `asset_period_limit` withdraw.
+# `treasury_vote` spend, `asset_period_limit` and `treasury_apply` withdraw.
 flats: build
 	#!/usr/bin/env bash
 	set -euo pipefail
@@ -66,7 +66,7 @@ flats: build
 	done
 	for f in {{artifacts}}/*.withdraw.uplc; do
 	  base="$(basename "$f" .withdraw.uplc)"; module="${base%%.*}"
-	  case "$module" in asset_period_limit) ;; *) continue ;; esac
+	  case "$module" in asset_period_limit|treasury_apply) ;; *) continue ;; esac
 	  aiken uplc encode --hex "$f" > "{{scripts}}/${module}_withdraw.flat"
 	  echo "  encode $f -> {{scripts}}/${module}_withdraw.flat"
 	done

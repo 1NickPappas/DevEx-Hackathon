@@ -2,6 +2,8 @@
 Library root: imports every proof module so `lake build` checks them all.
 -/
 import Formal.Common
+import Formal.Treasury.Apply.Script
+import Formal.Treasury.Apply.Datum
 import Formal.Treasury.AssetPeriodLimit.Script
 import Formal.Treasury.AssetPeriodLimit.Cap
 import Formal.Treasury.Settings.Script
