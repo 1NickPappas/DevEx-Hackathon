@@ -3,7 +3,7 @@
 //// charge above it, any charge when nothing moved, and an unusable rate are
 //// all rejected.
 
-use cardano/address.{Script, from_script}
+use cardano/address.{Script, from_script, from_verification_key}
 use cardano/assets.{Assets}
 use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, placeholder,
@@ -65,6 +65,19 @@ fn beneficiary_output(value: Assets) -> Output {
   }
 }
 
+/// Somebody who is not the community's named beneficiary.
+const third_party =
+  #"11111111111111111111111111111111111111111111111111111111"
+
+fn third_party_output(value: Assets) -> Output {
+  Output {
+    address: from_verification_key(third_party),
+    value,
+    datum: NoDatum,
+    reference_script: None,
+  }
+}
+
 /// The community's policy, with the given fee rate.
 fn policy(rate_bps: Int) -> TreasurySettings {
   TreasurySettings {
@@ -90,6 +103,28 @@ fn settings_ref(rate_bps: Int) -> Input {
   }
 }
 
+/// A spend moving `wallet_in` → `wallet_out` and paying `outs` besides, under
+/// a policy whose rate is `rate_bps`.
+fn validate_outputs(
+  wallet_in: Assets,
+  wallet_out: Assets,
+  outs: List<Output>,
+  rate_bps: Int,
+) -> Bool {
+  fee_within_rate(
+    Transaction {
+      ..placeholder,
+      inputs: [wallet_input(wallet_in)],
+      outputs: [wallet_output(wallet_out), ..outs],
+      reference_inputs: [settings_ref(rate_bps)],
+    },
+    Script(wallet_policy),
+    wallet_token,
+    settings_policy,
+    settings_token_name,
+  )
+}
+
 /// A spend moving `wallet_in` → `wallet_out` and paying `fee` to the
 /// community's beneficiary, under a policy whose rate is `rate_bps`.
 fn validate(
@@ -98,18 +133,7 @@ fn validate(
   fee: Assets,
   rate_bps: Int,
 ) -> Bool {
-  fee_within_rate(
-    Transaction {
-      ..placeholder,
-      inputs: [wallet_input(wallet_in)],
-      outputs: [wallet_output(wallet_out), beneficiary_output(fee)],
-      reference_inputs: [settings_ref(rate_bps)],
-    },
-    Script(wallet_policy),
-    wallet_token,
-    settings_policy,
-    settings_token_name,
-  )
+  validate_outputs(wallet_in, wallet_out, [beneficiary_output(fee)], rate_bps)
 }
 
 fn ada(amount: Int) -> Assets {
@@ -185,5 +209,22 @@ test a_token_fee_needs_that_token_to_move() fail {
     assets.merge(ada(100_000_000), usdcx(1_000)),
     usdcx(1),
     10_000,
+  )
+}
+
+// --------------------------------------------- what the rate does not bound
+
+test a_fee_to_a_third_party_is_not_the_beneficiarys_fee() {
+  // The cap bounds what the *named* beneficiary receives, and this pays 6 ada -
+  // over the 5% cap of the 100 ada outflow - to somebody else, while the
+  // beneficiary receives 1 ada, within the cap. A payment elsewhere is an
+  // ordinary outflow, constrained by the wallet's allow-list and the epoch caps
+  // rather than by this rate: a cap that summed the payments to every output
+  // would refuse this transaction.
+  validate_outputs(
+    ada(200_000_000),
+    ada(100_000_000),
+    [third_party_output(ada(6_000_000)), beneficiary_output(ada(1_000_000))],
+    500,
   )
 }
