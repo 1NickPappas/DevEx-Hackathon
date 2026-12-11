@@ -1,4 +1,5 @@
-//// Tests for the registry's datum policy.
+//// Tests for the registry's datum policy, and scenario tests for the spend
+//// paths that run on chain.
 ////
 //// A malformed registry is refused by **failing**, not by returning `False`:
 //// `registry.decode_registry` casts the value with `expect`. Both refuse the
@@ -8,13 +9,25 @@
 //// the same helper, so a rejection is attributable to the shape under test
 //// rather than to a broken fixture.
 ////
-//// See `openspec/changes/bounded-liquidity-dao` (capability
-//// `upgradeability`).
+//// The scenario tests build full transactions (the settings UTxO carrying an
+//// inline registry datum, its continuation, the redeemer, the validity range,
+//// the signatories) and call the same library function the validator calls, so
+//// the fork's deltas are exercised as they run on chain: the timelock is a
+//// deployment **parameter** - a governed `Apply` can never shorten it - and the
+//// predicate gates a *continuation* as well as a hand-built value.
+////
+//// See `openspec/changes/bounded-liquidity-dao` (capabilities
+//// `upgradeability`, `bounded-treasury`).
 
 use aiken/builtin.{b_data, i_data, map_data}
-use cardano/address.{VerificationKey}
-use cardano/transaction.{OutputReference, placeholder}
-use contracts_library/settings/types.{Close}
+use aiken/collection/list
+use aiken/interval
+use cardano/address.{VerificationKey, from_script}
+use cardano/assets
+use cardano/transaction.{
+  InlineDatum, Input, Output, OutputReference, Transaction, placeholder,
+}
+use contracts_library/settings/types.{Apply, Close, Propose, SettingsDatum}
 use treasury/registry_settings.{
   min_apply_delay, validate_datum, validate_deployment, validate_spend,
 }
@@ -91,12 +104,57 @@ test close_is_refused() fail {
       output_index: 0,
     }
   validate_spend(
-    VerificationKey(adapter),
-    VerificationKey(adapter),
-    min_apply_delay,
-    None,
-    Close,
-    own_ref,
-    placeholder,
+    VerificationKey(proposer),
+    VerificationKey(applier),
+    apply_delay,
+    Some(pending()),
+    Apply { out_ix: 0 },
+    ref(0),
+    apply_tx(pending(), applied(), queued_at),
   )
+}
+
+test apply_before_the_parameter_delay_is_refused() {
+  !validate_spend(
+    VerificationKey(proposer),
+    VerificationKey(applier),
+    apply_delay,
+    Some(pending()),
+    Apply { out_ix: 0 },
+    ref(0),
+    apply_tx(pending(), applied(), queued_at - 1),
+  )
+}
+
+/// Closing a registry burns its one-shot NFT, after which no forwarder can read
+/// a delegate ever again. The fixture is a live close (the settings UTxO spent,
+/// the NFT burned, `apply_auth` present), so the refusal is the `Close` arm's
+/// and not a malformed transaction's.
+test close_is_refused_in_a_live_context() fail {
+  validate_spend(
+    VerificationKey(proposer),
+    VerificationKey(applier),
+    apply_delay,
+    Some(instance()),
+    Close,
+    ref(0),
+    close_tx(),
+  )
+}
+
+// ------------------------------------------------- the predicate as a gate
+
+/// The predicate gates *governance*: a `Propose` whose continuation is not a
+/// registry in the shape consumers decode is refused, so a governed change can
+/// never install a value every forwarder would then fail to read.
+test a_propose_installing_a_non_map_next_is_refused() fail {
+  propose(i_data(0))
+}
+
+test a_propose_installing_a_map_with_a_short_key_is_refused() {
+  !propose(registry([entry(#"2244", v1)]))
+}
+
+test a_map_naming_a_non_28_byte_delegate_cannot_be_installed() fail {
+  propose(registry([entry(adapter, #"2244")]))
 }
