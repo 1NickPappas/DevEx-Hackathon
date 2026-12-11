@@ -33,13 +33,21 @@ three hold:
     under `own_hash`.)
   * **pre-deadline.** the proposal UTxO is located by the vote datum's
     `proposal` token name under `settings.proposal_validator` among the
-    transaction's **inputs**; it must carry an **inline** `ProposalDatum`, from
+    transaction's **reference inputs** - the same slot the vote mint requires
+    the poll in (`dao/vote/mint.validate_mint_vote`), so a `Cancel` can read the
+    poll's timing without spending it; it must carry an **inline**
+    `ProposalDatum`, from
     which `voting_end = start_time + timing_config.draft_length +
     timing_config.voting_length` is computed. Then, with
     `expect Finite(upper) = validity_range.upper_bound.bound_type`, the rule
     requires **`upper < voting_end - cancel_cutoff`** - a strict inequality
     using the *upper* bound on purpose, so a transaction that could still land
     inside the final `cancel_cutoff` ms of the voting phase is rejected.
+
+  Reading the poll as a *spent* input cannot work: a poll in its voting phase
+  can only be spent with `EndVotingStage`, whose `lower >= voting_end`
+  contradicts the guard's `upper < voting_end - cancel_cutoff`, so such a
+  lookup admits no transaction at all.
 
 ## What the full spend context actually demands
 
@@ -53,10 +61,10 @@ three hold:
     `DaoSettings { thresholds, timings, stake_validator, proposal_validator,
     vote_validator }`. `settings.proposal_validator` is then used as the
     proposal policy.
-  * **Proposal input.** among `txInfoInputs`, an input holding **only** the
-    proposal NFT (`datum.proposal` name under `settings.proposal_validator`) and
-    ada, with an **inline** `ProposalDatum`. `find_proposal_input` **fails the
-    transaction** if absent.
+  * **Proposal reference input.** among `txInfoReferenceInputs`, an input
+    holding **only** the proposal NFT (`datum.proposal` name under
+    `settings.proposal_validator`) and ada, with an **inline** `ProposalDatum`.
+    `find_proposal_input` **fails the transaction** if absent.
   * **Vote input / NFT.** the input at `own_ref` must be at `Script(own_hash)`,
     hold exactly one token under `own_hash` (quantity 1), and `txInfoMint` must
     carry that token at quantity `-1`.
@@ -255,17 +263,17 @@ def mkTxIn (r : TxOutRef) (a : Address) (v : Value) (d : Data) : TxInInfo :=
 `Constr 0 [I out_idx]`). -/
 def cancelRedeemer : Redeemer := Data.Constr 1 []
 
-/-- The transaction's `TxInfo`: the vote and proposal inputs, the settings
-reference input, the NFT burn, `owner` among the signatories, and a finite
+/-- The transaction's `TxInfo`: the vote input, the proposal and settings
+reference inputs, the NFT burn, `owner` among the signatories, and a finite
 `[3400, upper]` validity range. Everything else is empty. -/
 def baseTxInfo (upper : Int) : TxInfo :=
   { txInfoInputs :=
-      [ mkTxIn voteOutRef (addr (scriptCredential votePolicy)) voteValue voteDatumData
-      , mkTxIn proposalOutRef (addr (scriptCredential proposalPolicy)) proposalValue
-          proposalDatumData ]
+      [ mkTxIn voteOutRef (addr (scriptCredential votePolicy)) voteValue voteDatumData ]
     txInfoReferenceInputs :=
       [ mkTxIn settingsOutRef (addr (scriptCredential settingsPolicy)) settingsValue
-          settingsDatumData ]
+          settingsDatumData
+      , mkTxIn proposalOutRef (addr (scriptCredential proposalPolicy)) proposalValue
+          proposalDatumData ]
     txInfoOutputs := []
     txInfoFee := 0
     txInfoMint := mintValue
@@ -282,8 +290,8 @@ def baseTxInfo (upper : Int) : TxInfo :=
     txInfoTreasuryDonation := IsData.toData (none : Option Int) }
 
 /-- A `Cancel` context: the transaction spends the vote UTxO (at `own_ref` =
-`voteOutRef`) and the proposal UTxO, burns the vote NFT, references the settings
-UTxO, carries `owner`'s signature, and its validity range's **upper** bound is
+`voteOutRef`), **references** the proposal and settings UTxOs, burns the vote
+NFT, carries `owner`'s signature, and its validity range's **upper** bound is
 `upper`. The handler's own datum is the vote datum, read out of the
 `SpendingScript` info. -/
 def mkCtx (upper : Int) : ScriptContext :=

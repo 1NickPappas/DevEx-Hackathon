@@ -11,27 +11,35 @@
  * in Aiken and proven in Lean against the compiled handler, but it had never
  * run against a real chain.
  *
- * This flow runs it against a real poll - stake, propose, accept, vote so the
- * tally sits exactly at the `execute` threshold - and reports what the chain
- * says. It is a *story*, not a single branch:
+ * This flow runs it against a real poll - stake, propose, accept, two votes so
+ * the tally sits exactly at the `execute` threshold - and reports what the
+ * chain says. It is a *story*, not a single branch:
  *
+ *   - a cancel BEFORE the cutoff is ACCEPTED: the vote spend, the burn, the
+ *     owner's signature, and the poll carried as a REFERENCE input. The poll is
+ *     not spent at all;
  *   - the last-second cancel (inside the cutoff) is refused, and the refusal
- *     names our vote script;
- *   - the live twin the rule needs - the same cancel BEFORE the cutoff, so the
- *     refusal is attributable to the cutoff rather than to a malformed cancel -
- *     is attempted, and the run reports why it cannot be accepted: the fork's
- *     guard locates the poll with `find_proposal_input(self.inputs, ...)`, so
- *     the cancel transaction must ALSO spend the proposal UTxO, and a poll in
- *     its voting phase can only be spent with `EndVotingStage`, which requires
- *     the validity range to REACH `voting_end` - the exact opposite of the
- *     guard's `upper < voting_end - cancel_cutoff`. The two are unsatisfiable
- *     together, so the fork's `Cancel` arm admits no transaction at all.
- *   - the consequence: the vote is never cancelled, the tally stands, and the
- *     poll closes with it.
+ *     names our vote script - so the acceptance above is attributable to the
+ *     cutoff rule rather than to a malformed cancel;
+ *   - the consequence: the vote the guard refused to release stays locked, is
+ *     tallied, and the poll closes with it.
+ *
+ * Why the poll has to be a reference input. The guard needs the poll's timing,
+ * and the only place a cancel may find it is `self.reference_inputs` - the slot
+ * the vote mint already requires the poll in (and the stake validator's
+ * `VoteProposal` too). It cannot be `self.inputs`: a poll in its voting phase
+ * can only be spent with `EndVotingStage`, which requires the validity range to
+ * REACH `voting_end` (`lower >= voting_end`) - the exact opposite of the
+ * guard's `upper < voting_end - cancel_cutoff`. A lookup over `self.inputs`
+ * therefore demands a transaction the poll's own validator refuses, so it
+ * admits none at all: it forbids the last-second cancel AND every legitimate
+ * one. Reading the poll as a reference input leaves the poll untouched, which
+ * is what a cancel needs. (This flow used to measure that defect; the accepted
+ * cancel below is its fix.)
  *
  * Read the header of `on-chain/lib/treasury/vote_cancel.ak` next to this flow:
- * the `[!WARNING]` there ("the proposal UTxO must be spent in the same
- * transaction") is the requirement the flow measures.
+ * its `[!WARNING]` ("the proposal UTxO must be a reference input") is the
+ * requirement the flow exercises.
  *
  * Run against a live devnet (`just -f devnet/Justfile dev`):
  *   just -f off-chain/Justfile cancel
@@ -138,7 +146,7 @@ const THRESHOLDS: ProposalThresholds = {
 /**
  * Phase durations (POSIX ms). Voting is longer than the other phases because
  * the cancel window (`voting_end - cancel_cutoff`) has to be wide enough to
- * attempt the twin in it before the poll ends.
+ * cast both votes and cancel one of them in it before the poll ends.
  */
 const TIMINGS: ProposalTimingConfig = {
   draftLength: 15_000,
@@ -494,9 +502,10 @@ export async function runCancel(): Promise<Report> {
       `Poll effect ${effectHash} stake credential ${effectRegistered ? "registered" : "already registered"}`,
     );
 
-    // 6. Two stake positions for the voter (one per vote: the stake validator
-    //    refuses a second vote on the same poll from the same position), and one
-    //    for the proposer.
+    // 6. The voter needs TWO stake positions (one per vote: the stake validator
+    //    refuses a second vote on the same poll from the same position) - the
+    //    tally vote that stays locked, and the early vote this flow cancels
+    //    before the cutoff - plus one for the proposer.
     const stakeBalance = (utxo: UTxO): bigint =>
       BigInt(
         utxo.output.amount.find((a) => a.unit === stakeTokenUnit)?.quantity ?? "0",
@@ -527,8 +536,10 @@ export async function runCancel(): Promise<Report> {
 
     const ownerStake = await createPosition(owner, THRESHOLDS.create);
     const voterStake = await createPosition(voter, THRESHOLDS.execute);
+    const earlyStake = await createPosition(voter, THRESHOLDS.vote);
     console.log(
-      `  i proposer holds ${stakeBalance(ownerStake)}, voter holds ${stakeBalance(voterStake)}`,
+      `  i proposer holds ${stakeBalance(ownerStake)}, voter holds ` +
+        `${stakeBalance(voterStake)} + ${stakeBalance(earlyStake)}`,
     );
 
     // 7. Create the poll. `start_time` is the create transaction's validity
@@ -636,33 +647,73 @@ export async function runCancel(): Promise<Report> {
       `    vote ${voteTokenName.slice(0, 12)}... locked at ${voteAddr} (${voteUtxo.input.txHash.slice(0, 12)}...)`,
     );
 
+    // 9. The second vote, from the voter's other position: this is the one the
+    //    cancel below releases before the cutoff. Both votes record the same
+    //    poll; the tally counts only the vote that stayed locked.
+    const earlyInStake = stakeBalance(earlyStake);
+    const earlyVoteDatum: VoteDatum = {
+      stakeOwner: keyCred(voter),
+      proposal: proposalTokenName,
+      votedOption: 0,
+      stake: earlyInStake,
+    };
+    const earlyVoteHash = await accepted(
+      `second vote (option 0, ${earlyInStake} staked, the vote the cancel releases)`,
+      voter,
+      voteParts({
+        voteScript: voteFork,
+        stakeScript: stake,
+        stakeUtxo: earlyStake,
+        stakeDatum: {
+          owner: keyCred(voter),
+          delegatee: null,
+          locks: [
+            {
+              proposalId: proposalTokenName,
+              unlockTime: votingEnd,
+              stake: earlyInStake,
+            },
+          ],
+        },
+        proposalUtxo: votingUtxo,
+        proposalDatum: votingDatum,
+        settingsUtxo: daoUtxo,
+        voteDatum: earlyVoteDatum,
+        validFrom: await chainNowMs(),
+      }),
+    );
+    const earlyVoteUtxo = await scriptOutputOf(
+      provider,
+      earlyVoteHash,
+      voteAddr,
+    );
+    const earlyVoteTokenName = nftNameFromRef(earlyStake.input);
+    console.log(
+      `    second vote ${earlyVoteTokenName.slice(0, 12)}... locked at ${voteAddr} (${earlyVoteUtxo.input.txHash.slice(0, 12)}...)`,
+    );
+
     // ------------------------------------------------- the cancel transaction
     //
-    // The cancel transaction the fork's guard forces: spend the vote with
-    // `Cancel`, burn its NFT, have the owner sign - AND spend the poll's
-    // proposal UTxO, because `validate_vote_cancel` locates the live poll with
-    // `find_proposal_input(self.inputs, ...)`. The proposal can only continue
-    // with `EndVotingStage` (the poll is in its voting phase), so the parts
-    // below carry that spend plus the continuation it demands.
+    // The cancel the fork's guard admits: spend the vote with `Cancel`, burn
+    // its NFT, have the owner sign - and carry the poll as a REFERENCE input,
+    // where `validate_vote_cancel` reads its timing
+    // (`find_proposal_input(self.reference_inputs, ...)`, the same slot the
+    // vote mint required the poll in). The poll is never spent: a poll in its
+    // voting phase can only be spent with `EndVotingStage`, which requires the
+    // validity range to REACH `voting_end` (`lower >= voting_end`) - the exact
+    // opposite of the guard's `upper < voting_end - cancel_cutoff`. A lookup
+    // over `self.inputs` therefore demands a transaction the poll's own
+    // validator refuses, so it admits no cancel at all; a reference lookup
+    // leaves the poll untouched, which is what a cancel needs.
     const tallyStageDatum: ProposalDatum = {
       ...draftDatum,
       status: { kind: "Tally", votes: [0n] },
     };
 
-    /** The poll's `Voting -> Tally` spend, without its own validity part. */
-    const endVotingStage = (validFrom: number): PartEntry[] =>
-      endVotingStageParts({
-        script: proposal,
-        proposalUtxo: votingUtxo,
-        datum: votingDatum,
-        validFrom,
-        continuationDatum: tallyStageDatum,
-      }).filter(
-        (part) =>
-          (part as { kind?: string } | undefined | null)?.kind !== "validity",
-      );
-
-    /** The cancel's own parts: the vote spend, the burn, the owner's key. */
+    /**
+     * The cancel's own parts: the vote spend, the burn, the owner's key, and
+     * the poll + DAO settings as reference inputs.
+     */
     const cancel = (
       voteScript: PlutusScript,
       utxo: UTxO,
@@ -680,6 +731,7 @@ export async function runCancel(): Promise<Report> {
       }),
       guard.pubKey({ keyHash: voter.keyHash }),
       referenceInput({ utxo: daoUtxo }),
+      referenceInput({ utxo: votingUtxo }),
     ];
 
     const twinUntil = votingEnd - CANCEL_CUTOFF - TWIN_MARGIN;
@@ -689,60 +741,38 @@ export async function runCancel(): Promise<Report> {
         `${asDate(votingEnd - CANCEL_CUTOFF)}):`,
     );
 
-    // 9. The cancel the reference validator accepts, before the cutoff: the
-    //    vote spend, the burn and the owner's signature, and nothing else. Our
-    //    guard's first conjunct refuses it for a reason that has nothing to do
-    //    with the cutoff - the proposal UTxO is not in `inputs`.
-    await refused(
-      "cancel before the cutoff, the vote spend alone (the reference shape)",
-      "treasury_vote.Cancel -> find_proposal_input(self.inputs) (the guard locates the live poll by spending it)",
-      { purpose: "spend", hash: votePolicy },
-      async () =>
-        [
-          ...cancel(voteFork, voteUtxo, voteTokenName),
-          validity({ from: await chainNowMs(), until: twinUntil }),
-        ],
+    // 10. The cancel BEFORE the cutoff, accepted - the case the fork's guard
+    //     used to forbid entirely. It spends the vote and burns its NFT, and it
+    //     carries the poll as a reference input, so the guard can read the
+    //     poll's timing and find `upper < voting_end - cancel_cutoff`.
+    const twinFrom = await chainNowMs();
+    await accepted(
+      `cancel before the cutoff (upper ${asDate(twinUntil)}, ` +
+        `${TWIN_MARGIN} ms before the cutoff opens)`,
       voter,
+      [
+        ...cancel(voteFork, earlyVoteUtxo, earlyVoteTokenName),
+        validity({ from: twinFrom, until: twinUntil }),
+      ],
     );
 
-    // 10. The poll spend the guard forces, attempted inside the cancel window
-    //     and with no cancel at all. `EndVotingStage` is the only action a poll
-    //     in its voting phase can take, and it requires the validity range to
-    //     REACH `voting_end`; this transaction's range ends before the cutoff.
-    //     Refused by the proposal validator alone - so the shape the guard
-    //     demands is illegal exactly when the guard allows a cancel.
-    await refused(
-      "the poll spend the guard forces (Voting -> Tally), attempted inside the cancel window",
-      "proposal.EndVotingStage -> lower >= voting_end (the cancel window ends before voting_end)",
-      { purpose: "spend", hash: proposalPolicy },
-      async () =>
-        [
-          ...endVotingStage(await chainNowMs()),
-          validity({ from: await chainNowMs(), until: twinUntil }),
-        ],
-      owner,
+    // 11. The fix leaves the poll untouched: the accepted cancel above spent
+    //     only its vote, so the poll UTxO is still live - which is the point of
+    //     reading the poll as a reference input.
+    const liveAfterCancel = await provider.fetchAddressUTxOs(proposalAddr);
+    const pollUntouched = liveAfterCancel.some(
+      (u) => u.input.txHash === votingUtxo.input.txHash,
+    );
+    checks.record(
+      "the accepted cancel spent only its vote: the poll is still unspent at the proposal address",
+      pollUntouched,
+      `${liveAfterCancel.length} live UTxO(s) at ${proposalAddr}; the poll ` +
+        `(${votingUtxo.input.txHash.slice(0, 12)}...) among them: ${pollUntouched}`,
     );
 
-    // 11. The live twin itself: the same cancel, before the cutoff, WITH the
-    //     proposal spend the guard demands. Both governance rules are
-    //     unsatisfiable at once, so this is refused - and it can never be
-    //     accepted, which is the finding.
-    await refused(
-      "the live twin (the same cancel before the cutoff, with the poll spend the guard demands)",
-      "no window exists: without the poll spend the guard refuses (find_proposal_input), with it the poll validator refuses (lower >= voting_end)",
-      { purpose: "spend", hash: [proposalPolicy, votePolicy] },
-      async () =>
-        [
-          ...endVotingStage(await chainNowMs()),
-          ...cancel(voteFork, voteUtxo, voteTokenName),
-          validity({ from: await chainNowMs(), until: twinUntil }),
-        ],
-      voter,
-    );
-
-    // 12. Inside the cutoff: the same transaction shape, but a validity range
-    //     that reaches `voting_end` - so the poll spend IS legal here, and the
-    //     only rule left to refuse the cancel is the fork's own cutoff.
+    // 12. Inside the cutoff: the same shape, but a validity range that reaches
+    //     `voting_end` - so the only rule left to refuse the cancel is the
+    //     fork's own cutoff. Refused, and the refusal names our vote script.
     await waitUntilChainTimeMs(votingEnd + PHASE_SLACK);
     const insideFrom = await chainNowMs();
     await refused(
@@ -750,21 +780,20 @@ export async function runCancel(): Promise<Report> {
       "treasury_vote.Cancel -> upper < voting_end - cancel_cutoff",
       { purpose: "spend", hash: votePolicy },
       async () => [
-        ...endVotingStage(insideFrom),
         ...cancel(voteFork, voteUtxo, voteTokenName),
         validity({ from: insideFrom, until: insideFrom + 30_000 }),
       ],
       voter,
     );
 
-    // 13. The refused attempts changed nothing: the vote is still locked at the
-    //     vote address, so the poll has something to tally.
+    // 13. The refused attempt changed nothing: the tally vote is still locked
+    //     at the vote address, so the poll has something to tally.
     const liveAtVote = await provider.fetchAddressUTxOs(voteAddr);
     const voteSurvived = liveAtVote.some((u) => u.input.txHash === voteHash);
     checks.record(
-      "the refused cancels moved nothing: the vote is still locked at the vote address",
+      "the refused last-second cancel moved nothing: the tally vote is still locked at the vote address",
       voteSurvived,
-      `${liveAtVote.length} live UTxO(s) at ${voteAddr}; the vote ` +
+      `${liveAtVote.length} live UTxO(s) at ${voteAddr}; the tally vote ` +
         `(${voteHash.slice(0, 16)}...) among them: ${voteSurvived}`,
     );
 

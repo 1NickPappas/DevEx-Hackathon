@@ -90,17 +90,17 @@ registry: _install _blueprint
     npx tsx scripts/treasury/registry.ts
 
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
-# against a live poll. Stakes, proposes, accepts and votes so the tally sits at
-# the `execute` threshold, then attempts the cancel in the window the rule is
-# about: inside the cutoff (refused by our vote script), before the cutoff with
-# the poll spend the guard demands (refused by the poll validator), and before
-# the cutoff with the vote spend alone (refused by our vote script, which
-# requires the poll UTxO as an input). The run reports the finding rather than
-# asserting the intended rule: `find_proposal_input(self.inputs, ...)` and
-# `EndVotingStage`'s `lower >= voting_end` cannot both hold, so the fork's
-# `Cancel` arm admits no transaction at all. It then closes the poll with the
-# tally standing - the last-second cancel could not un-vote it. Needs a devnet
-# running (`just -f devnet/Justfile dev`). See scripts/treasury/cancel.ts.
+# against a live poll. Stakes, proposes, accepts and casts two votes so the
+# tally sits at the `execute` threshold, cancels the second before the cutoff
+# (ACCEPTED, the poll carried as a reference input and not spent at all), then
+# attempts the last-second cancel inside the cutoff (refused by our vote
+# script). The vote that stayed locked is tallied and the poll closes with it.
+# The guard reads the poll's timing from `self.reference_inputs` - the slot the
+# vote mint requires the poll in - because a poll in its voting phase can only
+# be spent with `EndVotingStage`, whose `lower >= voting_end` contradicts the
+# guard's `upper < voting_end - cancel_cutoff`, so a lookup over `self.inputs`
+# would admit no cancel at all. Needs a devnet running
+# (`just -f devnet/Justfile dev`). See scripts/treasury/cancel.ts.
 cancel: _install _blueprint
     npx tsx scripts/treasury/cancel.ts
 
