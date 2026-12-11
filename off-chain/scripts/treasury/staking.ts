@@ -1,49 +1,38 @@
 /**
- * Staking - the treasury's stake credential, proved on a devnet.
+ * Staking - what the treasury's wallet actually does about its stake credential.
  *
- * The pitch claims "idle ada in the smart_wallet stays delegated, earning
- * native staking rewards". What makes that true is where the wallet's address
- * puts its stake half: a wallet at an **enterprise** address has no stake
- * credential at all, so its ada cannot be delegated and earns nothing. The
- * library's own `smartWalletScriptAddress` builds exactly that
- * (`serializePlutusScript(script, undefined, networkId)`), so this flow opens by
- * pinning the trap - and `assemble.ts`, the deployment, builds the treasury's
- * address itself, with `stake = the treasury stake credential`.
+ * The pitch claims "idle ada in the smart_wallet stays delegated, earning native
+ * staking rewards". Before proving anything, this flow establishes what is
+ * implemented:
  *
- * That credential is a **script** (`on-chain/lib/treasury/stake.ak`), which is
- * what makes the property structural rather than a promise:
+ *   - the library's `smartWalletScriptAddress` builds the wallet's address with
+ *     **no** stake credential (an enterprise script address), and every builder
+ *     in this repo - `assemble.ts` included - uses it. The ada in the shipped
+ *     wallet is therefore not delegated at all, and earns nothing. The first
+ *     check pins exactly that;
+ *   - the library's `validate_mint` checks only the **payment** credential of the
+ *     wallet output, and documents that the stake credential chosen at mint is
+ *     permanent: every later path (spend, deposit, update, close) requires the
+ *     continuation at the input's address (`smart_wallet/checks.ak`:
+ *     `output.address == old_address`).
  *
- *   - `validate_mint` checks only the output's PAYMENT credential, and every
- *     later path (spend, deposit, update, close) requires the continuation at
- *     the input's address, so a wallet minted at a base address cannot be moved
- *     off it, and its stake credential cannot be swapped;
- *   - registration is permissionless (`accept_registration` accepts the
- *     deposit-carrying `RegisterCredential` and refuses everything else), so the
- *     credential can be brought to life by anyone;
- *   - **delegation is a DAO decision**. The `publish` rule refuses every
- *     certificate but registration unless the transaction closes a poll whose
- *     declared winner is the fixed `treasury_stake_delegation` effect and whose
- *     immutable `results` commit the target pool at index 1. No key moves the
- *     treasury's stake, and a certificate cannot pick its own pool.
+ * So the property the pitch needs is a property of the **contract**, not of the
+ * shipped deployment: mint the wallet at a base address whose stake credential is
+ * registered and delegated, and no spend can move the wallet off it. This flow
+ * proves that end to end on the devnet - mint at a base address, register and
+ * delegate the credential to the pool the devnet's block producer operates, spend
+ * the wallet in bounds through the library's own builder, and read the delegation
+ * back - then proves the rule that makes it structural: a spend whose
+ * continuation leaves the base address is refused by the wallet validator.
  *
- * This flow proves that chain end to end on the devnet: deploy the DAO and the
- * delegation effect, mint the wallet at a base address whose stake is the stake
- * credential, register the credential through its own `publish` handler, close
- * a delegation poll (propose -> vote -> tally -> close with the certificate) and
- * read the controlling pool back off the ledger, then prove the refusals that
- * make it a rule rather than a hope: a delegation certificate with no poll
- * behind it is refused by the stake credential (a paying key is not a vote), a
- * zero withdrawal is refused by it, and a spend whose continuation leaves the
- * base address is refused by the wallet validator.
+ * Nothing on-chain changes: the gap is off-chain (the library's address builder
+ * omits the stake credential), which is why the first check is a finding about
+ * the shipped deployment rather than about the contract.
  *
- * Note what is deliberately NOT claimed: **rewards**. A devnet epoch is ~10
- * minutes, rewards settle epochs later, and a freshly registered reward account
- * holds nothing - so there is no harvest to make, and the withdrawal rule's
- * positive half (a positive withdrawal must land in a wallet continuation)
- * cannot be exercised here. What is exercised is the rule that the credential
- * refuses to act as anyone's zero-withdrawal witness. The delegation state -
- * registered, delegated to the poll's pool, and preserved across a spend - is
- * what a devnet permits asserting, and it is asserted.
+ * Note what is deliberately NOT claimed: rewards. A devnet epoch is 600 slots
+ * (~10 minutes) and rewards settle epochs later, so a flow run can prove the
+ * delegation state - registered, delegated, and preserved across a spend - but
+ * not accrued rewards. The read-back prints the account's rewards for honesty.
  */
 import { pathToFileURL } from "node:url";
 
@@ -65,6 +54,7 @@ import {
 } from "@contracts-library/meshjs";
 import {
   type AccountInfo,
+  certificate,
   deserializeAddress,
   guard,
   mint,
@@ -76,37 +66,14 @@ import {
   resolveScriptHash,
   serializePlutusScript,
   serializePoolId,
+  serializeRewardAddress,
   spend,
   stringToHex,
   type UTxO,
-  validity,
 } from "@meshsdk/core";
 
-import {
-  Checks,
-  counts,
-  describeError,
-  printReport,
-  type Report,
-} from "../lib/checks.js";
-import {
-  delegationCertificate,
-  delegationEffect,
-  fundStakeToken,
-  keyCred,
-  launchDao,
-  registerScriptCredential,
-  rewardAddressOf,
-  runPollRound,
-  stakeRegistrationPart,
-  treasuryStakeScript,
-  zeroWithdrawal,
-} from "../lib/dao-round.js";
-import {
-  attributeRefusal,
-  firstLine,
-  type RefusalExpectation,
-} from "../lib/refusal.js";
+import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+import { attributeRefusal, firstLine, type RefusalExpectation } from "../lib/refusal.js";
 import {
   type Account,
   buildWith,
@@ -183,7 +150,7 @@ function walletSpendTo(p: {
   signers: string[];
 }): PartEntry[] {
   return [
-    ...p.signers.map((keyHash) => guard.pubKey({ keyHash })),
+    p.signers.map((keyHash) => guard.pubKey({ keyHash })),
     spend.plutus({
       utxo: p.walletUtxo,
       script: p.script,
@@ -229,9 +196,7 @@ export async function runStaking(): Promise<Report> {
     console.log(`Connecting to the Yaci devnet at ${STORE_URL} ...`);
     const owner = await fundedAccount(provider, [10_000, 10_000, 5_000]);
     const payee = await fundedAccount(provider, [2_000]);
-    const proposer = await fundedAccount(provider, [10_000, 10_000]);
-    const voter = await fundedAccount(provider, [10_000, 10_000]);
-    const ownerCred = keyCred(owner);
+    const ownerCred: Credential = { kind: "key", hash: owner.keyHash };
 
     /** Build, sign with the payer, submit and wait; the ledger must accept it. */
     async function accepted(
@@ -281,8 +246,8 @@ export async function runStaking(): Promise<Report> {
       if (refusal.matched) {
         checks.pass(
           label,
-          `refused by ${hashes.join(" | ")} (evaluator part: "${refusal.purpose}")` +
-            `\nevaluator:  ${refusal.message}${actual}`,
+          `refused by ${hashes.join(" | ")} (${expected.purpose ?? "any purpose"})\n` +
+            `evaluator:  ${refusal.message}${actual}`,
         );
         return;
       }
@@ -293,7 +258,7 @@ export async function runStaking(): Promise<Report> {
       );
     }
 
-    // --- the wallet's M-of-N config (the library `settings` instance) --------
+    // --- the base M-of-N config (the wallet's `WalletConfig`) ----------------
     const configSeed = (await owner.wallet.getUtxos())[0];
     const config = settingsScript({
       seedUtxo: configSeed.input,
@@ -324,26 +289,7 @@ export async function runStaking(): Promise<Report> {
     );
     const configUtxo = await scriptOutputOf(provider, configHash, configAddr);
 
-    // --- the DAO the stake credential answers to ----------------------------
-    //
-    // The stake credential's parameters pin the proposal validator and the fixed
-    // delegation effect, so both must exist before it does. The DAO is launched
-    // rather than merely hashed: a poll needs its thresholds, and a delegation
-    // needs a poll.
-    const dao = await launchDao({ provider, payer: owner, accepted });
-    const effect = delegationEffect(dao.proposalPolicy);
-    const effectHash = resolveScriptHash(effect.code, effect.version);
-    const effectRegistered = await registerScriptCredential(
-      provider,
-      owner,
-      effectHash,
-    );
-    console.log(
-      `  DAO settings at ${dao.settingsAddr}; delegation effect ${effectHash} ` +
-        `(withdraw account registered: ${effectRegistered})`,
-    );
-
-    // --- the wallet, and the two addresses it can sit at --------------------
+    // --- the wallet, and the two addresses it can sit at ---------------------
     const walletSeed = (await owner.wallet.getUtxos())[0];
     const wallet = smartWalletScript({
       seedUtxo: walletSeed.input,
@@ -353,40 +299,35 @@ export async function runStaking(): Promise<Report> {
       admin: ownerCred,
     });
     const walletHash = resolveScriptHash(wallet.code, wallet.version);
-    /** What the library's own builder produces. */
+    /** What the library's own builder produces (used by every deployment here). */
     const walletAddr = smartWalletScriptAddress(wallet, NETWORK_ID);
-    /** The treasury's script stake credential: the stake half of its address. */
-    const stake = treasuryStakeScript({
-      treasuryPaymentHash: walletHash,
-      walletTokenName: WALLET_TOKEN_NAME,
-      proposalPolicy: dao.proposalPolicy,
-      delegationEffect: effectHash,
-    });
-    const stakeHash = resolveScriptHash(stake.code, stake.version);
-    /** The address this deployment mints at: payment = wallet, stake = the credential. */
+    /** The same script, with the owner's key as the address's stake credential. */
     const walletBaseAddr = serializePlutusScript(
       wallet,
-      stakeHash,
+      owner.keyHash,
       NETWORK_ID,
     ).address;
-    const stakeAddress = rewardAddressOf(stakeHash);
+    /** The reward account those two spellings of the wallet share. */
+    const stakeAddress = serializeRewardAddress(owner.keyHash, false, NETWORK_ID);
 
-    checks.scenario("the library's builder, and the address the deployment uses");
+    checks.scenario("what the shipped wallet does about stake");
     const shipped = deserializeAddress(walletAddr);
     // `deserializeAddress` spells an absent stake part as an empty string.
     const shippedStake = shipped.stakeCredentialHash || undefined;
     checks.record(
-      "the library's builder puts a wallet at an enterprise address: no stake credential, so the ada in it could not be delegated",
+      "the library's builder puts the wallet at an enterprise address: no stake credential, so the ada in it cannot be delegated",
       shipped.scriptHash === walletHash && shippedStake === undefined,
       `smartWalletScriptAddress(Script(${walletHash.slice(0, 12)}...)) = ${walletAddr}; ` +
         `payment = Script(${shipped.scriptHash?.slice(0, 12)}...), ` +
         `stake credential: ${shippedStake ?? "(none)"} - ` +
-        `the library hardcodes that; assemble.ts builds the treasury's address itself`,
+        `the wallet flow in this repo (assemble.ts) mints with this builder, ` +
+        `so the shipped wallet's ada is not delegated`,
     );
 
+    checks.scenario("a wallet minted with a stake credential");
     const walletDatum: WalletDatum = { spenders: [], depositors: [] };
     const mintHash = await accepted(
-      "mint the wallet at a base address (payment = the wallet script, stake = the treasury stake credential)",
+      "mint the wallet at a base address (payment = the wallet script, stake = the owner's key)",
       owner,
       walletMintAtAddress({
         script: wallet,
@@ -400,99 +341,51 @@ export async function runStaking(): Promise<Report> {
     let walletUtxo = await scriptOutputOf(provider, mintHash, walletBaseAddr);
     const atBase = deserializeAddress(walletUtxo.output.address);
     checks.record(
-      "the mint rule accepts the base address: it checks only the payment credential",
+      "the mint rule accepts a base address: it checks only the payment credential",
       walletUtxo.output.address === walletBaseAddr &&
         atBase.scriptHash === walletHash &&
-        atBase.stakeCredentialHash === stakeHash,
+        atBase.stakeCredentialHash === owner.keyHash,
       `wallet UTxO ${walletUtxo.input.txHash.slice(0, 16)}...#${walletUtxo.input.outputIndex} ` +
         `at ${walletUtxo.output.address}; payment = Script(${atBase.scriptHash?.slice(0, 12)}...), ` +
-        `stake credential = Script(${stakeHash.slice(0, 12)}...) = the treasury stake credential`,
+        `stake credential = Key(${atBase.stakeCredentialHash?.slice(0, 12)}...)`,
     );
 
-    // --- registration is the credential's own publish rule ------------------
-    checks.scenario("the stake credential, registered by its own publish handler");
-    await accepted(
-      `register the treasury's script stake credential (RegisterCredential, deposit ${KEY_DEPOSIT} lovelace)`,
-      owner,
-      [stakeRegistrationPart({ stake, deposit: KEY_DEPOSIT })],
-    );
-    const registered = await provider.fetchAccountInfo(stakeAddress);
-    checks.record(
-      "the ledger reports the credential registered - the publish rule accepted RegisterCredential",
-      registered.active,
-      `accounts/${stakeAddress} -> active: ${registered.active}; ` +
-        `deposit ${registered.deposit ?? "(not reported)"}; ` +
-        `pool_id ${registered.poolId ?? "(none)"}; controlled ${registered.balance} lovelace, ` +
-        `rewards ${registered.rewards}`,
-    );
-
-    // --- delegation is a DAO decision --------------------------------------
-    checks.scenario("delegation is a poll, not a signature");
+    checks.scenario("the stake credential, registered and delegated");
     // The pool the devnet's block producer operates: its cold key hash is the
     // block's slot leader, which is the pool id.
     const poolHex = (await provider.fetchLatestBlock()).slotLeader;
     const poolId = serializePoolId(poolHex);
-
-    // A certificate with no poll behind it - paying the fee with the owner's key
-    // - must be refused by the credential itself.
-    await refused(
-      "a delegation certificate with no poll behind it (a paying key is not a vote)",
-      { hash: stakeHash },
-      () =>
-        buildWith(provider, owner, [
-          delegationCertificate({ stake, pool: poolHex }),
-        ]),
-    );
-
-    await fundStakeToken(provider, proposer, 1_000_000n);
-    await fundStakeToken(provider, voter, 1_000_000n);
-    const poll = await runPollRound({
-      provider,
-      dao,
-      proposer,
-      voter,
-      // `results = [delegation effect, pool]`: option 0 is the executed winner,
-      // option 1 is the pool commitment the credential reads.
-      results: [effectHash, poolHex],
-      label: "delegation poll",
-      accepted,
-    });
-    const delegateHash = await accepted(
-      `close the poll with the delegation certificate (pool = results[1] = ${poolId})`,
-      proposer,
-      await poll.closure(effect, (from) => [
-        delegationCertificate({ stake, pool: poolHex }),
-        validity({ from }),
-      ]),
+    await accepted(
+      `register and delegate the wallet's stake credential to ${poolId}`,
+      owner,
+      [
+        certificate.stakeRegistrationAndDelegation({
+          stake: { type: "KEY", value: owner.keyHash },
+          pool: poolHex,
+          deposit: KEY_DEPOSIT,
+        }),
+      ],
     );
     const account = await waitForDelegation(provider, stakeAddress, [
       poolId,
       poolHex,
     ]);
     checks.record(
-      "the ledger reports the pool the poll committed controlling the treasury's stake",
+      "the chain reports the wallet's stake credential registered and delegated to that pool",
       account.poolId === poolId || account.poolId === poolHex,
-      `delegation tx ${delegateHash.slice(0, 16)}...; accounts/${stakeAddress} -> ` +
-        `pool_id ${account.poolId ?? "(none)"} (expected ${poolId} / ${poolHex}); ` +
-        `controlled ${account.balance} lovelace; rewards ${account.rewards} - ` +
-        `delegation state, not accrual: rewards settle at epoch boundaries and a ` +
-        `devnet run is minutes long`,
+      `accounts/${stakeAddress} -> pool_id ${account.poolId ?? "(none)"} ` +
+        `(expected ${poolId} / ${poolHex}); controlled ${account.balance} lovelace; ` +
+        `rewards ${account.rewards} - delegation state, not accrual: ` +
+        `rewards settle at epoch boundaries`,
     );
 
-    // --- what the credential refuses ---------------------------------------
-    checks.scenario("what the stake credential refuses");
-    await refused(
-      "a zero withdrawal (the credential refuses to be anyone's withdraw-0 witness)",
-      { hash: stakeHash, purpose: "withdrawal" },
-      () => buildWith(provider, owner, [zeroWithdrawal(stake)]),
-    );
-
-    // --- and the delegation survives a spend -------------------------------
-    checks.scenario("a spend cannot move the wallet off its base address");
+    checks.scenario("a spend does not undelegate it");
+    // (a) The spend that would move the wallet off its base address - and so
+    //     shed the stake credential - must be refused by the wallet validator.
     await refused(
       "a spend whose continuation leaves the base address is refused by the wallet validator",
       { hash: walletHash, purpose: "spend" },
-      () =>
+      async () =>
         buildWith(
           provider,
           owner,
@@ -507,8 +400,10 @@ export async function runStaking(): Promise<Report> {
         ),
     );
 
+    // (b) The in-bounds spend, built by the library's own `walletSpendParts`:
+    //     its continuation is the input's address, i.e. the base address.
     const spendHash = await accepted(
-      "spend in bounds: the library's builder keeps the continuation at the input's address",
+      "spend the wallet in bounds: the library's builder keeps the continuation at the input's address",
       owner,
       walletSpendParts({
         script: wallet,
@@ -534,11 +429,11 @@ export async function runStaking(): Promise<Report> {
     checks.record(
       "the delegation survives the spend: same base address, same pool",
       walletUtxo.output.address === walletBaseAddr &&
-        afterSpend.stakeCredentialHash === stakeHash &&
+        afterSpend.stakeCredentialHash === owner.keyHash &&
         (accountAfter.poolId === poolId || accountAfter.poolId === poolHex),
       `continuation ${walletUtxo.input.txHash.slice(0, 16)}...#${walletUtxo.input.outputIndex} ` +
         `at ${walletUtxo.output.address} (payment = Script(${afterSpend.scriptHash?.slice(0, 12)}...), ` +
-        `stake credential = Script(${afterSpend.stakeCredentialHash?.slice(0, 12)}...)); ` +
+        `stake credential = Key(${afterSpend.stakeCredentialHash?.slice(0, 12)}...)); ` +
         `accounts/${stakeAddress} -> pool_id ${accountAfter.poolId ?? "(none)"}, ` +
         `controlled ${accountAfter.balance} lovelace`,
     );
