@@ -89,5 +89,39 @@ govern: _install _blueprint
 registry: _install _blueprint
     npx tsx scripts/treasury/registry.ts
 
+# The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
+# against a live poll. Stakes, proposes, accepts and votes so the tally sits at
+# the `execute` threshold, then attempts the cancel in the window the rule is
+# about: inside the cutoff (refused by our vote script), before the cutoff with
+# the poll spend the guard demands (refused by the poll validator), and before
+# the cutoff with the vote spend alone (refused by our vote script, which
+# requires the poll UTxO as an input). The run reports the finding rather than
+# asserting the intended rule: `find_proposal_input(self.inputs, ...)` and
+# `EndVotingStage`'s `lower >= voting_end` cannot both hold, so the fork's
+# `Cancel` arm admits no transaction at all. It then closes the poll with the
+# tally standing - the last-second cancel could not un-vote it. Needs a devnet
+# running (`just -f devnet/Justfile dev`). See scripts/treasury/cancel.ts.
+cancel: _install _blueprint
+    npx tsx scripts/treasury/cancel.ts
+
+# Staking - what the treasury's wallet actually does about its stake credential.
+# The pitch says idle ada in the smart_wallet stays delegated. This flow first
+# pins what is shipped: the library's address builder puts the wallet at an
+# ENTERPRISE script address (no stake credential), so the ada in it is not
+# delegated at all. It then proves the property the pitch needs, using only what
+# the contract already allows: the mint rule checks only the payment credential
+# and every later path keeps the input's address, so a wallet minted at a base
+# address stays delegated across a spend. The flow mints one at a base address
+# (stake = the owner's key), registers and delegates that credential to the pool
+# the devnet's block producer operates, spends the wallet in bounds through the
+# library's own builder, reads the delegation back, and finally proves the rule
+# that makes it structural: a spend whose continuation leaves the base address is
+# refused by the wallet validator. Rewards are not claimed (a devnet epoch is
+# ~10 minutes and rewards settle epochs later) - the delegation state is.
+# Needs a devnet running (`just -f devnet/Justfile dev`).
+# See scripts/treasury/staking.ts.
+staking: _install _blueprint
+    npx tsx scripts/treasury/staking.ts
+
 clean:
     @rm -rf node_modules dist
