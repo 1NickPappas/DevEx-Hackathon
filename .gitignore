@@ -30,6 +30,10 @@ logs/
 /off-chain/.daos.json
 /off-chain/.daos-preprod.json
 
+# A signed transaction built by `preprod-tx` (real inputs, real signatures:
+# nothing about it belongs in git).
+/off-chain/.preprod-tx.cbor
+
 # Dependencies
 node_modules/
 

@@ -160,5 +160,21 @@ serve: _install _blueprint
 preprod-setup *ARGS: _install
     npx tsx scripts/preprod/setup.ts {{ARGS}}
 
+# Prepare a transaction that spends the funding wallet's own UTxOs and pays
+# itself back, on whichever network this machine is configured for. This is the
+# preprod counterpart to the devnet flows: they brew a throwaway wallet and top
+# it up from the devnet's faucet, which cannot happen off a devnet, so this
+# instead shows the wallet's UTxOs and builds a real spend over them.
+#
+# It does NOT send anything unless you ask: the signed transaction is written to
+# `.preprod-tx.cbor` for you to submit (cardano-cli, a wallet, the Submit API).
+# The spend is the funder's own and the payback goes to the same address, so a
+# run can never move anyone else's money.
+#   just -f off-chain/Justfile preprod-tx                    # build only
+#   just -f off-chain/Justfile preprod-tx --submit           # build and send
+#   just -f off-chain/Justfile preprod-tx --amount 5000000   # ADA 5, not 1
+preprod-tx *ARGS: _install
+    npx tsx scripts/preprod/tx.ts {{ARGS}}
+
 clean:
     @rm -rf node_modules dist
