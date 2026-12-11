@@ -56,10 +56,10 @@ fn entry_datum() -> Data {
   let d: Data =
     IndexDatum {
       id: dao_id,
-      treasury: from_script(treasury_policy),
+      treasury: treasury_policy,
       proposal_policy: other_policy,
-      vote: from_script(other_policy),
-      settings: from_script(other_policy),
+      vote: other_policy,
+      settings: other_policy,
     }
   d
 }
@@ -184,10 +184,10 @@ test rejects_an_entry_with_an_empty_id() fail {
   let empty: Data =
     IndexDatum {
       id: "",
-      treasury: from_script(treasury_policy),
+      treasury: treasury_policy,
       proposal_policy: other_policy,
-      vote: from_script(other_policy),
-      settings: from_script(other_policy),
+      vote: other_policy,
+      settings: other_policy,
     }
   validate_mint(
     index_policy,
@@ -223,21 +223,6 @@ test rejects_when_the_treasury_nft_is_under_another_policy() fail {
     assets.from_asset(index_policy, tx_id, 1)
       |> assets.add(other_policy, treasury_token_name, 1)
   validate_mint(index_policy, mint_tx([seed_input()], [inline_entry(tx_id)], mint))
-}
-
-test rejects_when_the_entry_names_a_key_credential_as_its_treasury() fail {
-  let keyed: Data =
-    IndexDatum {
-      id: dao_id,
-      treasury: from_verification_key(owner),
-      proposal_policy: other_policy,
-      vote: from_script(other_policy),
-      settings: from_script(other_policy),
-    }
-  validate_mint(
-    index_policy,
-    mint_tx([seed_input()], [entry_output(tx_id, InlineDatum(keyed))], good_mint()),
-  )
 }
 
 test rejects_two_entries_each_named_after_a_spent_input() fail {

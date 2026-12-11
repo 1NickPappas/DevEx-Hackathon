@@ -60,21 +60,28 @@ use cardano/transaction.{InlineDatum, Output, Transaction}
 pub const treasury_token_name: AssetName = "treasury"
 
 /// What one entry publishes about one DAO. Every field is something a client
-/// cannot work out alone: seed-derived addresses, and the proposal policy that
-/// enumerates that DAO's proposals.
+/// cannot work out alone: seed-derived script hashes, and the proposal policy
+/// that enumerates that DAO's proposals.
+///
+/// Script hashes rather than `Address` values, deliberately: an `Address` is a
+/// constructor with two credential constructors inside it, so encoding one (and
+/// decoding it again in a browser) is hand-rolled Plutus Data on both sides,
+/// while a hash is a byte string. The client rebuilds whatever address form it
+/// needs - and can sidestep it entirely by enumerating the treasury NFT
+/// (`/assets/{treasury}{treasury NFT}/addresses` yields the treasury address).
 pub type IndexDatum {
-  /// The DAO's identifier, as the deployment service names it.
+  /// A display label for the DAO. Non-empty: an entry must be identifiable.
   id: ByteArray,
-  /// The treasury's script address - the wallet whose datum carries the bounds
-  /// and the current epoch state.
-  treasury: Address,
+  /// The treasury wallet's script hash. **Verified** by rule 4 below: the
+  /// transaction must mint the treasury NFT under exactly this policy.
+  treasury: PolicyId,
   /// The proposal validator's hash. Proposals each mint an NFT under it, so
   /// given this, every proposal the DAO has ever made is enumerable by policy.
   proposal_policy: PolicyId,
-  /// The vote validator's script address, where vote UTxOs live.
-  vote: Address,
-  /// The settings instance's script address.
-  settings: Address,
+  /// The vote validator's script hash, where vote UTxOs live.
+  vote: PolicyId,
+  /// The settings instance's script hash.
+  settings: PolicyId,
 }
 
 /// Validate the mint of one directory entry.
@@ -100,20 +107,15 @@ pub fn validate_mint(policy: PolicyId, self: Transaction) -> Bool {
       ..
     } = entry
 
-  expect
-    IndexDatum {
-      id,
-      treasury: Address { payment_credential: Script(treasury_policy), .. },
-      ..
-    } = raw
+  expect IndexDatum { id, treasury, .. } = raw
 
   and {
     quantity == 1,
     from_input,
     entry_script == policy,
     id != "",
-    // (4) the treasury NFT is minted under the policy the entry names.
-    mints_treasury_nft_for(mint, treasury_policy),
+    // (4) the treasury NFT is minted under exactly the policy the entry names.
+    mints_treasury_nft_for(mint, treasury),
   }
 }
 
