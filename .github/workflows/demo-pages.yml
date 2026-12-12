@@ -64,7 +64,14 @@ jobs:
         env:
           VITE_BLOCKFROST_URL: ${{ secrets.VITE_BLOCKFROST_URL }}
           VITE_BLOCKFROST_KEY: ${{ secrets.VITE_BLOCKFROST_KEY }}
-        run: node scripts/build-preprod.mjs --base "/${{ github.event.repository.name }}/"
+          run: node scripts/build-preprod.mjs --base "/${{ github.event.repository.name }}/"
+      # A project page serves no fallback of its own, so a deep link - a DAO at
+      # `/dao/<id>`, a docs page - would 404 on a refresh or a shared link. Pages
+      # serves `404.html` for an unknown path, and a copy of the SPA's index
+      # makes any path boot the app.
+      - name: Give the SPA a fallback (deep links survive a refresh)
+        working-directory: ui
+        run: cp dist/index.html dist/404.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
