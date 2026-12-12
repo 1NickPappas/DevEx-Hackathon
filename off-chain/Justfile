@@ -148,6 +148,23 @@ venue-fund: _install _blueprint
 venue-order: _install _blueprint
     npx tsx scripts/venue/order.ts
 
+# The venue flow's sixth stage: **the treasury withdraws from the pool** - the
+# order half of the exit, and the mirror of `venue-order`. It submits
+# `Order::Withdrawal` (the third alternative of `Order`, where `Deposit` is 2)
+# with `destination = Fixed { adapter, InlineDatum(Void) }` and the LP as the
+# amount, paying the order script the **position's whole value**: the position is
+# spent *through the adapter*, never the wallet, so the wallet's caps and the
+# service fee play no part, and the delegate that guards it admits no key-address
+# output. It registers the delegate's reward account first (a legacy
+# certificate; the adapter only runs while its registered delegate's withdraw-0
+# is present), reads the registry entry off the chain, and proves beside the
+# accept that the same spend aimed at a script that is not an allow-listed venue
+# is refused, attributed to the delegate. Needs `venue`, `venue-register` (the
+# adapter -> delegate entry), and a position at the adapter (`venue-order` +
+# `venue-scoop`). See scripts/venue/order.ts (`--withdrawal`).
+venue-withdraw: _install _blueprint
+    npx tsx scripts/venue/order.ts --withdrawal
+
 # Register the venue's delegate in the **treasury's own** upgradeability registry.
 # The adapter is a forced forwarder: it only spends its position when the
 # registry's map names the adapter's hash with the delegate's hash as its value,
@@ -175,16 +192,19 @@ venue-pool: _install _blueprint
 # at the adapter - labelled - as the treasury's position. The pool's own rules
 # decide it, including the fee and the LP the deposit earns. Needs `venue`,
 # `venue-fund`, `venue-pool` and `venue-order`. See scripts/venue/scoop.ts.
-#
-# Known gap: the pool's own spend still refuses the scoop, in its order fold.
-# Every rule before it is satisfied - the redeemer (`PoolScoop` is constructor
-# 0), the deposit arithmetic, the escrow's `Datum::InlineDatum` (constructor 2
-# of `cardano/transaction/Datum`) and the pool output being `head(outputs)`.
-# What is left is MeshJS: the tx its evaluator sees carries only the output
-# still pending when the body was assembled, so the fold gets one output where
-# it wants the pool output *and* the escrow.
 venue-scoop: _install _blueprint
     npx tsx scripts/venue/scoop.ts
+
+# The exit's fold: the same scooper processes the treasury's **withdrawal** order
+# against the pool. The venue's `lib/calculation/withdrawal.ak` decides it - the
+# LP is burned (`mint` of `-amount`), the pool is left at
+# `reserve - withdrawn * reserve / circulating`, and the pair is paid to the
+# adapter, the destination the order named. It is selected by kind and by the
+# out-ref `venue-withdraw` recorded, because both order halves pay the same
+# script. Needs a devnet, the deployment and a submitted withdrawal order
+# (`venue-withdraw`). See scripts/venue/scoop.ts (`--withdrawal`).
+venue-scoop-withdrawal: _install _blueprint
+    npx tsx scripts/venue/scoop.ts --withdrawal
 
 # The venue flow's last stage: **the treasury redeems its position**. The
 # position parked at the adapter is spent *through the adapter* - a forced

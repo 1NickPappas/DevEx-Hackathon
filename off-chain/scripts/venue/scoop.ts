@@ -33,6 +33,30 @@
  *
  * Run: `just -f off-chain/Justfile venue-scoop` (needs `venue`, `venue-fund`,
  * `venue-pool` and `venue-order`).
+ *
+ * **Folding a withdrawal** (`--withdrawal`, `just -f off-chain/Justfile
+ * venue-scoop-withdrawal`) is the same transaction with the opposite trade: the
+ * order is `Order::Withdrawal` (the third alternative of `Order`, where
+ * `Deposit` is 2, `lib/types/order.ak`) and the venue's own
+ * `lib/calculation/withdrawal.ak` decides it -
+ *
+ *   - `withdrawn = min(amount, the LP the order holds)` and the pair is
+ *     `withdrawn * reserve / circulating` for each reserve;
+ *   - the pool's mint moves `final_lp - circulating_lp`, i.e. **burns** the LP,
+ *     and `minted_correct_pool_tokens` compares that against the datum;
+ *   - the destination (the order's `Fixed { adapter, InlineDatum(Void) }`)
+ *     receives the order's own value, less the LP and the protocol fee, plus the
+ *     pair - an equality the venue checks, not a target: the fee comes out of
+ *     the order's ADA, so the order has to carry ADA as well as LP;
+ *   - the pool's output must still be `head(transaction.outputs)` (the fold is
+ *     handed `list.drop(outputs, 1)`) and the withdrawal still needs the pool's
+ *     reward account registered - a *legacy* certificate, since `pool_stake`'s
+ *     handler accepts `Withdrawing` and nothing else, so a Conway `RegCert`
+ *     (which would need that script as its own witness) is not an option.
+ *
+ * A withdrawal order is selected by kind, and by the out-ref the withdrawal
+ * stage recorded: both halves of `venue-order` pay this one script, so an older
+ * escrowed deposit would otherwise be folded first.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,6 +66,7 @@ import {
   applyParamsToScript,
   certificate,
   customNetwork,
+  type Data,
   deserializeDatum,
   mConStr0,
   mConStr1,
@@ -61,6 +86,7 @@ import {
   makeProvider,
   newTxBuilder,
   NETWORK_ID,
+  scriptOutputOf,
   spendableUtxos,
   type YaciProvider,
 } from "../lib/devnet.js";
@@ -83,6 +109,26 @@ interface PoolState {
   a: bigint;
   b: bigint;
   liq: bigint;
+}
+
+/**
+ * What one order asks of the pool, and what it therefore obliges the scoop to
+ * produce. The two orders the venue's pools trade against this harness are a
+ * `Deposit` and a `Withdrawal`; both are folded by the same transaction shape,
+ * and differ only in what the destination receives and which way the LP moves.
+ */
+interface Fold {
+  kind: "deposit" | "withdrawal";
+  /** What the destination output must hold, exactly - the venue compares it. */
+  take: { lovelace: bigint; units: bigint; lp: bigint };
+  /** The pool after the order. */
+  next: PoolState;
+  /** What the pool's mint moves: the LP issued, or the LP burned (negative). */
+  mintedLp: bigint;
+  /** The destination's inline datum payload: a position label, or `Void`. */
+  escrowDatum: Data;
+  /** The `opened_at` a deposit's position label carried, for the record. */
+  openedAt?: number;
 }
 
 /**
@@ -124,6 +170,77 @@ function doDeposit(
   };
 }
 
+/**
+ * The venue's withdrawal arithmetic, as `lib/calculation/withdrawal.ak` actually
+ * runs it: the LP burned buys the same fraction of each reserve
+ * (`withdrawn * reserve / circulating`, multiplied before dividing so the
+ * precision loss is the venue's own), and what the destination receives is the
+ * order's value with the LP removed, the protocol fee taken and the pair added.
+ *
+ * The venue compares the destination output's value against that sum, so the
+ * take is not a target to aim at - it is an equality to produce. The `amount`
+ * in the datum is an at-most: the venue burns `min(amount, what the order
+ * holds)`, which is why the treasury can offer the position's whole holding.
+ */
+function doWithdrawal(
+  requestedLp: bigint,
+  order: { lovelace: bigint; units: bigint; lp: bigint },
+  pool: PoolState,
+  fee: bigint,
+): {
+  burned: bigint;
+  pair: { a: bigint; b: bigint };
+  take: { lovelace: bigint; units: bigint; lp: bigint };
+  next: PoolState;
+} {
+  const burned = requestedLp < order.lp ? requestedLp : order.lp;
+  const a = (burned * pool.a) / pool.liq;
+  const b = (burned * pool.b) / pool.liq;
+  return {
+    burned,
+    pair: { a, b },
+    take: { lovelace: order.lovelace - fee + a, units: order.units + b, lp: order.lp - burned },
+    next: { a: pool.a - a, b: pool.b - b, liq: pool.liq - burned },
+  };
+}
+
+/**
+ * The pool's own UTxO, as the chain holds it now.
+ *
+ * A fold **moves** the pool output - the venue's rules make the pool output the
+ * transaction's first output - so the out-ref a deploy recorded goes stale the
+ * moment the first scoop lands. The record is refreshed after every fold (see
+ * the writes at the end of `runVenueScoop`), and this read still falls back to
+ * the chain: the pool's address is searched for the UTxO carrying the pool's
+ * NFT *and* its own identifier in the datum, which is how the venue identifies
+ * a pool's state for itself. Without the fallback, the second fold of an exit -
+ * the withdrawal's - would read a spent out-ref.
+ */
+async function findPoolUtxo(
+  provider: YaciProvider,
+  record: { pool: { address: string; hash: string; nftName: string; identifier: string; utxo: OutRef } },
+): Promise<UTxO> {
+  const atPool = await provider.fetchAddressUTxOs(record.pool.address);
+  const recorded = atPool.find(
+    (utxo) =>
+      outRefKey(utxo) ===
+      `${record.pool.utxo.txHash.toLowerCase()}#${record.pool.utxo.outputIndex}`,
+  );
+  if (recorded !== undefined) return recorded;
+  const nftUnit = `${record.pool.hash}${record.pool.nftName}`;
+  const found = atPool.find(
+    (utxo) =>
+      utxo.output.amount.some((asset) => asset.unit === nftUnit && asset.quantity === "1") &&
+      utxo.output.plutusData !== undefined &&
+      hex(node(deserializeDatum<Plutus>(utxo.output.plutusData).fields?.[0])) ===
+        record.pool.identifier.toLowerCase(),
+  );
+  if (found === undefined) {
+    throw new Error(`the pool UTxO is not on-chain at ${record.pool.address}`);
+  }
+  return found;
+}
+
 function readRecord(): {
   settings: {
     policy: string;
@@ -144,26 +261,58 @@ function readRecord(): {
   poolStake: { hash: string };
   order: { hash: string; address: string };
   adapter: { hash: string; address: string };
+  treasury: { walletAddress: string; walletHash: string };
+  /** What `venue-order --withdrawal` left at the order script, if anything. */
+  withdrawalOrder?: {
+    tx: string;
+    utxo: { txHash: string; outputIndex: number };
+    amount: string;
+    lpUnit: string;
+    destination: string;
+  };
 } {
   if (!existsSync(RECORD)) throw new Error(`no deployment record at ${RECORD}: run \`venue\` first`);
   return JSON.parse(readFileSync(RECORD, "utf8"));
 }
 
 /**
- * The first order waiting at the order script.
+ * The order this scoop folds, out of the ones waiting at the order script.
  *
  * Only the orders this transaction *spends* are counted by the pool
  * (`count_orders` runs over the transaction's inputs), so processing one is
- * legitimate and the rest stay escrowed. `venue-order` is re-runnable, so
- * several may be waiting; the oldest by out-ref is the one taken.
+ * legitimate and the rest stay escrowed. `venue-order` is re-runnable and both
+ * of its halves pay this same script, so orders of different kinds can be
+ * waiting at once: with no kind asked for the oldest by out-ref is taken, which
+ * is what the deposit half has always done. A fold that asks for one kind takes
+ * the oldest of *that* kind, preferring the exact out-ref the withdrawal stage
+ * recorded - an older deposit still escrowed would otherwise be folded first,
+ * which is a different transaction than the caller asked for.
  */
-function findOrder(utxos: UTxO[]): UTxO {
-  const orders = utxos
-    .filter((utxo) => utxo.output.plutusData !== undefined)
+function findOrder(
+  utxos: UTxO[],
+  p: { kind?: "deposit" | "withdrawal"; recorded?: string },
+): UTxO {
+  const candidates = utxos
+    .filter(
+      (utxo) =>
+        utxo.output.plutusData !== undefined && (p.kind === undefined || orderKind(utxo) === p.kind),
+    )
     .sort((left, right) => (sortsBefore(left.input, right.input) ? -1 : 1));
-  const order = orders[0];
-  if (order === undefined) throw new Error("no order is waiting at the venue's order script");
+  const order = candidates.find((utxo) => outRefKey(utxo) === p.recorded) ?? candidates[0];
+  if (order === undefined) {
+    throw new Error(
+      `no ${p.kind === undefined ? "" : `${p.kind} `}order is waiting at the venue's order script`,
+    );
+  }
   return order;
+}
+
+/** Which `Order` alternative an order UTxO's datum carries: 2 deposit, 3 withdrawal. */
+function orderKind(utxo: UTxO): "deposit" | "withdrawal" | "other" {
+  const alternative = alt(node(deserializeDatum<Plutus>(utxo.output.plutusData ?? "").fields?.[4]));
+  if (alternative === 2) return "deposit";
+  if (alternative === 3) return "withdrawal";
+  return "other";
 }
 
 function bigintReplacer(_key: string, value: unknown): unknown {
@@ -244,7 +393,7 @@ async function registerPoolStake(
   }
 }
 
-export async function runVenueScoop(): Promise<Report> {
+export async function runVenueScoop(options?: { fold?: "deposit" | "withdrawal" }): Promise<Report> {
   const checks = new Checks();
   const log = (line: string) => console.log(line);
 
@@ -299,11 +448,14 @@ export async function runVenueScoop(): Promise<Report> {
 
     // ----- what the chain holds ------------------------------------------
     checks.scenario("the state the scoop consumes");
-    const poolUtxo = (await provider.fetchAddressUTxOs(record.pool.address)).find(
-      (utxo) => outRefKey(utxo) === `${record.pool.utxo.txHash.toLowerCase()}#${record.pool.utxo.outputIndex}`,
-    );
-    if (poolUtxo === undefined) throw new Error("the pool UTxO is not on-chain");
-    const orderUtxo = findOrder(await provider.fetchAddressUTxOs(record.order.address));
+    const poolUtxo = await findPoolUtxo(provider, record);
+    const orderUtxo = findOrder(await provider.fetchAddressUTxOs(record.order.address), {
+      kind: options?.fold,
+      recorded:
+        options?.fold === "withdrawal" && record.withdrawalOrder !== undefined
+          ? refKey(record.withdrawalOrder.utxo)
+          : undefined,
+    });
     const settingsUtxo = (await provider.fetchAddressUTxOs(record.settings.address)).find(
       (utxo) => outRefKey(utxo) === `${record.settings.utxo.txHash.toLowerCase()}#${record.settings.utxo.outputIndex}`,
     );
@@ -335,19 +487,16 @@ export async function runVenueScoop(): Promise<Report> {
     const order = deserializeDatum<Plutus>(orderUtxo.output.plutusData ?? "");
     const orderFields = order.fields ?? [];
     const details = node(orderFields[4]);
-    if (alt(details) !== 2) {
-      throw new Error(`the order is not a Deposit (alternative ${alt(details)})`);
-    }
-    const entries = node(details.fields?.[0]).list ?? [];
-    const [offerALeg, offerBLeg] = entries.map((entry) => node(entry).list ?? []);
-    const offerA = num(offerALeg?.[2]);
-    const offerB = num(offerBLeg?.[2]);
-    // destination = fields[3] :: Datum::InlineDatum(PositionDatum); the label's
-    // `opened_at` is the position's fourth field.
-    // destination = fields[3] :: Fixed { address, datum }; the datum is the
-    // `Datum::InlineDatum` wrapper the venue's own `do_deposit` compares the
-    // escrow output against byte for byte, so it has to be rebuilt exactly.
-    const openedAt = Number(num(node(node(node(node(orderFields[3]).fields?.[1]).fields?.[0]).fields?.[3])));
+    const orderLovelace = BigInt(
+      orderUtxo.output.amount.find((asset) => asset.unit === "lovelace")?.quantity ?? "0",
+    );
+    const orderUnits = BigInt(
+      orderUtxo.output.amount.find((asset) => asset.unit === assetBUnit)?.quantity ?? "0",
+    );
+    const lpUnit = `${poolHash}${record.pool.lpName}`;
+    const orderLp = BigInt(
+      orderUtxo.output.amount.find((asset) => asset.unit === lpUnit)?.quantity ?? "0",
+    );
 
     // The venue insists the whole validity range sits after the pool's
     // `market_open` (`interval.is_entirely_after`), and an unbounded lower
@@ -363,28 +512,100 @@ export async function runVenueScoop(): Promise<Report> {
     const orderCount = 1n;
     const amortizedBaseFee = (baseFee + orderCount - 1n) / orderCount;
     const totalProtocolFees = (amortizedBaseFee + simpleFee) * orderCount;
-    const orderLovelace = BigInt(
-      orderUtxo.output.amount.find((asset) => asset.unit === "lovelace")?.quantity ?? "0",
-    );
-    const orderUnits = BigInt(
-      orderUtxo.output.amount.find((asset) => asset.unit === assetBUnit)?.quantity ?? "0",
-    );
-    const { take, next } = doDeposit(
-      offerA,
-      offerB,
-      orderLovelace,
-      orderUnits,
-      pool,
-      amortizedBaseFee + simpleFee,
-    );
+    const fee = amortizedBaseFee + simpleFee;
 
     checks.pass(
       "the pool, the order and the settings are readable",
       `reserves ${pool.a} + ${pool.b}, circulating ${pool.liq}, fees ${protocolFees}`,
     );
-    checks.pass(
-      "the treasury's offer becomes LP at the venue's own ratio",
-      `${offerA} + ${offerB} in, ${take.liq} LP out, ${take.b} of asset B refunded`,
+
+    // `destination = fields[3] :: Fixed { address, datum }`: the datum *option*
+    // is what the venue compares against the escrow output, byte for byte. On a
+    // deposit it is the position label the treasury's own module reads; on a
+    // withdrawal it is `InlineDatum(Void)`, because the pair is not a position.
+    const destination = node(orderFields[3]);
+    const destinationDatum = node(destination.fields?.[1]);
+    const destinationCredential = node(node(destination.fields?.[0]).fields?.[0]);
+
+    let folded: Fold;
+    if (alt(details) === 2) {
+      const entries = node(details.fields?.[0]).list ?? [];
+      const [offerALeg, offerBLeg] = entries.map((entry) => node(entry).list ?? []);
+      const offerA = num(offerALeg?.[2]);
+      const offerB = num(offerBLeg?.[2]);
+      // The label's `opened_at` is the position's fourth field, and it is
+      // copied through unchanged: the venue compares the payload it was told.
+      const positionLabel = node(destinationDatum.fields?.[0]);
+      const openedAt = Number(num(node(positionLabel.fields?.[3])));
+      const { take, next } = doDeposit(offerA, offerB, orderLovelace, orderUnits, pool, fee);
+      folded = {
+        kind: "deposit",
+        take: { lovelace: take.a, units: take.b, lp: take.liq },
+        next,
+        mintedLp: take.liq,
+        // `PositionDatum { venue, position, kind, opened_at }` - the payload the
+        // ledger stores inline, so the payload itself is the bare record.
+        escrowDatum: mConStr0([record.order.hash, record.pool.hash, mConStr0([]), openedAt]),
+        openedAt,
+      };
+      checks.pass(
+        "the treasury's offer becomes LP at the venue's own ratio",
+        `${offerA} + ${offerB} in, ${take.liq} LP out, ${take.b} of asset B refunded`,
+      );
+    } else if (alt(details) === 3) {
+      // `Order::Withdrawal { amount }` - the third alternative of `Order`, where
+      // `Deposit` is 2 - and the amount is a `SingletonValue`: a bare
+      // `(policy, name, quantity)` triple, and an at-most (the venue burns
+      // `min(amount, what the order holds)`).
+      const [policyLeg, nameLeg, amountLeg] = node(details.fields?.[0]).list ?? [];
+      const offeredUnit = hex(policyLeg) + hex(nameLeg);
+      if (offeredUnit.toLowerCase() !== lpUnit.toLowerCase()) {
+        throw new Error(
+          `the withdrawal offers ${offeredUnit}, and this pool's LP is ${lpUnit}: ` +
+            `the venue's own do_withdrawal refuses a foreign position`,
+        );
+      }
+      const { burned, pair, take, next } = doWithdrawal(
+        num(amountLeg),
+        { lovelace: orderLovelace, units: orderUnits, lp: orderLp },
+        pool,
+        fee,
+      );
+      folded = {
+        kind: "withdrawal",
+        take,
+        next,
+        // The pool's mint moves `final_lp - circulating_lp`, i.e. the burn.
+        mintedLp: -burned,
+        // `Datum::InlineDatum(Void)`: a withdrawal pays the pair back, so
+        // nothing needs a label - and Void's payload is the no-fields
+        // constructor.
+        escrowDatum: mConStr0([]),
+      };
+      checks.pass(
+        "the treasury's LP buys back its share of the reserves at the venue's own ratio",
+        `${burned} LP of ${orderLp} burned, ${pair.a} + ${pair.b} withdrawn, ` +
+          `the destination keeps ${take.lovelace} ADA + ${take.units} units`,
+      );
+    } else {
+      throw new Error(
+        `the order is neither a Deposit (2) nor a Withdrawal (3): alternative ${alt(details)}`,
+      );
+    }
+    checks.record(
+      "the order's destination is the treasury's adapter, inline-datumed as this order promises",
+      alt(destinationCredential) === 1 &&
+        hex(destinationCredential.fields?.[0]).toLowerCase() ===
+          record.adapter.hash.toLowerCase() &&
+        alt(destinationDatum) === 2 &&
+        (folded.kind === "withdrawal"
+          ? alt(node(destinationDatum.fields?.[0])) === 0
+          : true),
+      `credential ${hex(destinationCredential.fields?.[0])} vs adapter ` +
+        `${record.adapter.hash}; datum option ${alt(destinationDatum)}` +
+        (folded.kind === "withdrawal"
+          ? `(${alt(node(destinationDatum.fields?.[0]))} = Void)`
+          : "(PositionDatum)"),
     );
 
     // ----- the inputs, in the ledger's order ------------------------------
@@ -423,28 +644,22 @@ export async function runVenueScoop(): Promise<Report> {
   const scoopRedeemer = mConStr0([0, 0, inputOrder]);
     // Rebuilt rather than re-serialised: the decoded shape is cardano-sdk's, and
     // the builder takes its own.
+    // The pool's own datum after the fold: the same identifier, assets and
+    // fees, with the reserve and circulating-LP fields the fold computed. The
+    // pool reads `circulating_lp` back off this and requires it to equal the
+    // fold's own outcome, which is what keeps the LP and the reserves in step.
     const newPoolDatum = mConStr0([
       identifier,
       [
         [hex(adaLeg[0]), hex(adaLeg[1])],
         [assetBPolicy, assetBName],
       ],
-      Number(next.liq),
+      Number(folded.next.liq),
       Number(num(poolFields[3])),
       Number(num(poolFields[4])),
       mConStr1([]),
       Number(num(poolFields[6])),
       Number(protocolFees + totalProtocolFees),
-    ]);
-    // `PositionDatum { venue, position, kind, opened_at }` - the payload the
-    // ledger stores inline. The pool compares the *datum option* against the
-    // order's (`cardano/transaction/Datum::InlineDatum`, constructor 2), so
-    // the payload itself must be the bare record.
-    const positionDatum = mConStr0([
-      record.order.hash,
-      record.pool.hash,
-      mConStr0([]),
-      openedAt,
     ]);
 
     // ----- the scoop ------------------------------------------------------
@@ -463,19 +678,26 @@ export async function runVenueScoop(): Promise<Report> {
     const rewardAddress = serializeRewardAddress(stakeHash, true, NETWORK_ID);
 
     const poolValue: Asset[] = [
-      { unit: "lovelace", quantity: (next.a + protocolFees + totalProtocolFees).toString() },
-      { unit: assetBUnit, quantity: next.b.toString() },
+      {
+        unit: "lovelace",
+        quantity: (folded.next.a + protocolFees + totalProtocolFees).toString(),
+      },
+      { unit: assetBUnit, quantity: folded.next.b.toString() },
       { unit: `${poolHash}${record.pool.nftName}`, quantity: "1" },
     ];
+    // The destination's value is not a target, it is an equality the venue
+    // checks: the order's own value, plus the pair, less the LP and the fee.
     const escrowValue: Asset[] = [
       {
         unit: "lovelace",
-        quantity: take.a.toString(),
+        quantity: folded.take.lovelace.toString(),
       },
     ];
-    if (take.b > 0n) escrowValue.push({ unit: assetBUnit, quantity: take.b.toString() });
-    if (take.liq > 0n) {
-      escrowValue.push({ unit: `${poolHash}${record.pool.lpName}`, quantity: take.liq.toString() });
+    if (folded.take.units > 0n) {
+      escrowValue.push({ unit: assetBUnit, quantity: folded.take.units.toString() });
+    }
+    if (folded.take.lp > 0n) {
+      escrowValue.push({ unit: lpUnit, quantity: folded.take.lp.toString() });
     }
 
     const txHash = await landTx(
@@ -511,7 +733,10 @@ export async function runVenueScoop(): Promise<Report> {
           // signatories from the body, so the key has to be declared here.
           .requiredSignerHash(treasuryAdmin)
           .mintPlutusScriptV3()
-          .mint(take.liq.toString(), poolHash, record.pool.lpName)
+          // A deposit issues LP; a withdrawal burns the same amount, so the
+          // pool's `minted_correct_pool_tokens` sees exactly
+          // `final_lp - circulating_lp` either way.
+          .mint(folded.mintedLp.toString(), poolHash, record.pool.lpName)
           .mintReferenceTxInRedeemerValue(mConStr0([identifier]))
           .mintTxInReference(poolRef.txHash, poolRef.outputIndex, scriptSize, poolHash)
         // Order matters, and the venue says so itself: `find_pool_output`
@@ -524,7 +749,7 @@ export async function runVenueScoop(): Promise<Report> {
         .txOut(record.pool.address, poolValue)
         .txOutInlineDatumValue(newPoolDatum)
         .txOut(record.adapter.address, escrowValue)
-        .txOutInlineDatumValue(positionDatum)
+        .txOutInlineDatumValue(folded.escrowDatum)
         // The venue's `pool_stake` pays its treasury on every withdrawal it
         // triggers - this withdraw-0 included: it finds the first output at the
         // settings' address and requires its datum to be `Void`. The amount is
@@ -559,60 +784,165 @@ export async function runVenueScoop(): Promise<Report> {
     checks.pass("the scoop landed", `tx ${txHash.slice(0, 16)}...`);
 
     // ----- what the treasury now holds ------------------------------------
-    checks.scenario("the treasury's position");
     const atAdapter = await provider.fetchAddressUTxOs(record.adapter.address);
+    const destinationOutput = atAdapter.find((utxo) => utxo.input.txHash === txHash);
+    const poolAfter = await scriptOutputOf(provider, txHash, record.pool.address);
+
     const position = atAdapter.find((utxo) =>
       utxo.output.amount.some((asset) => asset.unit === `${poolHash}${record.pool.lpName}`),
     );
-    if (position === undefined) {
-      checks.fail("the LP reached the adapter", `no UTxO at ${record.adapter.address.slice(0, 20)}... carries ${poolHash.slice(0, 8)} LP`);
+
+    if (folded.kind === "deposit") {
+      checks.scenario("the treasury's position");
+      if (position === undefined) {
+        checks.fail("the LP reached the adapter", `no UTxO at ${record.adapter.address.slice(0, 20)}... carries ${poolHash.slice(0, 8)} LP`);
+      } else {
+        const held = position.output.amount.find((asset) => asset.unit === `${poolHash}${record.pool.lpName}`);
+        checks.pass(
+          "the LP reached the adapter, labelled",
+          `${held?.quantity} LP of pool ${identifier.slice(0, 12)}... at ${record.adapter.address.slice(0, 20)}...`,
+        );
+        const datum = JSON.stringify(
+          deserializeDatum(position.output.plutusData ?? ""),
+          bigintReplacer,
+        );
+        checks.record(
+          "the position carries the label the treasury's own module reads",
+          datum.includes(record.order.hash),
+          `datum ${(position.output.plutusData ?? "").length / 2} bytes`,
+        );
+      }
     } else {
-      const held = position.output.amount.find((asset) => asset.unit === `${poolHash}${record.pool.lpName}`);
-      checks.pass(
-        "the LP reached the adapter, labelled",
-        `${held?.quantity} LP of pool ${identifier.slice(0, 12)}... at ${record.adapter.address.slice(0, 20)}...`,
+      // ----- the pair the treasury asked for -------------------------------
+      checks.scenario("the pair the treasury withdrew");
+      const paidLovelace = BigInt(
+        destinationOutput?.output.amount.find((asset) => asset.unit === "lovelace")?.quantity ?? "0",
       );
-      const datum = JSON.stringify(
-        deserializeDatum(position.output.plutusData ?? ""),
-        bigintReplacer,
+      const paidUnits = BigInt(
+        destinationOutput?.output.amount.find((asset) => asset.unit === assetBUnit)?.quantity ?? "0",
+      );
+      const paidLp = BigInt(
+        destinationOutput?.output.amount.find((asset) => asset.unit === lpUnit)?.quantity ?? "0",
       );
       checks.record(
-        "the position carries the label the treasury's own module reads",
-        datum.includes(record.order.hash),
-        `datum ${(position.output.plutusData ?? "").length / 2} bytes`,
+        "the withdrawn pair reached the treasury's own adapter",
+        destinationOutput !== undefined &&
+          paidLovelace === folded.take.lovelace &&
+          paidUnits === folded.take.units &&
+          paidLp === 0n,
+        destinationOutput === undefined
+          ? `nothing from ${txHash.slice(0, 16)}... sits at ${record.adapter.address.slice(0, 24)}...`
+          : `${paidLovelace} lovelace + ${paidUnits} units of ${assetBUnit.slice(0, 16)}... at ` +
+            `${record.adapter.address.slice(0, 24)}... (no LP: the position is closed, and the ` +
+            `treasury's custody address is the adapter)`,
+      );
+      const paidDatum =
+        destinationOutput?.output.plutusData === undefined
+          ? undefined
+          : deserializeDatum<Plutus>(destinationOutput.output.plutusData);
+      checks.record(
+        "the pair's output carries the Void datum the order named",
+        paidDatum !== undefined && alt(paidDatum) === 0 && (paidDatum.fields ?? []).length === 0,
+        paidDatum === undefined
+          ? "no inline datum on the destination output"
+          : `datum alternative ${alt(paidDatum)} - the venue compares this against the order's`,
       );
     }
 
-    const poolAfter = (await provider.fetchAddressUTxOs(record.pool.address)).find(
-      (utxo) => utxo.input.txHash === txHash,
-    );
-    if (poolAfter !== undefined) {
+    if (poolAfter !== undefined && folded.kind === "deposit") {
       checks.pass(
         "the pool kept the deposit and its NFT",
         `${poolAfter.output.amount.map((asset) => `${asset.quantity} ${asset.unit.slice(0, 8)}`).join(", ")}`,
       );
     }
+    if (poolAfter === undefined) {
+      checks.record(
+        "the pool output is on-chain",
+        false,
+        `the transaction ${txHash.slice(0, 16)}... has no output at ${record.pool.address}`,
+      );
+    } else if (folded.kind === "withdrawal") {
+      // Read the reserves exactly the way the fold read them: the tradable
+      // lovelace reserve is the pool's lovelace minus the protocol fees it
+      // carries, and the circulating LP is the datum's own field.
+      const afterFields = deserializeDatum<Plutus>(poolAfter.output.plutusData ?? "").fields ?? [];
+      const afterFees = num(afterFields[7]);
+      const afterA =
+        BigInt(poolAfter.output.amount.find((asset) => asset.unit === "lovelace")?.quantity ?? "0") -
+        afterFees;
+      const afterB = BigInt(
+        poolAfter.output.amount.find((asset) => asset.unit === assetBUnit)?.quantity ?? "0",
+      );
+      const afterLiq = num(afterFields[2]);
+      checks.record(
+        "the pool's reserves moved by exactly the withdrawn share",
+        afterA === folded.next.a && afterB === folded.next.b && afterLiq === folded.next.liq,
+        `${pool.a} + ${pool.b} / ${pool.liq} LP -> ${afterA} + ${afterB} / ${afterLiq} LP ` +
+          `(withdrew ${pool.a - folded.next.a} + ${pool.b - folded.next.b} for ` +
+          `${pool.liq - folded.next.liq} LP burned, protocol fees ${protocolFees} -> ${afterFees})`,
+      );
+    }
 
-    writeFileSync(
-      RECORD,
-      `${JSON.stringify(
-        {
-          ...record,
-          position: {
-            utxo: position?.input ?? null,
-            lp: take.liq.toString(),
-            poolIdentifier: identifier,
-            poolHash,
-            lpName: record.pool.lpName,
-            venue: record.order.hash,
-            openedAt,
+    if (folded.kind === "deposit") {
+      writeFileSync(
+        RECORD,
+        `${JSON.stringify(
+          {
+            ...record,
+            // A fold moves the pool output; the record follows it, so the next
+            // fold reads a live out-ref instead of the one this fold consumed.
+            pool: { ...record.pool, utxo: (poolAfter ?? poolUtxo).input },
+            position: {
+              utxo: position?.input ?? null,
+              lp: folded.take.lp.toString(),
+              poolIdentifier: identifier,
+              poolHash,
+              lpName: record.pool.lpName,
+              venue: record.order.hash,
+              openedAt: folded.openedAt,
+            },
           },
-        },
-        bigintReplacer,
-        2,
-      )}\n`,
-    );
-    checks.pass("the position is recorded", RECORD.replace(process.cwd(), "."));
+          bigintReplacer,
+          2,
+        )}\n`,
+      );
+      checks.pass("the position is recorded", RECORD.replace(process.cwd(), "."));
+    } else {
+      writeFileSync(
+        RECORD,
+        `${JSON.stringify(
+          {
+            ...record,
+            pool: { ...record.pool, utxo: (poolAfter ?? poolUtxo).input },
+            withdrawal: {
+              tx: txHash,
+              order: orderUtxo.input,
+              burnedLp: (pool.liq - folded.next.liq).toString(),
+              pair: {
+                lovelace: (pool.a - folded.next.a).toString(),
+                units: (pool.b - folded.next.b).toString(),
+              },
+              destination: {
+                address: record.adapter.address,
+                lovelace: folded.take.lovelace.toString(),
+                units: folded.take.units.toString(),
+                lp: folded.take.lp.toString(),
+              },
+              poolBefore: { a: pool.a.toString(), b: pool.b.toString(), liq: pool.liq.toString() },
+              poolAfter: {
+                a: folded.next.a.toString(),
+                b: folded.next.b.toString(),
+                liq: folded.next.liq.toString(),
+              },
+              at: new Date(now).toISOString(),
+            },
+          },
+          bigintReplacer,
+          2,
+        )}\n`,
+      );
+      checks.pass("the withdrawal is recorded", RECORD.replace(process.cwd(), "."));
+    }
   } catch (err) {
     return { flow: "venue-scoop", checks: checks.checks, error: describeError(err) };
   }
@@ -620,7 +950,12 @@ export async function runVenueScoop(): Promise<Report> {
 }
 
 async function main(): Promise<void> {
-  const report = await runVenueScoop();
+  // One scooper, two orders: with no flag it folds the oldest order waiting at
+  // the order script (the deposit path, unchanged), and `--withdrawal` folds the
+  // withdrawal the treasury submitted, by the out-ref that stage recorded.
+  const report = await runVenueScoop(
+    process.argv.includes("--withdrawal") ? { fold: "withdrawal" } : undefined,
+  );
   printReport(report);
   const { failed } = counts(report);
   if (report.error !== undefined || failed > 0) process.exit(1);

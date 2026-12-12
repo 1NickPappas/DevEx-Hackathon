@@ -57,12 +57,32 @@
  *
  * Run: `just -f off-chain/Justfile venue-order` (needs a devnet, a deployment
  * from `venue`, and the fixture asset deposited by `venue-fund`).
+ *
+ * **The withdrawal half** (`runVenueOrderWithdrawal`, `--withdrawal`,
+ * `just -f off-chain/Justfile venue-withdraw`) is the mirror image and lives in
+ * the same file because it is the same script, the same datum and the same
+ * venue: the treasury asks the pool for its assets back. It spends the
+ * **position at the adapter**, never the wallet, so the wallet's caps and the
+ * service fee play no part in it - and because the adapter is a forced
+ * forwarder, that spend runs the venue's *delegate*, which admits only the
+ * wallet, the adapter and an allow-listed venue as destinations. The order it
+ * lands at the order script is `Order::Withdrawal`, the third alternative of
+ * `Order` (where `Deposit` is 2), with the position's LP as the amount and
+ * `destination = Fixed { adapter, InlineDatum(Void) }`: a withdrawal pays the
+ * pair back, not a position, so nothing needs a label - but the datum option is
+ * compared byte for byte by `lib/calculation/withdrawal.ak`, so it cannot be
+ * omitted. The refusal beside it is the same spend aimed at a script that is
+ * *not* an allow-listed venue, attributed to the delegate that refused it.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  applyParamsToScript,
   type Asset,
+  certificate,
+  collateral,
+  customNetwork,
   type Data,
   deserializeAddress,
   deserializeDatum,
@@ -70,17 +90,23 @@ import {
   mConStr1,
   mConStr2,
   output,
+  type PartsInput,
   type PlutusScript,
   pubKeyAddress,
   referenceInput,
   resolveScriptHash,
   serializeAddressObj,
+  serializeRewardAddress,
+  spend,
+  TxBuilder,
   type UTxO,
 } from "@meshsdk/core";
+import { authorizationParts, SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
 
 import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
 import { attributeRefusal, firstLine, type RefusalExpectation } from "../lib/refusal.js";
 import {
+  type Account,
   buildWith,
   chainNowMs,
   devnetFunder,
@@ -88,16 +114,22 @@ import {
   landTx,
   makeProvider,
   NETWORK_ID,
+  scriptOutputOf,
   spendableUtxos,
+  utxoOf,
+  type YaciProvider,
 } from "../lib/devnet.js";
 import {
   boundsFor,
   capPeriodWindow,
+  outRefKey,
   periodEnd,
   subtractAssets,
+  validatorCode,
   WALLET_TOKEN_NAME,
   walletDatumFor,
 } from "../lib/deploy.js";
+import { scriptCred } from "../lib/dao-round.js";
 import { walletSpendPartsWithReferences } from "../treasury/assemble.js";
 
 const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
@@ -124,7 +156,7 @@ interface OutRef {
 
 interface Deployment {
   order: { hash: string; address: string };
-  pool: { hash: string; address: string; ref: OutRef };
+  pool: { hash: string; address: string; ref: OutRef; lpName?: string };
   adapter: { hash: string; address: string };
   testAsset: { policy: string; name: string; unit: string };
   treasury: {
@@ -152,6 +184,44 @@ function readRecord(): Deployment {
   return JSON.parse(readFileSync(RECORD, "utf8")) as Deployment;
 }
 
+/**
+ * The deployment, as the **withdrawal** path reads it: the same record, plus
+ * the parameters the position spend needs - the venue's delegate (rebuilt from
+ * them, so a stale record cannot witness a script the chain does not have), the
+ * registry the adapter resolves through, and the position `venue-scoop` left at
+ * the adapter.
+ */
+interface WithdrawalDeployment extends Deployment {
+  settings: { policy: string; address: string; utxo: OutRef };
+  poolStake: { hash: string };
+  venueDelegate: { hash: string };
+  registry: { policy: string; address: string; utxo: OutRef };
+  pool: { hash: string; address: string; ref: OutRef; lpName: string };
+  position?: {
+    utxo: OutRef | null;
+    lp: string;
+    poolIdentifier: string;
+    poolHash: string;
+    lpName: string;
+    venue: string;
+    openedAt: number;
+  };
+  withdrawalOrder?: WithdrawalOrder;
+}
+
+/** What the withdrawal stage leaves behind, for the fold that follows it. */
+interface WithdrawalOrder {
+  tx: string;
+  utxo: OutRef;
+  /** The LP the order offers, in the venue's `SingletonValue` terms. */
+  amount: string;
+  lpUnit: string;
+  /** Where the pair must be paid: the treasury's adapter, as a script address. */
+  destination: string;
+  venue: string;
+  at: string;
+}
+
 /** One canonical spelling for an out-ref. */
 function refKey(input: OutRef): string {
   return `${input.txHash}#${input.outputIndex}`;
@@ -176,6 +246,25 @@ function singletonValue(unit: string, quantity: bigint): Data {
   const name = unit === "lovelace" ? "" : unit.slice(56);
   return [policy, name, Number(quantity)];
 }
+
+/**
+ * Plutus data as MeshJS's `deserializeDatum` decodes it: a constructor is
+ * `{ constructor, fields }`, a list `{ list }`, a map `{ map }`, and the
+ * primitives are `{ int }` and `{ bytes }`.
+ */
+type Plutus = {
+  constructor?: number | bigint | string;
+  fields?: Plutus[];
+  list?: Plutus[];
+  map?: { k: Plutus; v: Plutus }[];
+  bytes?: string;
+  int?: number | bigint | string;
+};
+
+const node = (v: Plutus | undefined): Plutus => v ?? {};
+const hex = (v: Plutus | undefined): string => node(v).bytes ?? "";
+const alt = (v: Plutus | undefined): number => Number(node(v).constructor ?? -1);
+const num = (v: Plutus | undefined): number => Number(node(v).int ?? Number.NaN);
 
 /**
  * The `PositionDatum` we want the venue to attach to the LP it pays us:
@@ -221,6 +310,580 @@ function orderDatumData(p: {
     { alternative: 2, fields: [p.assets.map((a) => singletonValue(a.unit, a.quantity))] },
     mConStr0([]), // extension: void
   ]);
+}
+
+
+// --------------------------------------------------------- the withdrawal
+
+/** Lovelace a collateral input must put up (the order's fee is well under an ADA). */
+const COLLATERAL_LOVELACE = 5_000_000n;
+
+/**
+ * Lovelace the order moves beyond the position's own value. The order script's
+ * output must clear its own min-UTxO, and the position's 2 ADA - the deposit's
+ * leftover - does not cover it once the LP and the deposit's refunded units ride
+ * with it (observed: 2 103 280 needed against 2 000 000 held). The surplus is
+ * not a payment: the fold adds it to the pair on its way back to the adapter,
+ * and it is also what pays the venue's protocol fee out of the order instead of
+ * out of the pool.
+ */
+const ORDER_COIN_MARGIN = 1_000_000n;
+
+/**
+ * Lovelace the order's payer UTxO carries, and the ceiling above which a
+ * lovelace-only UTxO counts as the funder's working capital rather than change.
+ *
+ * The payer is sized rather than picked because the builder's fee estimate is
+ * an **upper bound** - MeshJS balances the transaction against the maximum
+ * execution units of every script, before evaluating any of them - and the
+ * payer has to cover that estimate, the order's own margin and the change
+ * output's min-UTxO. What the estimate over-states is not lost: it comes back
+ * as the wallet's change output. Offering the funder's working capital instead
+ * would sweep all of it into that change output, at an address whose datum-less
+ * UTxOs the wallet's own handler cannot spend.
+ */
+const PAYER_LOVELACE = 4_500_000n;
+const PAYER_CAP = 20_000_000n;
+
+/** A builder on the devnet's own slot clock, as `redeem.ts` builds one. */
+async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
+  const slots = await devnetSlotConfig();
+  return new TxBuilder({
+    network: customNetwork({
+      networkId: NETWORK_ID,
+      systemStart: slots.zeroTime,
+      slotLengthMs: slots.slotLength,
+      epochLength: slots.epochLength,
+    }),
+    provider,
+  });
+}
+
+/**
+ * Open a script's reward account. A withdraw-0 is only valid once its reward
+ * account exists (`ConwayWithdrawalsMissingAccounts`), and certificates are not
+ * applied before that check - so the registration is a transaction of its own.
+ * A *legacy* registration certificate needs no script approval; a Conway
+ * `RegCert` would have to be witnessed by the very script being registered.
+ *
+ * Idempotent: the ledger rejects a second registration, and a credential
+ * survives on a devnet that is not reset, so "already registered" is a pass.
+ */
+async function registerStakeCredential(
+  provider: YaciProvider,
+  payer: Account,
+  scriptHash: string,
+): Promise<boolean> {
+  try {
+    const builder = await partsBuilder(provider);
+    const { tx } = await builder.build(
+      certificate.legacyStakeRegistration({
+        stake: serializeRewardAddress(scriptHash, true, NETWORK_ID),
+      }),
+      {
+        payer: {
+          changeAddress: payer.address,
+          utxos: spendableUtxos(await payer.wallet.getUtxos()),
+        },
+      },
+    );
+    await landTx(provider, "register the delegate's stake credential", async () => tx, [payer], () => {});
+    return true;
+  } catch (err) {
+    if (String((err as Error)?.message ?? err).includes("StakeKeyRegistered")) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+/**
+ * Whether the registry's decoded datum pairs `adapter` with `delegate`. Read
+ * structurally - the library's registry is a `Map<ScriptHash, ScriptHash>`
+ * inside the settings datum, and MeshJS decodes a Plutus map as
+ * `{ map: [{ k, v }] }` - so a missing entry is reported as a missing
+ * *prerequisite* rather than surfacing later as an unexplained script failure
+ * inside the adapter's forced-forward rule.
+ */
+function registryMaps(plutusData: string | undefined, adapter: string, delegate: string): boolean {
+  if (plutusData === undefined) return false;
+  const decoded = deserializeDatum<Plutus>(plutusData);
+  const hashOf = (value: Plutus | undefined): string => hex(value).toLowerCase();
+  const walk = (value: Plutus | undefined): boolean => {
+    const entry = node(value);
+    if (
+      entry.map?.some(
+        (pair) => hashOf(pair.k) === adapter && hashOf(pair.v) === delegate,
+      ) === true
+    ) {
+      return true;
+    }
+    return (entry.fields ?? []).some(walk) || (entry.list ?? []).some(walk);
+  };
+  return walk(decoded);
+}
+
+/**
+ * The order's datum for a **withdrawal**: the `Order` enum's third
+ * constructor, where `Deposit` is 2. Field order is the venue's own, exactly as
+ * for the deposit above.
+ *
+ * `amount` is the LP we want burned, as a `SingletonValue`; the venue takes
+ * `min(amount, what the order actually holds)`, so offering the position's
+ * whole holding is what "the position converts back to the pair" means.
+ *
+ * The destination is `Fixed { adapter, InlineDatum(Void) }`: a withdrawal pays
+ * the *pair* back, not a position, so there is nothing for the treasury's own
+ * module to label - but the venue's `do_withdrawal` compares the escrow
+ * output's datum option against this one, so `Datum::InlineDatum(Void)` is not
+ * decoration and cannot be omitted.
+ */
+function withdrawalOrderDatumData(p: {
+  ownerKeyHash: string;
+  adapterAddress: string;
+  lpUnit: string;
+  amount: bigint;
+}): Data {
+  return mConStr0([
+    mConStr1([]), // pool_ident: None - any pool with the right assets
+    mConStr0([p.ownerKeyHash]), // MultisigScript::Signature
+    Number(MAX_PROTOCOL_FEE),
+    mConStr0([
+      scriptAddressData(p.adapterAddress),
+      // `cardano/transaction/Datum` is [NoDatum, DatumHash, InlineDatum], and
+      // the payload is `Void` - the third constructor, whose payload is the
+      // no-fields constructor.
+      mConStr2([mConStr0([])]),
+    ]),
+    // Order::Withdrawal { amount: SingletonValue }
+    { alternative: 3, fields: [singletonValue(p.lpUnit, p.amount)] },
+    mConStr0([]), // extension: void
+  ]);
+}
+
+/** Record the withdrawal order, without disturbing the rest of the record. */
+function recordWithdrawalOrder(p: {
+  tx: string;
+  utxo: OutRef;
+  amount: bigint;
+  lpUnit: string;
+  destination: string;
+  venue: string;
+  atMs: number;
+}): void {
+  const raw = JSON.parse(readFileSync(RECORD, "utf8")) as Record<string, unknown>;
+  raw.withdrawalOrder = {
+    tx: p.tx,
+    utxo: p.utxo,
+    amount: p.amount.toString(),
+    lpUnit: p.lpUnit,
+    destination: p.destination,
+    venue: p.venue,
+    at: new Date(p.atMs).toISOString(),
+  } satisfies WithdrawalOrder;
+  writeFileSync(
+    RECORD,
+    `${JSON.stringify(raw, (_key, value) => (typeof value === "bigint" ? value.toString() : value), 2)}\n`,
+  );
+}
+
+/**
+ * The venue flow's sixth stage: **the treasury withdraws from the pool** - the
+ * order half. The deposit order took the pair *to* the venue; this one brings
+ * it back as a `Withdrawal`, and the same scooper folds it.
+ *
+ * What is spent is the **position at the adapter**, never the wallet. That is
+ * not an implementation detail: the position is a venue custody UTxO, its
+ * movement is governed by the adapter's *delegate* (`validate_position_spend`,
+ * which admits only the wallet, the adapter and an allow-listed venue as
+ * destinations), so spending it keeps the wallet's own caps - and the service
+ * fee - out of the treasury's exit entirely.
+ *
+ * In order:
+ *  1. Opens the delegate's reward account (idempotent; a *legacy* certificate).
+ *     The adapter only runs while its registered delegate's withdraw-0 is
+ *     present, and the ledger refuses a withdraw-0 whose account does not exist.
+ *  2. Builds the order output at the venue's order script from the position's
+ *     own value - the LP it holds, plus the ADA that lets the scooper take the
+ *     protocol fee - with the `Withdrawal` datum. The position's *whole* value
+ *     moves: the delegate admits no key-address output, so there is no change
+ *     to keep.
+ *  3. Reads the order back: its value, its destination (the adapter's script
+ *     credential, `InlineDatum(Void)`) and its details (a `Withdrawal` of the
+ *     LP), the way MeshJS decodes Plutus data.
+ *  4. Builds the same spend aimed at a script that is **not** an allow-listed
+ *     venue and reports the refusal attributed to the delegate that produced it
+ *     - evaluated locally, never submitted.
+ *
+ * Run: `just -f off-chain/Justfile venue-withdraw` (needs a devnet, the venue
+ * deployed (`venue`), the registry entry (`venue-register`) and a position at
+ * the adapter (`venue-order` + `venue-scoop`)).
+ */
+export async function runVenueOrderWithdrawal(): Promise<Report> {
+  const checks = new Checks();
+  const log = (line: string) => console.log(line);
+
+  try {
+    const provider = makeProvider();
+    const funder = await devnetFunder(provider);
+    const record = readRecord() as WithdrawalDeployment;
+
+    // ----- the two scripts the spend runs, rebuilt from the record ---------
+    const adapterScript: PlutusScript = {
+      code: applyParamsToScript(
+        validatorCode("treasury_liquidity_adapter.else"),
+        [record.registry.policy, SETTINGS_TOKEN_NAME],
+        "Mesh",
+      ),
+      version: "V3",
+    };
+    const adapterHash = resolveScriptHash(adapterScript.code, "V3");
+    if (adapterHash !== record.adapter.hash) {
+      throw new Error(
+        `the rebuilt adapter hashes to ${adapterHash}, the record names ` +
+          `${record.adapter.hash}: re-run the venue deploy`,
+      );
+    }
+    // The delegate is the logic the adapter *forwards* to, and it is what
+    // decides where a position may go - so it is rebuilt from the deployment's
+    // own parameters and checked against the hash the record names.
+    const delegateScript: PlutusScript = {
+      code: applyParamsToScript(
+        validatorCode("treasury_venue_delegate.else"),
+        [
+          mConStr1([record.treasury.walletHash]),
+          record.registry.policy,
+          SETTINGS_TOKEN_NAME,
+          adapterHash,
+          [mConStr0([record.order.hash, record.pool.hash, mConStr0([])])],
+        ],
+        "Mesh",
+      ),
+      version: "V3",
+    };
+    const delegateHash = resolveScriptHash(delegateScript.code, "V3");
+    if (delegateHash !== record.venueDelegate.hash) {
+      throw new Error(
+        `the rebuilt delegate hashes to ${delegateHash}, the record names ` +
+          `${record.venueDelegate.hash}: re-run the venue deploy`,
+      );
+    }
+    log(
+      `Connecting to the Yaci devnet ...\n` +
+        `Withdrawing the treasury's position through the adapter ` +
+        `${adapterHash.slice(0, 12)}... (delegate ${delegateHash.slice(0, 12)}...)`,
+    );
+
+    // ----- the position the order moves -----------------------------------
+    checks.scenario("the position the withdrawal moves");
+    const lpUnit = `${record.pool.hash}${record.pool.lpName}`;
+    const atAdapter = await provider.fetchAddressUTxOs(record.adapter.address);
+    const found = atAdapter.find((utxo) =>
+      utxo.output.amount.some((asset) => asset.unit === lpUnit),
+    );
+    if (found === undefined) {
+      throw new Error(
+        `no position carrying ${lpUnit.slice(0, 20)}... sits at ${record.adapter.address} - ` +
+          `run \`venue-order\` (the treasury's deposit) and \`venue-scoop\` first`,
+      );
+    }
+    // The address route reports a `dataHash` beside an inline datum, and MeshJS
+    // refuses a UTxO whose `dataHash` is not that datum's hash - so the input is
+    // re-read through the transaction route before it is named as a spend.
+    const position = await utxoOf(provider, found.input);
+    const amount = BigInt(
+      position.output.amount.find((asset) => asset.unit === lpUnit)?.quantity ?? "0",
+    );
+    checks.record(
+      "the treasury holds a position at the adapter",
+      amount > 0n,
+      `${refKey(found.input)} carries ${amount} LP; the position's whole value moves, ` +
+        `never the wallet's`,
+    );
+
+    // ----- the forced-forward rule's own prerequisite ----------------------
+    const nftUnit = `${record.registry.policy}${SETTINGS_TOKEN_NAME}`;
+    const registryUtxo = (await provider.fetchAddressUTxOs(record.registry.address)).find(
+      (utxo) => utxo.output.amount.some((asset) => asset.unit === nftUnit && asset.quantity === "1"),
+    );
+    if (registryUtxo === undefined) {
+      throw new Error(
+        `no registry UTxO carrying the NFT ${nftUnit} at ${record.registry.address} - ` +
+          `re-run the venue deploy`,
+      );
+    }
+    const registeredPair = registryMaps(registryUtxo.output.plutusData, adapterHash, delegateHash);
+    checks.record(
+      "the registry maps the adapter to the venue's delegate",
+      registeredPair,
+      registeredPair
+        ? `registry ${registryUtxo.input.txHash.slice(0, 16)}... -> ` +
+          `${adapterHash.slice(0, 12)}... : ${delegateHash.slice(0, 12)}...`
+        : `the registry does not pair ${adapterHash.slice(0, 12)}... with ` +
+          `${delegateHash.slice(0, 12)}... - run \`venue-register\``,
+    );
+
+    // ----- the delegate's reward account, in a transaction of its own ------
+    checks.scenario("the delegate's reward account");
+    const registered = await registerStakeCredential(provider, funder, delegateHash);
+    checks.pass(
+      "the delegate's reward account exists, so its withdraw-0 is accepted",
+      registered ? "registered by this run" : "already registered",
+    );
+
+    // ----- the order's datum ---------------------------------------------
+    checks.scenario("the order's datum");
+    const orderDatum = withdrawalOrderDatumData({
+      ownerKeyHash: funderKeyHashOf(funder),
+      adapterAddress: record.adapter.address,
+      lpUnit,
+      amount,
+    });
+    checks.pass(
+      "the order burns the position's whole LP holding",
+      `${amount} LP of ${record.pool.hash.slice(0, 12)}... offered for withdrawal`,
+    );
+
+    // ----- the spend, its payer and its collateral -------------------------
+    // The delegate admits only the wallet, the adapter and an allow-listed
+    // venue as destinations, so the payer's leftover cannot come back as a key
+    // address change: it lands in the treasury's wallet, the way the redeem's
+    // sweep does. The payer is one *sized* lovelace-only UTxO and never the
+    // funder's working capital - see `PAYER_LOVELACE`.
+    //
+    // The collateral is a different matter: it is only ever spent if this
+    // transaction's own phase-2 validation fails, so it is the funder's largest
+    // lovelace-only UTxO, offered without a return (`collateralReturn: false`),
+    // exactly as the redeem stage gives one. Nothing moves from it on success.
+    const spendable = spendableUtxos(await provider.fetchAddressUTxOs(funder.address));
+    const coinOnly = (utxo: UTxO): bigint =>
+      utxo.output.amount.length === 1 && utxo.output.amount[0]?.unit === "lovelace"
+        ? BigInt(utxo.output.amount[0].quantity)
+        : 0n;
+    /** The largest lovelace-only UTxO, if it is at least collateral-sized. */
+    const pickCollateral = (utxos: UTxO[]): UTxO | undefined =>
+      utxos
+        .filter((utxo) => coinOnly(utxo) >= COLLATERAL_LOVELACE)
+        .sort((left, right) => (coinOnly(left) > coinOnly(right) ? -1 : 1))[0];
+    /** The small change the order's fee comes out of, if the funder has one. */
+    const pickPayer = (utxos: UTxO[], collateral: UTxO | undefined): UTxO | undefined =>
+      utxos
+        .filter(
+          (utxo) =>
+            utxo !== collateral && coinOnly(utxo) >= PAYER_LOVELACE && coinOnly(utxo) <= PAYER_CAP,
+        )
+        .sort((left, right) => (coinOnly(left) < coinOnly(right) ? -1 : 1))[0];
+
+    let funderCoin = spendable;
+    let collateralUtxo = pickCollateral(funderCoin);
+    let payerUtxo = pickPayer(funderCoin, collateralUtxo);
+    if (payerUtxo === undefined) {
+      // No coin the right size: split a payer off the largest lovelace-only
+      // UTxO rather than offer the builder a UTxO that is too big or too small.
+      const source = pickCollateral(funderCoin.filter((utxo) => coinOnly(utxo) >= PAYER_LOVELACE));
+      if (source === undefined) {
+        throw new Error(
+          `the funder holds no lovelace-only UTxO of at least ${PAYER_LOVELACE} lovelace ` +
+            `to split the order's payer from`,
+        );
+      }
+      const splitHash = await landTx(
+        provider,
+        "split the funder's coin into a payer-sized UTxO",
+        async () => {
+          const builder = await partsBuilder(provider);
+          const { tx } = await builder.build(
+            [
+              output({
+                label: "the order's payer",
+                address: funder.address,
+                value: [{ unit: "lovelace", quantity: PAYER_LOVELACE.toString() }],
+              }),
+            ],
+            { payer: { changeAddress: funder.address, utxos: [source] } },
+          );
+          return tx;
+        },
+        [funder],
+        log,
+      );
+      payerUtxo = await utxoOf(provider, { txHash: splitHash, outputIndex: 0 });
+      log(
+        `  split ${coinOnly(source)} lovelace into a ${PAYER_LOVELACE} payer ` +
+          `(${payerUtxo.input.txHash.slice(0, 16)}...) and change`,
+      );
+      funderCoin = spendableUtxos(await provider.fetchAddressUTxOs(funder.address));
+      collateralUtxo = pickCollateral(funderCoin);
+    }
+    if (collateralUtxo === undefined || payerUtxo === undefined) {
+      throw new Error(
+        `the funder holds no lovelace-only UTxO of at least ${COLLATERAL_LOVELACE} lovelace ` +
+          `to be the collateral, or none of ${PAYER_LOVELACE}..${PAYER_CAP} to pay the order's fee`,
+      );
+    }
+
+    // The position's whole value moves to the order script: on a withdrawal the
+    // scooper pays the pair back *and* takes its protocol fee out of the
+    // order's ADA, so the order has to carry the position's ADA as well as its
+    // LP - plus the coin its own output needs beyond that (see
+    // `ORDER_COIN_MARGIN`).
+    const orderValue: Asset[] = position.output.amount.map((asset) =>
+      asset.unit === "lovelace"
+        ? { unit: "lovelace", quantity: (BigInt(asset.quantity) + ORDER_COIN_MARGIN).toString() }
+        : { ...asset },
+    );
+
+    /** The parts of the spend, aimed at `destination`. */
+    const orderParts = (destination: string): PartsInput =>
+      [
+        // The adapter only runs while its registered delegate's withdraw-0
+        // does: the delegation check is why the exit needs the registry entry.
+        ...authorizationParts(scriptCred(delegateHash), { scriptCbor: delegateScript.code }),
+        referenceInput({ utxo: registryUtxo }),
+        spend.plutus({
+          utxo: position,
+          script: adapterScript,
+          redeemer: { data: mConStr0([]) },
+        }),
+        output({
+          address: destination,
+          value: orderValue,
+          datum: { type: "inline", data: orderDatum },
+        }),
+        collateral({ utxo: collateralUtxo }),
+      ] as PartsInput;
+
+    const buildOrder = async (destination: string): Promise<string> => {
+      const builder = await partsBuilder(provider);
+      const { tx } = await builder.build(orderParts(destination), {
+        // The change address is the treasury's *wallet*, not the funder: the
+        // delegate admits no key address among the outputs, and the wallet is
+        // one of the three it does admit. The builder still sizes this change
+        // output properly, which `sendAllTo` would not - it would drain the
+        // payer into whatever it was given and refuse a sub-min-UTxO result.
+        payer: { changeAddress: record.treasury.walletAddress, utxos: [payerUtxo] },
+        topUpCollateral: false,
+        collateralReturn: false,
+      });
+      return tx;
+    };
+
+    // ----- the treasury's action: submit the withdrawal order -------------
+    checks.scenario("the treasury submits the withdrawal order");
+    const orderHash = await landTx(
+      provider,
+      "submit the withdrawal order to the venue's order script",
+      async () => buildOrder(record.order.address),
+      [funder],
+      log,
+    );
+    checks.pass("the withdrawal order was submitted", `${orderHash.slice(0, 16)}...`);
+
+    // ----- what actually landed ------------------------------------------
+    checks.scenario("what the order says");
+    const orderUtxo = await scriptOutputOf(provider, orderHash, record.order.address);
+    if (orderUtxo === undefined) {
+      checks.fail(
+        "the order is at the order script",
+        `the transaction ${orderHash.slice(0, 16)}... has no output at ${record.order.address}`,
+      );
+    } else {
+      const held = orderUtxo.output.amount;
+      const lpHeld = BigInt(held.find((asset) => asset.unit === lpUnit)?.quantity ?? "0");
+      checks.record(
+        "the order holds the position's LP",
+        lpHeld === amount,
+        `${lpHeld} LP of ${record.pool.hash.slice(0, 12)}... at ` +
+          `${record.order.address.slice(0, 24)}...`,
+      );
+
+      const decoded = deserializeDatum<Plutus>(orderUtxo.output.plutusData ?? "");
+      // destination = fields[3] :: Fixed { address, datum }; the address's
+      // payment credential is a `Script` alternative whose single field is the
+      // adapter's hash, and the datum option is `InlineDatum(Void)`.
+      const destination = node(decoded.fields?.[3]);
+      const paymentCredential = node(node(destination.fields?.[0]).fields?.[0]);
+      const credentialHash = hex(paymentCredential.fields?.[0]);
+      const datumOption = node(destination.fields?.[1]);
+      checks.record(
+        "the order's destination is the adapter with an inline Void datum",
+        alt(paymentCredential) === 1 &&
+          credentialHash.toLowerCase() === record.adapter.hash.toLowerCase() &&
+          alt(datumOption) === 2 &&
+          alt(node(datumOption.fields?.[0])) === 0,
+        `credential ${alt(paymentCredential)} ${credentialHash}, datum ` +
+          `${alt(datumOption)}(${alt(node(datumOption.fields?.[0]))}) vs adapter ` +
+          `${record.adapter.hash}`,
+      );
+
+      // details = fields[4] :: Withdrawal { amount } - the third `Order`
+      // constructor, where `Deposit` is 2, and the amount is a
+      // `SingletonValue`, so a bare `(policy, name, quantity)` triple.
+      const details = node(decoded.fields?.[4]);
+      const [policyLeg, nameLeg, amountLeg] = (node(details.fields?.[0])).list ?? [];
+      const offeredUnit = hex(policyLeg) + hex(nameLeg);
+      checks.record(
+        "the order's details are a Withdrawal of the position's LP",
+        alt(details) === 3 &&
+          offeredUnit.toLowerCase() === lpUnit.toLowerCase() &&
+          num(amountLeg) === Number(amount),
+        `Order alternative ${alt(details)}, ${num(amountLeg)} LP of ${offeredUnit} ` +
+          `offered the position's ${amount}`,
+      );
+    }
+
+    // ----- a refusal with teeth: a position off the allow-list -------------
+    checks.scenario("a position moved off the allow-list");
+    let failure: unknown;
+    try {
+      await buildOrder(record.pool.address);
+    } catch (err) {
+      failure = err;
+    }
+    if (failure === undefined) {
+      checks.fail(
+        "moving the position to a script that is not an allow-listed venue is refused",
+        `the transaction was ACCEPTED (destination ${record.pool.address})`,
+      );
+    } else {
+      const refusal = attributeRefusal(failure, { hash: delegateHash });
+      checks.record(
+        "moving the position to a script that is not an allow-listed venue is refused",
+        refusal.matched,
+        refusal.matched
+          ? `treasury_venue_delegate -> validate_position_spend -> destination_allowed ` +
+            `(the pool's own script is not in the treasury's venue allow-list)\n` +
+            `evaluator:  ${refusal.message} [script ${refusal.script}]`
+          : `refused, but NOT by the delegate ${delegateHash}:\n${firstLine(failure)}` +
+            `${refusal.script === undefined ? " (no script hash reported)" : ` [script ${refusal.script}]`}`,
+      );
+    }
+
+    // ----- what this leaves behind ----------------------------------------
+    if (orderUtxo === undefined) {
+      checks.fail("the withdrawal order is recorded", "there is no order UTxO to record");
+    } else {
+      const at = await chainNowMs();
+      recordWithdrawalOrder({
+        tx: orderHash,
+        utxo: orderUtxo.input,
+        amount,
+        lpUnit,
+        destination: record.adapter.address,
+        venue: record.order.hash,
+        atMs: at,
+      });
+      checks.pass(
+        "the withdrawal order is recorded",
+        `withdrawalOrder = { tx: ${orderHash.slice(0, 16)}..., amount: ${amount} LP, ` +
+          `destination: the adapter, at: ${new Date(at).toISOString()} }`,
+      );
+    }
+
+    return { flow: "venue-withdraw", checks: checks.checks };
+  } catch (err) {
+    return { flow: "venue-withdraw", checks: checks.checks, error: describeError(err) };
+  }
 }
 
 export async function runVenueOrder(): Promise<Report> {
@@ -469,18 +1132,6 @@ export async function runVenueOrder(): Promise<Report> {
       // list as `{ list }`. Alternatives and integers arrive as BigInts, so
       // both are compared numerically - `1n === "1"` is false, and a template
       // literal would render it identically to the string it is not.
-      type Plutus = {
-        constructor?: number | bigint | string;
-        fields?: Plutus[];
-        list?: Plutus[];
-        bytes?: string;
-        int?: number | bigint | string;
-      };
-      const node = (v: Plutus | undefined): Plutus => v ?? {};
-      const hex = (v: Plutus | undefined): string => node(v).bytes ?? "";
-      const alt = (v: Plutus | undefined): number => Number(node(v).constructor ?? -1);
-      const num = (v: Plutus | undefined): number => Number(node(v).int ?? Number.NaN);
-
       const decoded = deserializeDatum<Plutus>(orderUtxo.output.plutusData ?? "");
 
       // destination = fields[3] :: Fixed { address, datum }; the address's
@@ -574,7 +1225,13 @@ function funderKeyHashOf(funder: { address: string }): string {
 }
 
 async function main(): Promise<void> {
-  const report = await runVenueOrder();
+  // Two orders, one script: the deposit is what the flow has always submitted,
+  // and `--withdrawal` is the exit's other half. The flag is explicit because
+  // the two spend different UTxOs (the wallet, then the position) and read
+  // different prerequisites.
+  const report = process.argv.includes("--withdrawal")
+    ? await runVenueOrderWithdrawal()
+    : await runVenueOrder();
   printReport(report);
   const { passed, failed } = counts(report);
   console.log(`\n${passed} checks passed, ${failed} failed.`);
@@ -588,4 +1245,4 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   });
 }
 
-export type { Deployment };
+export type { Deployment, WithdrawalOrder };
