@@ -202,6 +202,15 @@ Two venues, and they are not symmetric:
   one. `venue.ts` refuses off a devnet by itself (it brews a throwaway wallet from the faucet),
   which is why the devnet venue is the one that runs end to end.
 
+**The exit, in two halves.** `venue-withdraw` submits the treasury's own withdrawal order
+(`Order::Withdrawal`) and `venue-scoop-withdrawal` folds it — the LP is burned and the pool pays the
+withdrawn share to the adapter; `venue-redeem` then spends the position *through the adapter*, which
+forwards only because the delegate `venue-register` named in the treasury's registry runs in the same
+transaction (`venue-register` is the governed Propose → delay → Apply). Both halves are measured on a
+devnet — tasks 10.12–10.17 of the change carry the numbers. `docs/whitepaper/` is the pitch: a Quarto
+whitepaper and business case composed from the reports in `docs/reports/`, rendered with
+`quarto render docs/whitepaper/whitepaper.qmd`.
+
 Funding is the same idea from the other side: a treasury is a **script** address whose wallet
 validator reads a `WalletDatum` off the UTxO it spends, so a plain payment to one is unspendable
 — `just -f off-chain/Justfile preprod-deposit` is how it is done (it spends the wallet's own UTxO

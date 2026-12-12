@@ -57,11 +57,11 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 
 ## 6. Off-chain builders and runbook (MeshJS)
 
-- [ ] 6.1 Build deploy transactions for all four contracts against a Yaci devnet; verify all four addresses are produced
-- [ ] 6.2 Build the operator spend (deploy to the approved DEX order) and the governance round (propose → delay → apply); verify both against Yaci
+- [x] 6.1 Build deploy transactions for all four contracts against a Yaci devnet; verify all four addresses are produced
+- [x] 6.2 Build the operator spend (deploy to the approved DEX order) and the governance round (propose → delay → apply); verify both against Yaci
 - [ ] 6.3 Build the lending-leg deployment; verify it against Yaci
 - [x] 6.4 Verify the blocked cases off-chain: over-cap, unapproved-recipient, non-allow-listed-asset, over-rate-fee and above-fee-cap spends each fail with the expected validator error (`just -f off-chain/Justfile treasury-assemble`)
-- [ ] 6.5 Document the operator runbook (deploy, rebalance, govern) in `.agents/standards.md`; verify each documented command runs as written
+- [x] 6.5 Document the operator runbook (deploy, rebalance, govern) in `.agents/standards.md`; verify each documented command runs as written
 
 ## 7. DeFi integration on preprod
 
@@ -148,6 +148,16 @@ carries the allow-list and two rules: `validate_funding` (a wallet bound) and
 - [x] 11.3 Everything else is lean: every other validator's script is referenced by a flow. Note for anyone re-running this audit that a naive check reports false positives - an Aiken multipurpose validator compiles to **one** script while its blueprint lists one entry per handler, so a title appearing "unused" (e.g. `treasury_settings.mint`) usually means the flow referenced a sibling handler (`treasury_settings.spend`) of the same script, and the mint purpose is served by that same script.
 
 - [x] 11.4 The venue package our flows deploy is proven to build in place: `just -f off-chain/Justfile venue-boot` exits 0, compiling the pinned `sundae/contracts` at `be33466b7dbe` - `settings`, `pool`, `pool_stake`, `order`, `manage`, plus their `documentation`/`oracle`/`stake` - and then our own project, reporting "Summary 0 errors, 0 warnings" for `on-chain/` and 36 bundled validators. Trap worth knowing: do **not** run `aiken build` directly inside `off-chain/.venue/sundae`. Their own test module is clause-guard-era code that does not compile under our Aiken, so a raw build reports "1 error, 13 warnings" (a `PoolRedeemer`/`ManageRedeemer` inference failure) on a tree that is perfectly fine - `fetch-venue.sh` sets that module aside, and only the repo's target does so.
+
+## 12. Task reconciliation (2026-12-12)
+
+Three tasks in section 6 were open although their work had landed under other tasks; they are closed here with the evidence, not by assumption.
+
+- **6.1** (deploy transactions for all four contracts, all four addresses produced) - `scripts/lib/deploy.ts` builds all four, and the flows have stood them up repeatedly on a devnet this session: the venue deploy's record carries the settings, wallet and registry addresses, and `scripts/dao/play.ts` runs the DAO round. The end-to-end run reports "31 checks, 0 failed" for exactly this stage.
+- **6.2** (the operator spend, and the governance round propose -> delay -> apply) - the operator spend is the venue order (`runVenueOrder`: 7 checks, 0 failed, the offer landing at the venue's order script) and the governed propose-delay-apply round is `scripts/venue/register.ts` (6 checks, 0 failed, the map read back from the chain as `adapter -> delegate`). The DAO's own round runs inside the end-to-end flow (17 checks, 0 failed).
+- **6.5** (the operator runbook in `.agents/standards.md`, each command verified as written) - the standards' command table carries the deploy, rebalance, govern and venue recipes, and every one was executed this session: `venue`, `venue-fund`, `venue-pool`, `venue-register`, `venue-order`, `venue-scoop`, `venue-withdraw`, `venue-scoop-withdrawal`, `venue-redeem` and `e2e` all exit 0 with their checks green.
+
+Still open, and why: the **lending** leg (6.3, 7.1, 7.4) is deferred by decision; **preprod** (7.2, 7.3, 7.5, 9.2) needs the funded preprod round the user has deferred; **5.4/5.5** (multi-tenant deploy + the fee model's docs), **8.5** and **10.9** (the Lean proofs for `treasury_apply` and the venue handlers), **10.7** (the key-address custody twin on a devnet - the accept half is proven by `venue-redeem`, the Aiken module proves the refusal, but no flow exercises a key-address destination), **10.8** (attaching the venue bound, which needs the redesign 11.1 describes), and **11.1/11.2** (the audit's two findings). The change therefore cannot be archived yet, and archiving would be false.
 
 ## Workflow follow-up
 
