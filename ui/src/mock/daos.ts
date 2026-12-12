@@ -39,6 +39,26 @@ export type Proposal = {
 
 export type DaoMember = { label: string; credential: string };
 
+/**
+ * A DeFi position the treasury holds: value the adapter put into an
+ * allow-listed venue, and the venue's own claim on it. The treasury never holds
+ * the venue's assets outright — it holds a position UTxO at the adapter,
+ * labelled with the venue and the position asset (see the on-chain
+ * `treasury/venue` module).
+ */
+export type Position = {
+  /** The venue, in the deployment's own words. */
+  venue: string;
+  /** What the venue is, which is what the interactions below depend on. */
+  kind: "Dex" | "Lending";
+  /** The position asset: an LP token, or a lending receipt. */
+  asset: { label: string; amount: number };
+  /** When the treasury opened it. */
+  openedAt: string;
+  /** What the bounds let an operator do with it, and which bound decides. */
+  interactions: { what: string; bound: string }[];
+};
+
 export type Dao = {
   id: string;
   kind: DaoKind;
@@ -59,6 +79,12 @@ export type Dao = {
   settings: { applyDelayLabel: string; queued: { what: string; appliesAt: string } | null };
   stake: { status: "specified" | "delegated"; note: string };
   proposals: Proposal[];
+  /**
+   * The DeFi positions the treasury holds. Absent when it holds none — which
+   * is the honest state of a treasury whose community has not yet listed a
+   * venue, not a missing feature.
+   */
+  positions?: Position[];
 };
 
 export const proposalStageLabels: Record<ProposalStage, string> = {
@@ -243,6 +269,28 @@ export const daos: Dao[] = [
       status: "specified",
       note: "the stake credential is specified; the illustrative deployment is not delegated yet",
     },
+    positions: [
+      {
+        venue: "SundaeSwap V3 — ADA/USDCx pool",
+        kind: "Dex",
+        asset: { label: "LP tokens", amount: 12_400 },
+        openedAt: "epoch 508",
+        interactions: [
+          {
+            what: "deposit more liquidity into the same pool",
+            bound: "the ADA and per-asset epoch caps, and the recipient allow-list",
+          },
+          {
+            what: "withdraw the position back to the treasury",
+            bound: "the recipient allow-list — the treasury itself is always allowed",
+          },
+          {
+            what: "close the position and burn the LP tokens",
+            bound: "the adapter's registered delegate, which decides where a position may go",
+          },
+        ],
+      },
+    ],
     proposals: [
       {
         id: "cc-cohort-4",

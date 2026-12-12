@@ -279,8 +279,51 @@ function Treasury({ dao }: { dao: Dao }) {
           <p className="text-xs text-muted-foreground">
             A spend must pay one of these credentials, or the treasury itself. A signature floor
             cannot stop a majority that turns hostile; a credential list can. The list names
-            credentials — wiring the liquidity adapter to these venues is future work.
+            credentials; a venue on it is also held to the position rule below.
           </p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            DeFi positions
+          </span>
+          {dao.positions?.length ? (
+            <ul className="flex flex-col gap-2">
+              {dao.positions.map((position) => (
+                <li
+                  key={`${position.venue}-${position.asset.label}`}
+                  className="flex flex-col gap-1.5 rounded-lg border p-3 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="font-medium">{position.venue}</span>
+                    <Badge variant="outline" className="font-normal">
+                      {position.kind === "Dex" ? "DEX pool" : "Lending market"}
+                    </Badge>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-muted-foreground">{position.asset.label}</span>
+                    <span className="tabular-nums text-muted-foreground">
+                      {fmt(position.asset.amount)} · opened {position.openedAt}
+                    </span>
+                  </div>
+                  <ul className="flex flex-col gap-1 pt-1">
+                    {position.interactions.map((interaction) => (
+                      <li key={interaction.what} className="flex flex-col gap-0.5">
+                        <span>{interaction.what}</span>
+                        <span className="text-muted-foreground">{interaction.bound}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No DeFi positions. Value only reaches a venue the community listed, and only with
+              that venue&rsquo;s position coming back to the adapter — so this treasury either
+              holds positions it can account for, or it holds nothing.
+            </p>
+          )}
         </div>
 
         <div className="flex flex-col gap-2">
