@@ -50,7 +50,7 @@ export interface VenueProfile {
 export const MINISWAP_V2_PREPROD: VenueProfile = {
   id: "minswap-v2",
   network: "preprod",
-  orderScriptHash: "324e1dfeb7f2c57c81c7c9a9ce8dfe69c9d5abc886bdf4f1197172a8",
+  orderScriptHash: "da9525463841173ad1230b1d5a1b5d0a3116bbdeb4412327148a1b7a",
   orderReference: {
     txHash: "8c98f0530cba144d264fbd2731488af25257d7ce6a0cd1586fc7209363724f03",
     index: 0,
@@ -91,6 +91,26 @@ export interface VenueCheck {
  * profile. Read-only: it fetches the venue's own reference UTxO and hashes the
  * script inside it, which is the same script the ledger would run for an order.
  */
+/**
+ * A script's bytes as CBOR: the definite-length bytestring that wraps the
+ * flat-encoded program.
+ *
+ * This matters because a script hash is `blake2b_224(version || cbor)`, not
+ * `blake2b_224(version || flat)` - the ledger hashes the *serialised* script.
+ * Hashing the flat bytes names a script that does not exist: for Minswap's
+ * order script it produced `324e1dfe…`, which no node has, while the chain's
+ * own answer for the same reference UTxO is `da952546…`. A treasury whose
+ * allow-list carried the former would send funds to an address nothing can
+ * ever spend.
+ */
+function cborBytes(hex: string): string {
+  const n = hex.length / 2;
+  if (n < 24) return (0x40 + n).toString(16).padStart(2, "0") + hex;
+  if (n < 256) return "58" + n.toString(16).padStart(2, "0") + hex;
+  if (n < 65536) return "59" + n.toString(16).padStart(4, "0") + hex;
+  return "5a" + n.toString(16).padStart(8, "0") + hex;
+}
+
 export async function verifyVenue(
   fetcher: IFetcher,
   profile: VenueProfile,
@@ -113,6 +133,6 @@ export async function verifyVenue(
     );
   }
   const { code, version } = scriptRefCode(ref);
-  const derived = resolveScriptHash(code, version);
+  const derived = resolveScriptHash(cborBytes(code), version);
   return { derived, matches: derived === profile.orderScriptHash, utxo };
 }
