@@ -60,6 +60,7 @@ fn entry_datum() -> Data {
       proposal_policy: other_policy,
       vote: other_policy,
       settings: other_policy,
+      config: other_policy,
     }
   d
 }
@@ -188,6 +189,7 @@ test rejects_an_entry_with_an_empty_id() fail {
       proposal_policy: other_policy,
       vote: other_policy,
       settings: other_policy,
+      config: other_policy,
     }
   validate_mint(
     index_policy,
@@ -223,6 +225,24 @@ test rejects_when_the_treasury_nft_is_under_another_policy() fail {
     assets.from_asset(index_policy, tx_id, 1)
       |> assets.add(other_policy, treasury_token_name, 1)
   validate_mint(index_policy, mint_tx([seed_input()], [inline_entry(tx_id)], mint))
+}
+
+test rejects_an_entry_with_no_operator_set() fail {
+  // Without the config instance a client cannot show who may move the funds,
+  // so an entry that does not name one is refused.
+  let anonymous: Data =
+    IndexDatum {
+      id: dao_id,
+      treasury: treasury_policy,
+      proposal_policy: other_policy,
+      vote: other_policy,
+      settings: other_policy,
+      config: "",
+    }
+  validate_mint(
+    index_policy,
+    mint_tx([seed_input()], [entry_output(tx_id, InlineDatum(anonymous))], good_mint()),
+  )
 }
 
 test rejects_two_entries_each_named_after_a_spent_input() fail {

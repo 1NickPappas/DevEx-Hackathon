@@ -41,7 +41,7 @@ A deployment SHALL mint exactly one directory entry, in the same transaction tha
 
 ### Requirement: An entry carries what a client cannot derive
 
-An entry's datum SHALL carry the treasury's script hash, the proposal policy, and the vote and settings instance hashes — each of which is a function of the deployment's seed UTxO — so a client can locate the DAO's wallet, enumerate its proposals, and find its votes and settings.
+An entry's datum SHALL carry the treasury's script hash, the proposal policy, the vote instance hash, and **both** settings instance hashes — the fee terms, whose `Propose` is what queues a change behind the timelock, and the wallet config, where the operator M-of-N lives — each of which is a function of the deployment's seed UTxO — so a client can locate the DAO's wallet, enumerate its proposals, and find its votes and its terms.
 
 #### Scenario: Reading a DAO's state from its entry
 

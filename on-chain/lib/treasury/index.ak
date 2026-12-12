@@ -82,6 +82,13 @@ pub type IndexDatum {
   vote: PolicyId,
   /// The settings instance's script hash.
   settings: PolicyId,
+  /// The **wallet-config** settings instance's script hash. The operators live
+  /// in *that* instance and nowhere else: its `current` value is
+  /// `WalletConfig { members, threshold }`, and the smart wallet reads it as a
+  /// reference input on every spend. A client cannot derive it - the instance is
+  /// parameterized by the wallet hash *and* by the bounds effect pinned to the
+  /// operator set - which is exactly why the entry has to carry it.
+  config: PolicyId,
 }
 
 /// Validate the mint of one directory entry.
@@ -107,13 +114,16 @@ pub fn validate_mint(policy: PolicyId, self: Transaction) -> Bool {
       ..
     } = entry
 
-  expect IndexDatum { id, treasury, .. } = raw
+  expect IndexDatum { id, treasury, config, .. } = raw
 
   and {
     quantity == 1,
     from_input,
     entry_script == policy,
     id != "",
+    // The entry must name an operator set: a deployment always has one, and a
+    // client that cannot find it cannot show who may move the funds.
+    config != "",
     // (4) the treasury NFT is minted under exactly the policy the entry names.
     mints_treasury_nft_for(mint, treasury),
   }
