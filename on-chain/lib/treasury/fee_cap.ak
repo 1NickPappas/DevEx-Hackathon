@@ -58,6 +58,12 @@ pub fn fee_terms(
 /// > Fails the transaction when the wallet's UTxOs are not identifiable (the
 /// > wallet must be a `Script` credential whose NFT-bearing UTxOs sit at its
 /// > own address), and treats any asset with no net outflow as a zero budget.
+///
+/// > [!WARNING]
+/// > "Receives" is everything paid to the beneficiary, so a deployment that
+/// > names the **payer** as its beneficiary is refused on every spend: the
+/// > payer's own change counts as received. The beneficiary is meant to be a
+/// > third-party service provider; keep it distinct from whoever pays.
 pub fn fee_within_rate(
   self: Transaction,
   wallet: Credential,

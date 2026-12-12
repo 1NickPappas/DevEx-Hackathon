@@ -203,6 +203,12 @@ export async function runVenue(): Promise<Report> {
     const provider = makeProvider();
     const funder = await devnetFunder(provider);
     const funderKeyHash = keyHashOf(funder);
+    // The service beneficiary has to be a key of its own. The fee-rate cap
+    // measures *everything* the beneficiary receives against the governed rate,
+    // and a payer's change counts as received - so naming the funder (the
+    // payer) would make every spend look like an over-rate fee, and the cap
+    // would refuse it. A real deployment pays a third-party service provider.
+    const service = await fundedAccount(provider);
 
     // ----- the one-shot boot UTxO, from an account the deployment cannot touch
     // The treasury deployment spends the funder's UTxOs while it parks its
@@ -266,13 +272,16 @@ export async function runVenue(): Promise<Report> {
       // The venue's **order** script, not its pool: the treasury submits orders
       // and a permissionless scooper pays the pool. Paying the pool directly is
       // what a pool creator does, which is exactly what the treasury never does.
-      recipients: [orderAddress, funder.address],
+      // The fee is paid to the beneficiary's *enterprise* address (the flow
+      // derives it from the governed key hash), so that is the form the
+      // allow-list has to name: it matches addresses, not key hashes.
+      recipients: [orderAddress, funder.address, service.enterpriseAddress],
       adaCap: Number(ADA_CAP),
       // The pool's second asset, named by unit: the wallet may fund a pool with
       // it, and no other asset may leave the treasury at all.
       assets: [{ unit: TEST_TOKEN_UNIT, cap: TOKEN_CAP }],
       feeBps: FEE_RATE_BPS,
-      feeBeneficiary: funderKeyHash,
+      feeBeneficiary: service.keyHash,
       applyDelaySecs: APPLY_DELAY_SECS,
     };
     const log = (message: string) => console.log(`  ${message}`);

@@ -22,46 +22,37 @@
  *     recipient allow-list, naming the bound that refused it. That is the
  *     difference between a liquidity provider and a pool creator, enforced.
  *
- * OPEN: the spend that submits the order is still refused, by the *service-fee
- * rate cap* - `Reward[0] failed: Error evaluated`, with the published cap's own
- * hash.
+ * Three refusals stood between this spend and the chain. Each was found by
+ * decoding the *built* transaction and the deployed scripts, and each is fixed:
  *
- * What has been **ruled out** by reading the chain and the scripts (all of it
- * re-checkable from the record, nothing inferred):
- *   - the settings read. The UTxO is a reference input; its datum is inline; it
- *     decodes as the library's `SettingsDatum` (three fields, `next: None`); its
- *     `current` decodes as our `TreasurySettings` (`apply_delay` 3_600_000, fee
- *     `{VerificationKey cccc4c71..., 500 bps}`); and it carries the settings NFT
- *     under the policy the published cap was parameterised with. That is
- *     everything `contracts_library/settings/utils.get_settings_datum` wants -
- *     whose source **is** on disk, under
- *     `on-chain/build/packages/input-output-hk-contracts-library-aiken/`, as is
- *     `smart_wallet/withdrawal.reference_withdraw`, which the cap's handler
- *     calls around the fee rule.
- *   - the arithmetic. The charge is 1 ADA against a 21 ADA movement, and the
- *     governed rate is 500 bps: `1_000_000 * 10_000 <= 500 * 21_000_000`. The
- *     fee carries no non-ADA assets, so the per-asset leg is vacuously true.
- *   - the stateless rule. `reference_withdraw` is
- *     `role_stateless_unchanged(...) && rule(self)`, and the stateless half reads
- *     the `spenders` entry for the script's *own* hash off the wallet UTxO on
- *     both sides (`own_data_from` fails the transaction if either side is
- *     missing, or if its `WalletDatum` does not list that hash). The wallet
- *     UTxO's own datum lists this cap with `Data 0`; the flow's continuation
- *     datum does too (`next: () => 0`); and the wallet output carries the NFT
- *     and the inline datum `wallet_datum` looks for.
- *   - the rebuild. The guard below compares every rebuilt bound's hash with the
- *     published one and it **passes**: the flow parameterises all five bounds
- *     exactly as the deployment did.
- * What is left is therefore something about *this* transaction rather than
- * about the cap's inputs - and it is worth knowing that `boundsFor` rebuilds
- * **five** bounds for this config while the deployed wallet is documented as
- * carrying **six** (the record's config names no transaction-fee cap), so the
- * invoked set and the datum's set are not obviously the same size. The next
- * step is the evaluator's own trace rather than more reading: raise the fuel and
- * see what the CEK machine was doing when the cap errored.
+ * 1. the **service-fee rate cap**. `fee_within_rate` bounds everything the
+ *    beneficiary *receives* by the governed rate applied to the wallet's net
+ *    outflow - and "receives" counts the beneficiary's own change. The venue's
+ *    treasury named the funder as its beneficiary, and the funder is also the
+ *    payer, so its 1295 ADA change was measured as a fee against a 21 ADA
+ *    movement and refused. `venue/sundae.ts` now gives the treasury a
+ *    **distinct service account** - a third party, which is what the rule
+ *    intends - and lists its address; `lib/treasury/fee_cap.ak` documents the
+ *    wart.
+ * 2. the **epoch caps**. Both require the transaction's validity range to sit
+ *    inside one period (`same_period`), and this flow set
+ *    `validUntil = validFrom + interval` - a whole epoch, straddling the
+ *    boundary. It now clamps the window with `capPeriodWindow`, the helper
+ *    `treasury/assemble.ts` uses for the same reason.
+ * 3. the **recipient allow-list**. It matches *addresses*, and the fee output
+ *    goes to the beneficiary's enterprise address, so that - not the base
+ *    address - is the form the treasury's config has to list.
  *
- * Note the mirror's `datum` is the wallet's *new* state (`walletDatumFor`), not
- * the one its UTxO carries.
+ * With those three fixed the treasury's spend is **accepted** and the order
+ * lands at the order script. Two assertions below still fail, and both are
+ * about this flow's reader of the venue's order datum rather than about the
+ * treasury: `deserializeDatum` yields `{ constructor, fields }` while the
+ * reader looks for `alternative`, so `destination` and `details` come back as
+ * objects whose shape it does not recognise. The third is the refusal
+ * attribution: the direct-pool spend *is* refused by the allow-list - the
+ * evaluator names exactly the hash the record carries for it - yet
+ * `attributeRefusal` reports no match, so what needs fixing there is the
+ * helper's parsing, not the chain.
  *
  * The wallet's spend uses the reference-script form (`walletSpendPartsWithReferences`):
  * a wallet invokes every spender on every spend, and the six bounds cannot fit
@@ -82,8 +73,10 @@ import {
   mConStr1,
   output,
   type PlutusScript,
+  pubKeyAddress,
   referenceInput,
   resolveScriptHash,
+  serializeAddressObj,
   type UTxO,
 } from "@meshsdk/core";
 
@@ -93,12 +86,15 @@ import {
   buildWith,
   chainNowMs,
   devnetFunder,
+  devnetSlotConfig,
   landTx,
   makeProvider,
+  NETWORK_ID,
   spendableUtxos,
 } from "../lib/devnet.js";
 import {
   boundsFor,
+  capPeriodWindow,
   periodEnd,
   subtractAssets,
   WALLET_TOKEN_NAME,
@@ -308,8 +304,16 @@ export async function runVenueOrder(): Promise<Report> {
       `destination ${record.adapter.address.slice(0, 24)}..., deposit ${Number(OFFER_ADA) / 1e6} ADA + ${OFFER_ASSET} units`,
     );
 
-    const validFrom = openedAt;
-    const validUntil = openedAt + record.treasury.interval;
+    // The epoch caps charge the whole outflow to the period the transaction's
+    // validity range falls in, and refuse a range that straddles a period
+    // boundary - a transaction must lie inside one period. `capPeriodWindow`
+    // clamps the window to a short span inside the period containing `openedAt`,
+    // which is also the period the accumulators below are written for.
+    const { validFrom, validUntil } = capPeriodWindow(
+      await devnetSlotConfig(),
+      openedAt,
+      record.treasury.interval,
+    );
     const wallet = {
       script: walletScript,
       hash: record.treasury.walletHash,
@@ -376,11 +380,20 @@ export async function runVenueOrder(): Promise<Report> {
       { unit: "lovelace", quantity: SERVICE_FEE.toString() },
     ]).filter((asset) => asset.unit === "lovelace" || BigInt(asset.quantity) > 0n);
 
-    // The beneficiary is a key hash; the funder is that key in this deployment.
+    // The governed service beneficiary, and the address its fee is paid to.
+    //
+    // It must not be the payer: the fee-rate cap bounds everything the
+    // beneficiary *receives* by the rate applied to the wallet's net outflow,
+    // and a payer's own change counts as received. A deployment that names the
+    // payer as beneficiary is refused on every spend - correctly, by that rule.
     const feeBeneficiary = record.treasury.daoConfig.feeBeneficiary;
+    const beneficiaryAddress = serializeAddressObj(
+      pubKeyAddress(feeBeneficiary),
+      NETWORK_ID,
+    );
     checks.record(
-      "the service beneficiary is the funder's key",
-      funderKeyHashOf(funder) === feeBeneficiary,
+      "the service beneficiary is a key of its own, not the payer",
+      funderKeyHashOf(funder) !== feeBeneficiary,
       `${feeBeneficiary.slice(0, 16)}...`,
     );
 
@@ -393,7 +406,7 @@ export async function runVenueOrder(): Promise<Report> {
       ...(parts as unknown[]),
       referenceInput({ utxo: feeTerms! }),
       output({
-        address: funder.enterpriseAddress,
+        address: beneficiaryAddress,
         value: [{ unit: "lovelace", quantity: SERVICE_FEE.toString() }],
       }),
     ];
