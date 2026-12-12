@@ -3,11 +3,16 @@
   "version": "0.0.0",
   "description": "",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "bundle-blueprint": "node scripts/bundle-blueprint.mjs",
+    "predev": "npm run bundle-blueprint",
     "dev": "vite",
+    "prebuild": "npm run bundle-blueprint",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b --noEmit"
+    "pretypecheck": "npm run bundle-blueprint",
+    "typecheck": "tsc -b --noEmit",
+    "pretest": "npm run bundle-blueprint",
+    "test": "vitest run --passWithNoTests"
   },
   "keywords": [],
   "author": "",
@@ -36,6 +41,7 @@
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.2",
-    "vite-plugin-node-polyfills": "^0.28.0"
+    "vite-plugin-node-polyfills": "^0.28.0",
+    "vitest": "^2.0.0"
   }
 }

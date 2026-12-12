@@ -1,0 +1,55 @@
+# Try the live demo
+
+This site is not a video, and not a mock of its own buttons. The DAOs it lists are
+real, on a real test network, and the checks on a DAO page are answered by that
+network.
+
+## Two minutes, no wallet needed
+
+Open the site and pick a DAO from the list.
+
+### 1. Read the pot
+
+The balance, who the operators are, how much may leave in one period, what the pot
+has already spent, and the rule changes waiting to take effect.
+
+**What that means for you:** none of those numbers was typed in. Each one was read
+from the pot's own account on the network, a moment ago.
+
+### 2. Ask the network a question
+
+Near the bottom of a DAO page there is a panel called **Ask the ledger**. It has
+four buttons:
+
+| Button | What the network answers |
+|---|---|
+| A rebalance inside the caps | allowed - every rule ran and passed |
+| A payment past the epoch cap | refused, by the cap |
+| A payment to an address the deployment never listed | refused, by the list |
+| A payment signed below the operator floor | refused, by the pot's own door |
+
+Each button builds a real payment against the pot as it stands right now and hands
+it to the network. The answer comes back word for word.
+
+**What that means for you:** the page is not deciding. If the page disagreed with
+the network, the page would be the one that is wrong.
+
+### 3. Sign one yourself
+
+If you connect your own browser wallet, the panel offers to let *your* wallet sign
+the payment instead. Sign it, and the network still refuses: your key is in the
+payment, and you are not one of the operators.
+
+**What that means for you:** you just watched a real signature fail a real rule.
+
+## What is not real here
+
+Some of the DAOs in the list are hand-written examples. Each row says which mode it
+is in, and the examples' numbers are on no network. Everything else the site shows
+comes from the network - or is named on screen as coming from a file the deployment
+wrote, because a name and a ceiling are not things a network can be asked for.
+
+## Where the money is
+
+Test-network money, not yours. Nothing here is worth taking, which is exactly what
+makes this an honest place to watch a rule refuse a large payment.

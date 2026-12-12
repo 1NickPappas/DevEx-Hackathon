@@ -7,7 +7,7 @@ import { Separator } from "@/components/ui/separator";
 const layers = [
   {
     name: "Aiken checks",
-    count: "101",
+    count: "150",
     unit: "checks",
     command: "just -f on-chain/Justfile test",
     sees: "the logic, in isolation — the epoch accumulator, the rate arithmetic, the predicate on a datum, the locks a vote takes",
@@ -15,10 +15,10 @@ const layers = [
   },
   {
     name: "Devnet flows",
-    count: "108",
-    unit: "tests",
-    command: "just test-integration",
-    sees: "whole transactions against a running chain — real UTxOs, real validity ranges, real ledger rejection reasons, attributed to the script that produced them",
+    count: "140",
+    unit: "flow tests",
+    command: "just -f off-chain/Justfile test",
+    sees: "whole transactions against a running chain — real UTxOs, real validity ranges, real ledger rejection reasons, attributed to the script that produced them. The flows are the five files under `off-chain/tests/treasury/`; the same command also runs the off-chain unit tests",
     blind: "nothing in the paths they cover; but a path has to be reachable for them to cover it at all",
   },
   {
@@ -26,7 +26,7 @@ const layers = [
     count: "102",
     unit: "theorems",
     command: "just -f formal-methods/Justfile verify",
-    sees: "the compiled bytecode itself — the flat, not the source — so the wrapper layer the Aiken tests cannot reach is covered, for all eight validators we wrote",
+    sees: "the compiled bytecode itself — the flat, not the source — so the wrapper layer the Aiken tests cannot reach is covered, for nine of the twelve validators we wrote",
     blind: "reachability: a context a proof accepts may be one the ledger can never produce",
   },
 ];

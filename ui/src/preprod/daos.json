@@ -1,0 +1,211 @@
+{
+  "6c5b398d7629dc0739ba0ac912fece483642a1d9766c7142c90e4c2a9d4b6afa": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "ca20b5a58d9dee6723f99e76b9e21a35d35735f854570e79477997bf": "recipient allow-list",
+      "da192d3cc1d44859e362c80bf6e3280922bfdef7869a75c410b12af7": "ADA epoch cap",
+      "d24daf93942690a0381e554786f4c6378866a53648ea1aeba2a99c4a": "asset allow-list",
+      "e32eed8c0daf49a256c2e3ecb27c4957099ed9342e9f9086f14ed0cd": "per-asset epoch cap (bd3ae991b5aa...)",
+      "758b7f2c5d10e6f3b53f9ea8e2e1f78e10bf9b031e8ea40a54ea763a": "service-fee rate cap",
+      "76aa8472fa061c95aa287cc1dd6f8aeb603ea33343d628bbd2296fd3": "transaction-fee cap"
+    },
+    "network": "local-devnet"
+  },
+  "5657577d6f884bba62b65ee8cccc90a3eedc3eeea59947facbd4ddede5a9c98b": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "0c4ce76d88bfb6f1bc671613c1a1625c2e45c383550d7bf860bad67c": "recipient allow-list",
+      "db6cf10602570566fdcb26d5bcb870fea35389773a86f048968050f8": "ADA epoch cap",
+      "41fdb0adf7e826cb72b3d3f661aac0cab772b61f759f41ec8b75d161": "asset allow-list",
+      "2ec4975c137c3f161507d71ba6d764322e9ab88d43c2a133eca80437": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "9b4c35b6611d003434ba3f27bce3a0596abcb4c63d4a7bb1bd437d567dae352c": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "6d4bdcbf94b7e6eaaa2495ef2e6acf9d7fdc07fb3d085e8be7d96460": "recipient allow-list",
+      "e9472c5a9c189ca9add84c2d0bd8ff9a2b70be2e74200581e205dbce": "ADA epoch cap",
+      "9aafb00ed8891d5f18705008756aafe3f95b95db9e9350d9577e065e": "asset allow-list",
+      "e75657e638cdb20a7e874db1b8e8cd4ea5407af8495f138f5c7cb524": "per-asset epoch cap (bd3ae991b5aa...)",
+      "d77a16f795c9061a86f5636d7222cdcc22a2c8d381896895ec8db47e": "service-fee rate cap",
+      "470415756e2de006989710a10cfa483d5c85b159f2218bc87e51cf6a": "transaction-fee cap"
+    },
+    "network": "local-devnet"
+  },
+  "e747f7a5020cb61c88c573a6a76bbc2e9110346693f888647aec7e8a15006e56": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "37be544d75e693a569393e5ca7c4c832683eab4f289901426dfc78e5": "recipient allow-list",
+      "953c6a8de322bd4af9da8b68492500656d82b85f9afbe03434d7a1cf": "ADA epoch cap",
+      "4f2ae07a97e35623471893d0dc4ef97e627e86d651f621d8f045bf3f": "asset allow-list",
+      "7f9e2e64f354ae27e67a53023f8f00cb644bedf988786710dc846c9f": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "57cb1a39dea54947a420c244bbc1175a775c71fba4a5eda96210d69b5e5b6c75": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "2418cb659acc561b920946890817d03b40b78303c3fd654191a0c0a8": "recipient allow-list",
+      "ba4651da383f17958d36974ed1c2f0c9b2e95e7224543f2ae8e4423c": "ADA epoch cap",
+      "71039a6b38196c34a91475971047d046dc0df52b6b220b4170eb19ca": "asset allow-list",
+      "9d74df5c680ad074a7327b0b0d4ec7267ab95c6d23dadfd13edb1f05": "per-asset epoch cap (bd3ae991b5aa...)",
+      "913641efa8a741ce3a4571b51ab6cf7d4bbd6ae42e26ebc5180c701f": "service-fee rate cap",
+      "9fd94d3fd233671ef3fb3394ba2f1f6a35a6279a890eacd9fac1b269": "transaction-fee cap"
+    },
+    "network": "preprod"
+  },
+  "541f35c8f00258ce4b3b614af756ed7a82048d877e43396e3454072f479cab96": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "0cd12f71fff0e8f178f74d1fc38e820af678503bb9e59ab8ee748d08": "recipient allow-list",
+      "67eb795dace499a459899af6b8cd1d5f20647fec5f9040b5f90ede69": "ADA epoch cap",
+      "03f7335ae1473dfff044af2130f98cd0871ade3f5ed94405d36685b3": "asset allow-list",
+      "20d4a91ad61c3d2a563bc54c74f05828edbe14a4e854b126fe078439": "per-asset epoch cap (bd3ae991b5aa...)",
+      "b7479aedb7082ad817647d48fb5f01e4c1477b61a631bc25a1e5e7b4": "service-fee rate cap",
+      "be1b4c820044942b8ddb89062ba338c7a3488a8c89f2a3738e2f0c81": "transaction-fee cap"
+    },
+    "network": "local-devnet"
+  },
+  "077efd0c5ad5fbc3db4cd7ee91ad5ffd8d7d48e8475e270bd91348c1aa0b736d": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "ac40065a312e5e386b34e446c41fecbf876eecda130b37d0a6249585": "recipient allow-list",
+      "a451021be31c05dce47af90a6cd469e0defc9bed4ce65a6294c4e2d9": "ADA epoch cap",
+      "948a23f7d26d510765b4d35d252560c70e37782ff0924578a836509a": "asset allow-list",
+      "8ac43b6bc5d537ddc10ec6f74ab3ce9e46b59739ce2fc8414015d64e": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "efe7f7954167950027805afd0f7cd91c1fa845897aa65648b5c4956a151bc0cd": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "9b09cc7271cb8a73ecb7405a73a8d351a942e15b100487018d3d43df": "recipient allow-list",
+      "f38d74e6e4de1c8c4bd669ef94ac13f671e9938e4f4e51dafe0276ee": "ADA epoch cap",
+      "2e550618bcf410439a5142501708ebdc38d3c8b827eb10ad0e4e3790": "asset allow-list",
+      "3d20cf41a5424faaad3da060118d37706ef742a27b8cb5169380182f": "per-asset epoch cap (bd3ae991b5aa...)",
+      "84f6181bd38b5511b26544b54fd9da2811ea8ade67ae3ece2bc21048": "service-fee rate cap",
+      "c9ae862dac32d84c7162f21628789381eee47facd9eb9afed5d2ce76": "transaction-fee cap"
+    },
+    "network": "local-devnet"
+  },
+  "da3b03c86202aa068a9c021a2511c9def24392f547b1b0c36eacd921117c134f": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "0cf8097f2a0c9b5342cd12bcb82722c9be10c6017ba861b5fd4ddd41": "recipient allow-list",
+      "b5c716ae55897bc868204bc78de37ac31acf1ce3d5706eb5dd91bdb9": "ADA epoch cap",
+      "3f24f288ccd68b8fad9bc5d1a95f5c3bac85f38be59afaea165df330": "asset allow-list",
+      "afd8f3c984bedafdb8e8475d6fa3ffd23736cdba68994956575975f1": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "9b6805a64443d04123e9e7c6e6e08e271050a2781dbc1a3d7aef9a1323b0cfa0": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "5096a91790dbb127579d12d777a3c994c86f010299dcb4cc206bd1e6": "recipient allow-list",
+      "ca02b69c367e5ee7a55ac63c6904635e9189bb514144bc6b57eb2fe8": "ADA epoch cap",
+      "b9f6aba89d75fb34666483fc32d185aff253e006814547766f7c6207": "asset allow-list",
+      "d9b647f47a7390a71cb4c0fa5fbc499713d5d3502351c87f72f4eed4": "per-asset epoch cap (bd3ae991b5aa...)",
+      "e7965fc7dec0e2bf52724a13a95dc60174da6744291a48b0341d672c": "service-fee rate cap",
+      "6cb1ba504f809771985adaf96bde124a99a76288f471fe8b5a80728a": "transaction-fee cap"
+    },
+    "network": "local-devnet"
+  },
+  "93d9674a933b37bc86cf3d07a0592c470fad018209a2525a88c3df2b12250996": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "972482a54b95539ee025241931db276edb9d95c495b19d5e61dc09b8": "recipient allow-list",
+      "f626077ffeed2032930ec4e98f33e9f169464d0426fbaf4b62947205": "ADA epoch cap",
+      "109041c1c8c75585503d32aa6ff4a865887a6c1311ec543140720503": "asset allow-list",
+      "9f0a6e36d6ffd9e724d737d82dcf33b8795e511c39e8c4979cabb166": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "7ff33d4a4ab4232e13c8928056048be46abb7714c642f10b7cdb4e96e94dff3e": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 6 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "f464873a00ad8dc735936769a86daff389b3b774a385e2e137dbdc0a": "recipient allow-list",
+      "5e13d8eaadeddf0587afeb6fc18ce5095a28c81539d56e857ef42c1f": "ADA epoch cap",
+      "a7e930142b12354dd38a9d837b5ba86d4748e626be02dda19c71e8b6": "asset allow-list",
+      "3f7afd1c57e5ed6c0d35941c1c35f570ad44ce78e6230b771d29dcf2": "per-asset epoch cap (bd3ae991b5aa...)",
+      "4e9c662962060977dc64199194d4efe022ca8fda66f842edc6aed714": "service-fee rate cap",
+      "6119b43b1a8b794a47e7baae37edc2ca9321f81274aeaa6283cd5703": "transaction-fee cap"
+    },
+    "network": "local-devnet"
+  },
+  "93d4a1888ccc6d51415a0e00e5cfc79d8852f249017681976b87e30d42bd57e8": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "dcf06ad088497f419f4e8b05f7b25a49c14b2e68e03720e69b45dd79": "recipient allow-list",
+      "be89079335361067b9b46f2ef62ebccb78f03d5683e21eeaaca3c430": "ADA epoch cap",
+      "217668a4085ab167af55b915b17b5c73f88e306a40580c99af345d2e": "asset allow-list",
+      "9254c3e1c0268763a50b071cdaa40364d5d82f6a3d7fea9d63bc96c9": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "454a1bb1b3f6cc00527bccc47e634c3a90a60e980cd6fe52c6a695617d3399e1": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "80014d6b53bff463528bd9f73426e9a41dd95a580b7dec406e057404": "recipient allow-list",
+      "8a1525bbdd3a60e3e69d01bcb81e02af44d499ec7a3d771a7abf6dcb": "ADA epoch cap",
+      "06a15b8ee72bb27f3adc62efa2dc100e272508d75cda03c868df0c90": "asset allow-list",
+      "25ebbf0e1aa19db054e10ae48501e7857074d065c61cfd1e0f7f39a4": "service-fee rate cap"
+    },
+    "network": "local-devnet"
+  },
+  "671bc099a6cdbd2eab06ccc60b1a7db1792c5c86dc3110547b3479e2ae333c90": {
+    "name": "Second community",
+    "tagline": "A second DAO in the same directory - one query lists both.",
+    "about": "A smaller community with its own caps and its own operators (4 bounds). It exists to prove the directory: it appeared in the same single request as Project X, with no registry and no service involved.",
+    "operatorsLabel": "the stewards",
+    "bounds": {
+      "4eef903372595a52359f966625fbb18a5a4e046e61ad41847db5568d": "recipient allow-list",
+      "93e9a8d155a356f3e74a7b1a949ba158500963b2215de43c4bf3e4cf": "ADA epoch cap",
+      "3c559e93e9119d77ec9739986dacf874324658cca0011155ede9e3d6": "asset allow-list",
+      "270db5868f6518df37350aaeb7bab63542a40fa70df408e55c2c3b76": "service-fee rate cap"
+    },
+    "network": "preprod"
+  }
+}

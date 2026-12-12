@@ -15,7 +15,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Shell } from "@/components/shell";
-import { useDaoDirectory, type DirectoryState } from "@/lib/dao-directory";
+import {
+  useDaoDirectory,
+  type ChainState,
+  type DirectoryState,
+} from "@/lib/dao-directory";
+import { CHAIN_URL } from "@/lib/chain";
+import type { ChainDao } from "@/lib/dao-read";
 import {
   asList,
   asNumber,
@@ -49,6 +55,12 @@ const principles = [
 ];
 
 function LandingHeader() {
+  const { state, chain } = useDaoDirectory();
+  const onChain = chain.status === "ready" && chain.daos.length > 0;
+  // No service answered: creating a DAO from this browser is not available
+  // here, and the control says so instead of leading to a dead form.
+  const noService = state.status === "unreachable";
+
   return (
     <header className="border-b bg-card">
       <div className="mx-auto flex max-w-[1400px] flex-col gap-5 px-6 py-10">
@@ -56,7 +68,9 @@ function LandingHeader() {
           <Landmark className="size-5 text-muted-foreground" />
           <span className="text-sm font-medium">Bounded treasury</span>
           <Badge variant="outline" className="font-normal">
-            sample data — the mock is hand-written; a DAO you deploy here is real and labelled
+            {onChain
+              ? "read from the chain — every number is a live UTxO, no service behind it"
+              : "sample data — the mock is hand-written; a DAO you deploy here is real and labelled"}
           </Badge>
         </div>
         <h1 className="max-w-3xl text-3xl font-semibold tracking-tight">
@@ -69,23 +83,40 @@ function LandingHeader() {
           charge — and an elected M-of-N committee executes rebalances inside them, with no custody
           and no per-action vote.
         </p>
-        <div className="flex flex-wrap gap-3">
-          <Button asChild>
-            <Link to="/dao/new">
+        <div className="flex flex-wrap items-center gap-3">
+          {noService ? (
+            <Button
+              variant="outline"
+              disabled
+              title="creating a DAO needs the local deployment service"
+            >
               Create a DAO
-              <ArrowRight />
-            </Link>
-          </Button>
+            </Button>
+          ) : (
+            <Button asChild>
+              <Link to="/dao/new">
+                Create a DAO
+                <ArrowRight />
+              </Link>
+            </Button>
+          )}
           <Button variant="outline" asChild>
             <Link to="/control-room">Open the control room</Link>
           </Button>
         </div>
+        {noService ? (
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            Creating a DAO needs the local deployment service, which this deployment does not run —
+            the treasuries above are read from the chain. `just demo-boot` deploys them on a local
+            devnet; run the service locally to create one from this page.
+          </p>
+        ) : null}
         <p className="text-sm text-muted-foreground">
           Never touched a blockchain?{" "}
           <Link to="/docs" className="font-medium text-foreground underline underline-offset-4">
             Read the guide
           </Link>{" "}
-          — eight short pages, plain words.
+          — nine short pages, plain words.
         </p>
       </div>
     </header>
@@ -127,6 +158,63 @@ function MockRow({ dao }: { dao: Dao }) {
             {dao.assets.length > 1 ? ` +${dao.assets.length - 1}` : ""}
           </span>
         </div>
+        <div className="flex flex-col">
+          <span className="text-xs text-muted-foreground">operators</span>
+          <span className="text-sm tabular-nums">
+            {dao.operators.threshold} of {dao.operators.total}
+          </span>
+        </div>
+        <div className="flex flex-col">
+          <span className="text-xs text-muted-foreground">active proposals</span>
+          <span className="text-sm tabular-nums">{active}</span>
+        </div>
+        <ArrowRight className="size-4 text-muted-foreground" />
+      </div>
+    </Link>
+  );
+}
+
+/**
+ * A treasury read from the chain. Every number on the row is the chain's own —
+ * the directory entry named the wallet, the wallet's UTxOs hold the balance and
+ * the config instance holds the operators — and the badge says where it came
+ * from. No mock field is borrowed to fill a gap.
+ */
+function ChainRow({ dao }: { dao: ChainDao }) {
+  const active = dao.proposals.filter(isActive).length;
+  const held = dao.assets[0];
+
+  return (
+    <Link
+      // `dao.id` is the entry's asset name; `dao-read.ts` names the one case
+      // where two entries share it.
+      to={`/dao/${dao.id}`}
+      className="group flex flex-wrap items-center justify-between gap-4 rounded-lg border border-emerald-200 bg-emerald-50/30 p-4 transition-colors hover:bg-emerald-50/60"
+    >
+      <div className="flex min-w-[240px] flex-col gap-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-medium group-hover:underline">{dao.name}</h3>
+          <Badge variant="accepted" className="gap-1 font-normal">
+            <CircleCheck className="size-3" />
+            read from the chain
+          </Badge>
+        </div>
+        <p className="text-sm text-muted-foreground">{dao.tagline}</p>
+        {dao.address.length > 0 ? (
+          <p className="font-mono text-xs break-all text-muted-foreground">{dao.address}</p>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        {held ? (
+          <div className="flex flex-col">
+            <span className="text-xs text-muted-foreground">holds</span>
+            <span className="text-sm tabular-nums">
+              {fmt(held.amount)} {held.asset}
+              {dao.assets.length > 1 ? ` +${dao.assets.length - 1}` : ""}
+            </span>
+          </div>
+        ) : null}
         <div className="flex flex-col">
           <span className="text-xs text-muted-foreground">operators</span>
           <span className="text-sm tabular-nums">
@@ -213,44 +301,116 @@ function CreatedRow({ dao }: { dao: CreatedDao }) {
  * The deployment service's own state, on the page: what it is being asked, what it
  * answered, or that it could not be reached — never a row in its place.
  */
-function DirectoryNote({ state }: { state: DirectoryState }) {
+function DirectoryNote({ state, chain }: { state: DirectoryState; chain: ChainState }) {
   if (state.status === "loading") {
     return (
       <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <Loader2 className="size-3.5 animate-spin" />
-        Asking the deployment service at <span className="font-mono">{DEPLOY_URL}</span> which
-        treasuries have been created here…
+        Checking whether any treasury has been created from this browser…
       </p>
     );
   }
-  if (state.status === "unreachable") {
+  if (state.status === "ready" && state.daos.length === 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        Nothing has been created through the deployment service at{" "}
+        <span className="font-mono">{DEPLOY_URL}</span> yet.
+      </p>
+    );
+  }
+  if (state.status === "ready") return null;
+
+  // No service answered. On the deployed site that is the normal state - the
+  // demo reads the chain and runs no service - so the note above the CTA says
+  // what creating a DAO needs, and nothing here calls it a failure.
+  if (chain.status === "ready") return null;
+
+  // Nothing answered at all: the amber box belongs here, and the URL is the
+  // diagnosis rather than a leak.
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2">
+      <Badge variant="pending" className="w-fit gap-1 font-normal">
+        <AlertTriangle className="size-3" />
+        created treasuries could not be listed
+      </Badge>
+      <p className="text-xs text-amber-900">
+        The deployment service at <span className="font-mono">{DEPLOY_URL}</span> could not be
+        reached: {state.message}. The entries below are the ones this site ships — nothing is
+        invented to fill the gap.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Which mode the list below is in, and where its rows came from. The deployed
+ * site reads the chain; when that read fails the list is the labelled mock, and
+ * this says so rather than letting a fixture pass for a live treasury.
+ */
+function ChainNote({ chain, shown }: { chain: ChainState; shown: boolean }) {
+  if (chain.status === "loading") {
+    return (
+      <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        <Loader2 className="size-3.5 animate-spin" />
+        Reading the DAO directory from the chain at <span className="font-mono">{CHAIN_URL}</span>…
+      </p>
+    );
+  }
+
+  if (chain.status === "ready" && shown) {
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="accepted" className="gap-1 font-normal">
+          <CircleCheck className="size-3" />
+          chain — one directory query at <span className="font-mono">{CHAIN_URL}</span>
+        </Badge>
+        <span className="text-xs text-muted-foreground">
+          {chain.daos.length} {chain.daos.length === 1 ? "entry" : "entries"} decoded from the
+          directory
+          {chain.skipped > 0
+            ? `; ${chain.skipped} could not be read (an older entry's datum) and ${
+                chain.skipped === 1 ? "is" : "are"
+              } skipped`
+            : ""}
+          .
+        </span>
+      </div>
+    );
+  }
+
+  if (chain.status === "ready") {
     return (
       <div className="flex flex-col gap-1 rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2">
         <Badge variant="pending" className="w-fit gap-1 font-normal">
           <AlertTriangle className="size-3" />
-          created treasuries could not be listed
+          the chain answered, but the directory is empty
         </Badge>
         <p className="text-xs text-amber-900">
-          The deployment service at <span className="font-mono">{DEPLOY_URL}</span> could not be
-          reached: {state.message}. The entries below are the ones this site ships — nothing is
-          invented to fill the gap.
+          <span className="font-mono">{CHAIN_URL}</span> holds no readable entry
+          {chain.skipped > 0 ? ` (${chain.skipped} skipped)` : ""}, so the rows below are the
+          labelled mock.
         </p>
       </div>
     );
   }
-  if (state.daos.length === 0) {
-    return (
-      <p className="text-xs text-muted-foreground">
-        The deployment service at <span className="font-mono">{DEPLOY_URL}</span> reports no created
-        treasury yet — nothing has been deployed through it.
+
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2">
+      <Badge variant="pending" className="w-fit gap-1 font-normal">
+        <AlertTriangle className="size-3" />
+        the chain could not be read — showing the labelled mock
+      </Badge>
+      <p className="text-xs text-amber-900">
+        <span className="font-mono">{CHAIN_URL}</span> could not be reached: {chain.message}. The
+        rows below are the ones this site ships — sample data, no chain, nothing signed — not an
+        invented live treasury.
       </p>
-    );
-  }
-  return null;
+    </div>
+  );
 }
 
 export function Landing() {
-  const { state } = useDaoDirectory();
+  const { state, chain } = useDaoDirectory();
   const created =
     state.status === "ready"
       ? [...state.daos].sort((a, b) => {
@@ -260,6 +420,14 @@ export function Landing() {
           return tb - ta;
         })
       : [];
+  const chainDaos = chain.status === "ready" ? chain.daos : [];
+  // A directory holds every entry ever written to it, and a devnet keeps the
+  // throwaways earlier runs left. The deployment's own names are the rows it
+  // ships, so those lead; the rest still render, named by their id.
+  const shown = [...chainDaos].sort(
+    (a, b) => Number(b.name !== b.id) - Number(a.name !== a.id),
+  );
+  const showChain = shown.length > 0;
 
   return (
     <Shell header={<LandingHeader />}>
@@ -286,21 +454,25 @@ export function Landing() {
             <h2 className="text-lg font-semibold">DAOs on the platform</h2>
           </div>
           <p className="max-w-3xl text-sm text-muted-foreground">
-            Project X is this repository's real deployment on the local test network. The illustrative
-            treasuries are hand-written examples — sample data, no chain, nothing signed. A treasury
-            labelled <span className="font-medium text-foreground">created here</span> was deployed by
-            this browser through the deployment service, to whatever network that service is pointed
-            at (it names it on each row), and every number of its own comes from that deployment's
+            A treasury labelled <span className="font-medium text-foreground">read from the
+            chain</span> was found by one query to the DAO directory, and every number on it comes
+            from that treasury's own UTxOs — no service of ours is involved. The illustrative
+            treasuries are hand-written examples: sample data, no chain, nothing signed, and the
+            list says which mode it is in. A treasury labelled{" "}
+            <span className="font-medium text-foreground">created here</span> was deployed by this
+            browser through the deployment service, to whatever network that service is pointed at
+            (it names it on each row), and every number of its own comes from that deployment's
             response.
           </p>
-          <DirectoryNote state={state} />
+          <ChainNote chain={chain} shown={showChain} />
+          <DirectoryNote state={state} chain={chain} />
           <div className="flex flex-col gap-3">
             {created.map((dao) => (
               <CreatedRow key={dao.id} dao={dao} />
             ))}
-            {daos.map((dao) => (
-              <MockRow key={dao.id} dao={dao} />
-            ))}
+            {showChain
+              ? shown.map((dao) => <ChainRow key={dao.id} dao={dao} />)
+              : daos.map((dao) => <MockRow key={dao.id} dao={dao} />)}
           </div>
         </section>
       </div>

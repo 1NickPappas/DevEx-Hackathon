@@ -4,29 +4,39 @@ One honest page. Here is what is real and what is not.
 
 ## The rules are real
 
-The five limits are written as real programs. They are checked by an automated test suite, by machine-checked proofs, and on a local test network.
+The limits are written as real programs. They are checked by an automated test suite, by machine-checked proofs, and on a local test network.
 
 A payment inside the rules is accepted there. A payment that breaks one is refused there, with the reason named.
 
 So the behavior you read about on the other pages is behavior that was run, not just written down.
 
-## This website is not
+## The DAOs are real
 
-This website is mostly a mock. It is a pretend version that shows the shape of the real thing.
+Open a DAO and everything on its page is read from the network itself: the pot's balance and its tokens, who the operators are, what this period has spent so far, the service fee, the change waiting behind the delay, and the proposals with their live tally.
 
-Nothing you click here is signed by your wallet, and no money moves.
+The list on the front page is **one query** to something called the directory — one address that every DAO writes a single entry to — so a page can find every DAO that exists without asking a server of ours about any of them.
 
-Two pages are the exception, and both say so on screen:
+There is no server of ours in the middle. Your browser asks the network directly. That is why a page can be slow, and why it will tell you when it cannot reach the chain instead of showing you a number.
 
-- the **Wallet** page can connect to your own browser wallet (CIP-30) and read that wallet's real address and balance straight from the wallet — or, without a real wallet, derive a throwaway address on a local test network and read that instead. It only reads — it never signs and never sends — it names which of the two answered, and when a network is not running it names the endpoint it tried instead of showing a number.
-- the **Create a DAO** page submits the form to a local deployment service, which builds and submits the whole deployment to the local test network. A treasury created that way is labelled **created here** wherever it appears; its own page renders the deployment's tx id, addresses and parameters exactly as the service returned them, and it shows no proposals because none exist. When that service is not running the page says so and shows nothing in its place.
+## Two things the network does not tell us
 
-The balances, the names and the proposals of the other DAOs are examples, chosen to make the rules easy to read.
+The network does not store a DAO's **name**, and it does not store the **ceiling** on a limit. A cap and an allow-list are baked into the little program that enforces them, and a number baked into a program cannot be read from outside it.
+
+So the names, and the words we use for each limit — "the ADA epoch cap" — come from a file the deployment wrote for itself, and each DAO page says plainly that a ceiling is the deployment's own parameter rather than something it read from the chain. What the page shows you it did read is the accumulator: what this period has actually spent.
+
+## Part of this website is a mock
+
+Three of the DAOs in the list are hand-written examples, chosen to make the rules easy to read. Their rows are labelled **illustrative**, and none of their numbers is on any chain.
+
+The **Evidence** page keeps the other half of the promise: every verdict this platform shows corresponds to a real accepted or refused payment that our own tests assert.
+
+## What you can and cannot do here
+
+- The **Wallet** page can connect to your own browser wallet and read its real address and balance — or, with no wallet, read a throwaway address on a local test network. It only reads. It never signs your money away and never sends anything.
+- The **Create a DAO** page needs a small helper running on your own machine, because creating a DAO is a long chain of transactions. This deployment does not run one, so the button is switched off and says so. Run it locally to see the whole thing work.
 
 ## What is not finished yet
 
 The plan is for the pot to earn a small reward on idle money. That is called staking — leaving money in place to earn.
 
-It is specified but not wired up yet. The reason is plain: the setup still builds a pot address that cannot take part in that earning.
-
-So the pot earns nothing today. When that changes, it will be on this page first.
+The pot's address now carries everything it needs for that. But nobody has pointed it at a pool yet, so today the pot earns nothing. When that changes, it will be on this page first.

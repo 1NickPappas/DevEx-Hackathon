@@ -47,7 +47,7 @@ function Section({
   );
 }
 
-function CreateHeader() {
+function CreateHeader({ serviceMissing }: { serviceMissing: boolean }) {
   // Its own read rather than a prop: this component is rendered on its own, and
   // the badge must name the real chain even then.
   const [target, setTarget] = useState<string | undefined>(undefined);
@@ -69,17 +69,28 @@ function CreateHeader() {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">Create a DAO</h1>
           <Badge variant="outline" className="font-normal">
-            deploys to {chainName} — nothing is signed by this browser
+            {serviceMissing
+              ? "needs the local deployment service — nothing is signed by this browser"
+              : `deploys to ${chainName} — nothing is signed by this browser`}
           </Badge>
         </div>
-        <p className="max-w-3xl text-sm text-muted-foreground">
-          One form per deployment. Every field here is a parameter the contracts actually take, so
-          this is the whole configuration surface — there is no hidden setting. Submitting asks the
-          deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and
-          submit the whole stack to the network the service is pointed at, so it takes tens of seconds and produces a
-          real transaction. This page shows nothing until the chain answers, and your browser wallet
-          is never asked to sign.
-        </p>
+        {serviceMissing ? (
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            This site does not run a deployment service, so nothing can be deployed from here. The
+            form below is the whole configuration surface a deployment takes, and the treasuries on
+            the DAOs page are read from the chain. `just demo-boot` deploys them on a local devnet;
+            run the service locally to submit from this page.
+          </p>
+        ) : (
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            One form per deployment. Every field here is a parameter the contracts actually take, so
+            this is the whole configuration surface — there is no hidden setting. Submitting asks the
+            deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and
+            submit the whole stack to the network the service is pointed at, so it takes tens of seconds and produces a
+            real transaction. This page shows nothing until the chain answers, and your browser wallet
+            is never asked to sign.
+          </p>
+        )}
       </div>
     </header>
   );
@@ -191,7 +202,7 @@ function DeployFailureCard({ failure }: { failure: DeployFailure }) {
 }
 
 export function CreateDao() {
-  const { refresh } = useDaoDirectory();
+  const { refresh, state } = useDaoDirectory();
   const [threshold, setThreshold] = useState("3");
   const [operators, setOperators] = useState(
     ["4a7c…9f21", "b8e1…3d47", "1f95…c608", "e2d4…7a19", "6c30…f8b2"].join("\n"),
@@ -219,6 +230,9 @@ export function CreateDao() {
   }, []);
 
   const chainName = target ?? "the service's network";
+  // No service answered: this page cannot deploy, and it says so rather than
+  // showing a form whose only outcome is a failure card.
+  const serviceMissing = state.status === "unreachable";
 
   const operatorList = lines(operators);
   const recipientList = lines(recipients);
@@ -263,9 +277,22 @@ export function CreateDao() {
   };
 
   return (
-    <Shell header={<CreateHeader />}>
+    <Shell header={<CreateHeader serviceMissing={serviceMissing} />}>
       <div className="grid max-w-[1100px] gap-6 lg:grid-cols-[1fr_300px]">
         <div className="flex flex-col gap-5">
+          {serviceMissing ? (
+            <Card className="gap-3">
+              <CardHeader>
+                <CardTitle className="text-base">This page cannot deploy here</CardTitle>
+                <p className="text-xs text-muted-foreground">
+                  Creating a DAO needs the local deployment service, and this deployment does not run
+                  one. The form below is the configuration surface the contracts take; `just
+                  demo-boot` deploys these DAOs on a local devnet, and running the service locally
+                  makes this page submit.
+                </p>
+              </CardHeader>
+            </Card>
+          ) : null}
           <Section
             title="Signature floor — M of N"
             why="Every spend needs at least M of the N configured operators. The operator set is a governed setting, so the DAO can rotate operators later."
@@ -468,10 +495,17 @@ export function CreateDao() {
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 onClick={() => void submit()}
-                disabled={!canSubmit || deploy.status === "pending"}
+                disabled={!canSubmit || deploy.status === "pending" || serviceMissing}
+                title={
+                  serviceMissing ? "creating a DAO needs the local deployment service" : undefined
+                }
               >
                 {deploy.status === "pending" ? <Loader2 className="animate-spin" /> : null}
-                {deploy.status === "pending" ? "Deploying…" : `Deploy to ${chainName}`}
+                {deploy.status === "pending"
+                  ? "Deploying…"
+                  : serviceMissing
+                    ? "Deploy — needs the local service"
+                    : `Deploy to ${chainName}`}
               </Button>
               {deploy.status === "pending" ? (
                 <p className="max-w-xl text-sm text-muted-foreground">

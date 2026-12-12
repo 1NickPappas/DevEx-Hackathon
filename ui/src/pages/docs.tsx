@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import CreateADao from "@/docs/create-a-dao.mdx";
 import GettingASay from "@/docs/getting-a-say.mdx";
 import IsThisReal from "@/docs/is-this-real.mdx";
+import TryTheDemo from "@/docs/try-the-demo.mdx";
 import WhatIsThis from "@/docs/what-is-this.mdx";
 import WhatYouCanDo from "@/docs/what-you-can-do.mdx";
 import WhoDoesWhat from "@/docs/who-does-what.mdx";
@@ -25,6 +26,7 @@ export const docs: DocPage[] = [
   { slug: "getting-a-say", title: "Getting a say", Content: GettingASay },
   { slug: "who-does-what", title: "Who does what", Content: WhoDoesWhat },
   { slug: "why-money-cannot-leave", title: "Why the money cannot just leave", Content: WhyMoneyCannotLeave },
+  { slug: "try-the-demo", title: "Try the live demo", Content: TryTheDemo },
   { slug: "is-this-real", title: "Is this real?", Content: IsThisReal },
   { slug: "words-we-use", title: "Words we use", Content: WordsWeUse },
 ];
@@ -44,7 +46,7 @@ function DocsHeader() {
         </div>
         <h1 className="text-2xl font-semibold tracking-tight">New to all this? Start here.</h1>
         <p className="max-w-2xl text-sm text-muted-foreground">
-          Eight short pages, plain words, one idea at a time. No blockchain knowledge needed.
+          Nine short pages, plain words, one idea at a time. No blockchain knowledge needed.
         </p>
       </div>
     </header>

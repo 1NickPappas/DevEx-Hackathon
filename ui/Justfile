@@ -19,18 +19,50 @@
 # in its place. Point the UI at another service with
 # `VITE_DEPLOY_URL=http://127.0.0.1:9 npm run dev` to see the unreachable state.
 #
+# The DAO pages are the third exception, and the deployed site's only read path:
+# they read the chain directly through a Blockfrost port (VITE_BLOCKFROST_URL +
+# VITE_BLOCKFROST_KEY; the local devnet's VITE_INDEXER_URL when neither is set),
+# so a judge opening the URL sees the deployed DAOs with no service of ours. The
+# directory's address is derived from ../blueprint/plutus.json at build time, and
+# the labels file (src/preprod/daos.json) supplies display text only. When the
+# chain cannot be reached the pages say so and fall back to the labelled mock.
+#
+# A deployed treasury's page also carries a panel - the fourth exception - that
+# builds four real spends of that treasury and asks the node's own evaluator
+# (POST /utils/txs/evaluate) what it makes of each: refused, and by which script,
+# or accepted, with every script's budget. It is the same four cases the
+# off-chain harness asserts, nothing is signed and nothing is submitted, and
+# where the ledger cannot be asked the panel says that instead of guessing.
+#
+# src/preprod/daos.json carries **every network's** rows - each names the
+# `network` it describes - because the deployed preprod bundle reads this file
+# and a local devnet boot must not overwrite it. A boot rewrites only the rows
+# of the chain it ran against (off-chain/scripts/demo/boot.ts), and a page looks
+# its row up by the entry's own asset name - unique to one chain's deployment -
+# so each chain's pages find their own. Switching networks is just the indexer
+# URL. See DEMO_PREPROD.md, "Resuming, and two networks in one `.env`".
+#
 # just dev     serve it on http://localhost:5173 (long-running)
 # just build   install, typecheck and produce dist/
-# just test    typecheck only (there are no behavioural UI tests yet)
+# just test    typecheck, then the unit tests; the devnet integration test skips
+#              itself when no devnet answers, so this stays green either way
 build:
 	@npm install --no-audit --no-fund
 	@npm run build
 
 test:
+	@npm install --no-audit --no-fund
 	@npm run typecheck
+	@npm run test
 
 dev:
 	@npm run dev
 
 clean:
 	@rm -rf dist node_modules
+
+# The deployed demo: the preprod values from the repository .env, baked in.
+# Refuses a bundle pointed at a chain on this machine (scripts/build-preprod.mjs).
+build-preprod:
+	@npm install --no-audit --no-fund
+	@node scripts/build-preprod.mjs
