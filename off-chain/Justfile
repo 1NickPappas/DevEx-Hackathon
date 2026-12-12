@@ -121,6 +121,14 @@ venue-fetch:
 venue: _install _blueprint
     npx tsx scripts/venue/sundae.ts
 
+# The venue flow's second stage: mint the fixture's asset and deposit it into the
+# treasury wallet through the library's own deposit path - an output at the
+# wallet's address without a `WalletDatum` would be unspendable. Needs a devnet
+# running and a recorded deployment (`just -f off-chain/Justfile venue`).
+# See scripts/venue/funding.ts.
+venue-fund: _install _blueprint
+    npx tsx scripts/venue/funding.ts
+
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
 # against a live poll. Stakes, proposes, accepts and casts two votes so the
 # tally sits at the `execute` threshold, cancels the second before the cutoff

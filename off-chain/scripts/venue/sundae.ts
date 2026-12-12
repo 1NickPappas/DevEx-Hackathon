@@ -423,6 +423,13 @@ export async function runVenue(): Promise<Report> {
             // carries, and the fee-terms UTxO its spend reads.
             walletUtxo: treasury.wallet.utxo,
             walletRef: treasury.wallet.ref.utxo,
+    // The wallet's own code, so a later stage can witness it inline. A
+    // reference script's bytes as the provider hands them back are not what
+    // MeshJS's inline `script` wants.
+    walletScript: {
+      code: treasury.wallet.ref.script.code,
+      version: treasury.wallet.ref.script.version,
+    },
             spenders: treasury.wallet.spenders.map((spender) => ({
               tag: spender.tag,
               scriptHash: spender.ref.hash,
