@@ -124,9 +124,13 @@ venue-fetch:
 # to the two rules `treasury/venue.ak` adds. Builds the venue's scripts from our
 # parameters, deploys a treasury whose allow-list names the pool, boots the
 # venue's settings UTxO with the adapter as its treasury address, and publishes
-# the pool script as a reference script. It records the deployment in the
-# gitignored `off-chain/.venue/deployment.json`, so the next stage reuses it.
-# Needs a devnet running (`just -f devnet/Justfile dev`) and the venue built
+# the pool script as a reference script. The treasury's registry is launched
+# with the `{ adapter -> delegate }` entry already in its datum: the adapter is
+# a forced forwarder, so that entry is what lets a position at the adapter be
+# spent from the first block, without waiting out a governed `Propose` ->
+# `apply_delay` -> `Apply` round (`venue-register`). It records the deployment
+# in the gitignored `off-chain/.venue/deployment.json`, so the next stage reuses
+# it. Needs a devnet running (`just -f devnet/Justfile dev`) and the venue built
 # (`just -f off-chain/Justfile venue-fetch`). See scripts/venue/sundae.ts.
 venue: _install _blueprint
     npx tsx scripts/venue/sundae.ts
@@ -159,23 +163,25 @@ venue-order: _install _blueprint
 # certificate; the adapter only runs while its registered delegate's withdraw-0
 # is present), reads the registry entry off the chain, and proves beside the
 # accept that the same spend aimed at a script that is not an allow-listed venue
-# is refused, attributed to the delegate. Needs `venue`, `venue-register` (the
-# adapter -> delegate entry), and a position at the adapter (`venue-order` +
-# `venue-scoop`). See scripts/venue/order.ts (`--withdrawal`).
+# is refused, attributed to the delegate. Needs `venue` (whose registry already
+# names the adapter -> delegate entry, from its launch datum) and a position at
+# the adapter (`venue-order` + `venue-scoop`).
+# See scripts/venue/order.ts (`--withdrawal`).
 venue-withdraw: _install _blueprint
     npx tsx scripts/venue/order.ts --withdrawal
 
 # Register the venue's delegate in the **treasury's own** upgradeability registry.
 # The adapter is a forced forwarder: it only spends its position when the
 # registry's map names the adapter's hash with the delegate's hash as its value,
-# and the delegate's withdraw-0 runs. The venue deploy leaves that map empty, so
-# this is the last prerequisite of the treasury's exit from the venue. It reads
-# the registry UTxO off the chain, `Propose`s the entry (signed with the
-# `propose_auth` key), waits the deployed `apply_delay` read from the queued
-# datum, submits the permissionless `Apply`, and reads the map back: it reports
-# the adapter -> the delegate. Re-running stops if the entry is already present.
-# Needs a devnet running and a recorded deployment (`just -f off-chain/Justfile
-# venue`). See scripts/venue/register.ts.
+# and the delegate's withdraw-0 runs. The venue deploy now launches its registry
+# with that entry already in the datum, so against a current deployment this
+# stage reports the entry present and stops - it is kept for a registry launched
+# without one. It reads the registry UTxO off the chain, `Propose`s the entry
+# (signed with the `propose_auth` key), waits the deployed `apply_delay` read
+# from the queued datum, submits the permissionless `Apply`, and reads the map
+# back: it reports the adapter -> the delegate. Re-running stops if the entry is
+# already present. Needs a devnet running and a recorded deployment (`just -f
+# off-chain/Justfile venue`). See scripts/venue/register.ts.
 venue-register: _install _blueprint
     npx tsx scripts/venue/register.ts
 
@@ -206,19 +212,25 @@ venue-scoop: _install _blueprint
 venue-scoop-withdrawal: _install _blueprint
     npx tsx scripts/venue/scoop.ts --withdrawal
 
-# The venue flow's last stage: **the treasury redeems its position**. The
-# position parked at the adapter is spent *through the adapter* - a forced
-# forwarder - so it runs only with the treasury's registry pointing the adapter
-# at the venue's delegate AND that delegate's withdraw-0 present in the same
-# transaction. This opens the delegate's reward account (in its own transaction,
-# because the ledger refuses a withdraw-0 whose account does not yet exist),
-# finds the LP-bearing position at the adapter and spends it, paying the LP home
-# to the treasury's wallet. It then builds the same spend *without* the
-# delegate's withdraw-0 and reports the adapter's own refusal (evaluated, never
-# submitted), and reads the outcome back off the chain: the position UTxO gone,
+# The venue flow's last stage: **the treasury redeems its position**, and the two
+# rules such a spend has to pass are demonstrated with it. The position parked at
+# the adapter is spent *through the adapter* - a forced forwarder - so it runs
+# only with the treasury's registry pointing the adapter at the venue's delegate
+# AND that delegate's withdraw-0 present in the same transaction. This opens the
+# delegate's reward account (in its own transaction, because the ledger refuses a
+# withdraw-0 whose account does not yet exist), finds the LP-bearing position at
+# the adapter and spends it, paying the LP home to the treasury's wallet. It then
+# builds the same spend *without* the delegate's withdraw-0 and reports the
+# adapter's own refusal, and builds it again *with* the delegate and one thing
+# changed - the destination, the treasury's wallet swapped for a key address -
+# to report the delegate's custody rule refusing it
+# (`validate_position_spend -> destination_allowed`). Both refusals are
+# evaluated, never submitted, and attributed to the script and branch that
+# produced them. It reads the outcome back off the chain: the position UTxO gone,
 # the adapter holding no LP of that policy, the treasury's wallet holding it.
-# Needs a devnet, the venue deployed, the delegate registered (`venue-register`)
-# and a position (`venue-order` + `venue-scoop`). See scripts/venue/redeem.ts.
+# Needs a devnet, the venue deployed (which leaves the adapter's registry entry
+# in place from its launch datum) and a position (`venue-order` + `venue-scoop`).
+# See scripts/venue/redeem.ts.
 venue-redeem: _install _blueprint
     npx tsx scripts/venue/redeem.ts
 

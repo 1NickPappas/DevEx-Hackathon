@@ -21,7 +21,11 @@
  *     withdrawn to where the treasury's positions live.
  *  3. **Deploys the treasury** (`deployTreasury`) whose recipient allow-list
  *     names the pool's address, so the wallet may fund this venue and nothing
- *     else, and whose registry instance is what the adapter resolves through.
+ *     else, and whose registry instance is what the adapter resolves through -
+ *     launched with the `{ adapter -> delegate }` entry already in its map, so
+ *     a position parked at the adapter can be spent from the first block,
+ *     without the governed `Propose` -> `apply_delay` -> `Apply` round
+ *     `scripts/venue/register.ts` otherwise has to wait out (task 10.7).
  *  4. **Publishes the pool script** as a reference-script UTxO, because the
  *     pool's 12.7 kB of code plus the wallet's own witnesses cannot fit one
  *     transaction inline.
@@ -52,12 +56,19 @@ import {
   resolveScriptHash,
   serializePlutusScript,
   stringToHex,
+  type Data,
+  type TxInput,
+  type UTxO,
 } from "@meshsdk/core";
 import {
   addressToData,
   credentialToData,
   outputRefToData,
+  readRegistry,
   SETTINGS_TOKEN_NAME,
+  settingsScript,
+  smartWalletScript,
+  walletConfigToData,
 } from "@contracts-library/meshjs";
 import { ALWAYS_TRUE } from "../lib/fixtures.js";
 
@@ -76,12 +87,15 @@ import {
   devnetFunder,
 } from "../lib/devnet.js";
 import {
+  DEPLOY_SEED_COUNT,
+  DEPLOY_SEED_MIN_LOVELACE,
   deployTreasury,
   outRefKey,
   validatorCode,
+  WALLET_TOKEN_NAME,
   type DaoConfig,
-  type DeployedTreasury,
 } from "../lib/deploy.js";
+import { daoStackParts, keyCred, scriptCred, useValidator } from "../lib/dao-round.js";
 
 // ------------------------------------------------------------------ constants
 
@@ -145,6 +159,32 @@ function venueRevision(): string {
 
 export function script(code: string): PlutusScript {
   return { code, version: "V3" };
+}
+
+/** The adapter's script, under the registry instance it resolves through. */
+function adapterScriptFor(registryPolicy: string): string {
+  return applyParamsToScript(
+    validatorCode("treasury_liquidity_adapter.else"),
+    [registryPolicy, SETTINGS_TOKEN_NAME],
+    "Mesh",
+  );
+}
+
+/** The delegate's script: the wallet it guards, the adapter, and the venues it approves. */
+function delegateScriptFor(p: {
+  walletHash: string;
+  registryPolicy: string;
+  adapterHash: string;
+  venues: Data;
+}): string {
+  const params: Data[] = [
+    mConStr1([p.walletHash]),
+    p.registryPolicy,
+    SETTINGS_TOKEN_NAME,
+    p.adapterHash,
+    p.venues,
+  ];
+  return applyParamsToScript(validatorCode("treasury_venue_delegate.else"), params, "Mesh");
 }
 
 export function addressOf(code: string, stakeHash?: string, isScriptStake = false): string {
@@ -214,6 +254,205 @@ function settingsDatumData(p: {
     // `extensions: Data` - the venue's own escape hatch; we configure nothing.
     mConStr0([]),
   ]);
+}
+
+// ------------------------------------------------------- the deployment plan
+
+/** The lovelace one UTxO carries. */
+const lovelaceOf = (utxo: UTxO): bigint =>
+  BigInt(utxo.output.amount.find((asset) => asset.unit === "lovelace")?.quantity ?? "0");
+
+/** How many UTxOs a deployment parks as seeds, and how many qualifying ones it wants. */
+const SEED_PARTS = DEPLOY_SEED_COUNT + 2;
+
+/**
+ * The five one-shot seeds `deployTreasury` is about to choose, read off the
+ * chain before it is called.
+ *
+ * A deployment picks its own seeds - the funder's spendable UTxOs of at least
+ * `DEPLOY_SEED_MIN_LOVELACE`, in the order the store reports them - and every
+ * instance it builds is parameterised by them, so this one read fixes the
+ * wallet's hash, the registry's policy, and therefore the adapter's and the
+ * delegate's hashes. That is what lets the registry's map be supplied at launch
+ * (`DeployOptions.registry`), which is the only way to have the entry in place
+ * from the first block.
+ *
+ * Two things keep the read honest. Nothing is submitted between it and the
+ * call, so it sees exactly the set the deployment sees; and the deployment's
+ * own split - which fires only when the funder holds fewer than `SEED_PARTS`
+ * qualifying UTxOs, and which would land a transaction whose outputs no read
+ * out here can name - is pre-empted by running the same split first and waiting
+ * for the store to have applied it, so the set cannot shift under the read.
+ *
+ * A seed is a whole UTxO and a parameter of the script it launches, so a
+ * mispredicted seed cannot be repaired afterwards: the caller checks the plan
+ * against the hashes the deployment reports, and fails loudly if they differ.
+ */
+async function plannedSeeds(
+  provider: YaciProvider,
+  funder: Account,
+  log: (message: string) => void,
+): Promise<TxInput[]> {
+  /** Everything the funder may spend right now, and what of it qualifies as a seed. */
+  const spendable = async (): Promise<UTxO[]> =>
+    spendableUtxos(await provider.fetchAddressUTxOs(funder.address));
+  const qualifying = (utxos: UTxO[]): UTxO[] =>
+    utxos.filter((utxo) => lovelaceOf(utxo) >= DEPLOY_SEED_MIN_LOVELACE);
+
+  let spent: string | undefined;
+  if (qualifying(await spendable()).length < SEED_PARTS) {
+    const largest = (await spendable()).reduce((a, b) =>
+      lovelaceOf(a) >= lovelaceOf(b) ? a : b,
+    );
+    // The same parts, the same fee margin and the same single input as
+    // `deployTreasury`'s own split, so its own pass is a no-op afterwards and
+    // the two reads cannot diverge.
+    const each = (lovelaceOf(largest) - 5_000_000n) / BigInt(SEED_PARTS);
+    if (each < DEPLOY_SEED_MIN_LOVELACE) {
+      throw new Error(
+        `the deployment's seeds would have to come from a split of the funder's largest UTxO, ` +
+          `and ${funder.address} holds ${Number(lovelaceOf(largest)) / 1e6} ADA - too little for ` +
+          `${SEED_PARTS} parts of ${Number(DEPLOY_SEED_MIN_LOVELACE) / 1e6} ADA each. ` +
+          `Fund the devnet's funded account and retry.`,
+      );
+    }
+    log(
+      `  splitting the funder's largest UTxO into ${SEED_PARTS} parts, so the deployment's ` +
+        `seeds are known here before it picks them`,
+    );
+    spent = outRefKey(largest);
+    await landTx(
+      provider,
+      "split the funder for the deployment's seeds",
+      async () => {
+        const split = newTxBuilder(provider);
+        for (let i = 0; i < SEED_PARTS; i += 1) {
+          split.txOut(funder.address, [{ unit: "lovelace", quantity: each.toString() }]);
+        }
+        return split.changeAddress(funder.address).selectUtxosFrom([largest]).complete();
+      },
+      [funder],
+      log,
+    );
+  }
+
+  // The read has to be the **settled** one. A store that settles behind the node
+  // would offer the UTxO the split just spent, or miss the parts it minted, and
+  // the deployment's own read is the same call: one that disagrees would pick a
+  // different five, and a seed cannot be replaced once it has been spent.
+  let seeds: UTxO[] = [];
+  for (let attempt = 1; attempt <= 60; attempt += 1) {
+    const live = await spendable();
+    seeds = qualifying(live);
+    const splitApplied =
+      spent === undefined || !live.some((utxo) => outRefKey(utxo) === spent);
+    if (seeds.length >= SEED_PARTS && splitApplied) break;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 1_000);
+    await promise;
+  }
+  if (seeds.length < SEED_PARTS) {
+    throw new Error(
+      `the funder ${funder.address} holds ${seeds.length} UTxO(s) of at least ` +
+        `${Number(DEPLOY_SEED_MIN_LOVELACE) / 1e6} ADA, and a deployment parks ${DEPLOY_SEED_COUNT} ` +
+        `as one-shot seeds: its own split would land a transaction this read cannot name`,
+    );
+  }
+  return seeds.slice(0, DEPLOY_SEED_COUNT).map((utxo) => utxo.input);
+}
+
+/** The `{ adapter -> delegate }` entry a fresh deployment's registry must carry from its launch. */
+interface CustodyPlan {
+  /** What `DeployOptions.registry` is set to. */
+  registry: Map<string, string>;
+  /** The wallet the delegate guards; the deployment has to build this one. */
+  walletHash: string;
+  /** The registry instance the adapter resolves through. */
+  registryPolicy: string;
+  /** The adapter the entry names, and the delegate it resolves to. */
+  adapterHash: string;
+  delegateHash: string;
+}
+
+/**
+ * The registry entry a deployment must carry from its launch datum, computed
+ * from the seeds it is about to spend.
+ *
+ * A registry's map can only be seeded when the instance is launched
+ * (`DeployOptions.registry`), so naming the adapter's logic from the first
+ * block means computing the entry *before* the instance exists. That is
+ * possible because every hash the entry names is a pure function of the
+ * deployment's own seeds: the DAO's proposal policy of the DAO settings seed,
+ * the wallet config's policy of that proposal policy and the config seed, the
+ * wallet of the config's policy and the wallet seed, the registry of its own
+ * seed, and the adapter of the registry's policy. Each step here is the very
+ * call `deployTreasury` makes, in its order.
+ */
+function plannedCustody(p: {
+  funder: Account;
+  config: DaoConfig;
+  seeds: TxInput[];
+  venues: Data;
+}): CustodyPlan {
+  const [walletSeed, daoSettingsSeed, configSeed, , registrySeed] = p.seeds;
+  if (walletSeed === undefined || daoSettingsSeed === undefined || configSeed === undefined) {
+    throw new Error(`a deployment needs ${DEPLOY_SEED_COUNT} seeds, and ${p.seeds.length} were read`);
+  }
+  if (registrySeed === undefined) {
+    throw new Error(`the registry's seed was not among the ${p.seeds.length} read off the chain`);
+  }
+  const funderCred = keyCred(p.funder);
+  const applyDelayMs = p.config.applyDelaySecs * 1_000;
+
+  // The wallet: the DAO's proposal policy fixes what may propose the wallet
+  // config, the config's policy goes into the wallet's own datum, and the
+  // wallet's hash is what the delegate guards.
+  const operatorEffect = useValidator("treasury_bounds_effect.withdraw", [
+    daoStackParts(daoSettingsSeed, funderCred).proposalPolicy,
+    SETTINGS_TOKEN_NAME,
+    walletConfigToData({ members: p.config.operators, threshold: p.config.threshold }),
+  ]);
+  const configScript = settingsScript({
+    seedUtxo: configSeed,
+    proposeAuth: scriptCred(resolveScriptHash(operatorEffect.code, "V3")),
+    applyAuth: funderCred,
+    applyDelay: applyDelayMs,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  });
+  const walletScript = smartWalletScript({
+    seedUtxo: walletSeed,
+    settingsPolicy: resolveScriptHash(configScript.code, "V3"),
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+    walletTokenName: WALLET_TOKEN_NAME,
+    admin: funderCred,
+  });
+  const walletHash = resolveScriptHash(walletScript.code, "V3");
+
+  // The registry: our fork, its own seed, the deployment's admin key, and the
+  // permissionless `treasury_apply` authorizer (`DeployOptions.registryAuth`
+  // is left at its default, so nothing here has to name a key of its own).
+  const applyScript = useValidator("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
+  const registryScript = useValidator("treasury_registry_settings.spend", [
+    outputRefToData(registrySeed),
+    credentialToData(funderCred),
+    credentialToData({ kind: "script", hash: resolveScriptHash(applyScript.code, "V3") }),
+    applyDelayMs,
+    SETTINGS_TOKEN_NAME,
+  ]);
+  const registryPolicy = resolveScriptHash(registryScript.code, "V3");
+
+  const adapterHash = resolveScriptHash(adapterScriptFor(registryPolicy), "V3");
+  const delegateHash = resolveScriptHash(
+    delegateScriptFor({ walletHash, registryPolicy, adapterHash, venues: p.venues }),
+    "V3",
+  );
+  return {
+    registry: new Map([[adapterHash, delegateHash]]),
+    walletHash,
+    registryPolicy,
+    adapterHash,
+    delegateHash,
+  };
 }
 
 // ------------------------------------------------------------------- the run
@@ -307,19 +546,43 @@ export async function runVenue(): Promise<Report> {
       applyDelaySecs: APPLY_DELAY_SECS,
     };
     const log = (message: string) => console.log(`  ${message}`);
-    const treasury = await deployTreasury(config, { log });
+
+    // ----- the registry entry the deployment carries from its first block ----
+    // The adapter is a *forced forwarder*: nothing at its address moves until
+    // its own hash is in the registry's map AND the delegate that maps to runs.
+    // The map can only be seeded when the registry is launched, so the entry
+    // has to be named before the instance exists - and it can be, because every
+    // hash it names is a pure function of the seeds the deployment picks. This
+    // is the route around the governed round: rather than a `Propose` -> wait
+    // out `apply_delay` -> `Apply` for a rule that can hold from the first
+    // block (scripts/venue/register.ts), the deployment launches with the entry
+    // already in its datum, and the hashes it built are checked against the
+    // plan below.
+    const venues = [mConStr0([orderHash, poolHash, mConStr0([])])];
+    checks.scenario("the registry entry the deployment carries from its first block");
+    const seeds = await plannedSeeds(provider, funder, log);
+    const plan = plannedCustody({ funder, config, seeds, venues });
+    const treasury = await deployTreasury(config, { funder, registry: plan.registry, log });
+    if (
+      treasury.walletHash !== plan.walletHash ||
+      treasury.registry.policy !== plan.registryPolicy
+    ) {
+      throw new Error(
+        `the deployment built the wallet at ${treasury.walletHash} and the registry at ` +
+          `${treasury.registry.policy}, not the ${plan.walletHash} / ${plan.registryPolicy} its ` +
+          `seeds predicted: the entry its registry was launched with names hashes that are not the ` +
+          `ones on-chain, so no position at the adapter could ever be spent`,
+      );
+    }
     checks.pass(
       treasury.adopted ? "the treasury was already on-chain (adopted)" : "the treasury deployed",
-      `wallet ${treasury.walletAddress}`,
+      `wallet ${treasury.walletAddress}, registry ${plan.registryPolicy.slice(0, 12)}... ` +
+        `launched with ${plan.registry.size} entry`,
     );
 
     // ----- the adapter: the script the wallet's venue rule names, and the only
     // place the venue's protocol fees may be withdrawn to.
-    const adapterScript = applyParamsToScript(
-      validatorCode("treasury_liquidity_adapter.else"),
-      [treasury.registry.policy, SETTINGS_TOKEN_NAME],
-      "Mesh",
-    );
+    const adapterScript = adapterScriptFor(treasury.registry.policy);
     const adapterAddress = addressOf(adapterScript);
     const adapterHash = resolveScriptHash(adapterScript, "V3");
     checks.pass("the adapter resolves through the deployed registry", `adapter ${adapterHash} at ${adapterAddress}`);
@@ -331,22 +594,38 @@ export async function runVenue(): Promise<Report> {
     // guards, and the venues it approves - here exactly one: the venue's `order`
     // script, because that is the script the treasury pays and so the one the
     // allow-list names, with the pool's LP policy as its position asset.
-    const venueDelegateScript = applyParamsToScript(
-      validatorCode("treasury_venue_delegate.else"),
-      [
-        mConStr1([treasury.walletHash]),
-        treasury.registry.policy,
-        SETTINGS_TOKEN_NAME,
-        adapterHash,
-        [mConStr0([orderHash, poolHash, mConStr0([])])],
-      ],
-      "Mesh",
-    );
+    const venueDelegateScript = delegateScriptFor({
+      walletHash: treasury.walletHash,
+      registryPolicy: treasury.registry.policy,
+      adapterHash,
+      venues,
+    });
     const venueDelegateHash = resolveScriptHash(venueDelegateScript, "V3");
     checks.pass(
       "the venue's delegate is built for this adapter",
       `delegate ${venueDelegateHash} guarding ${adapterHash.slice(0, 12)}...`,
     );
+    if (adapterHash !== plan.adapterHash || venueDelegateHash !== plan.delegateHash) {
+      throw new Error(
+        `this run built the adapter ${adapterHash} and the delegate ${venueDelegateHash}, and the ` +
+          `registry was launched naming ${plan.adapterHash} / ${plan.delegateHash}: the entry does ` +
+          `not name the scripts on the chain, so the adapter would never resolve one`,
+      );
+    }
+    // The registry's own datum is the proof of the first block: read it back
+    // off the chain and check that it pairs this adapter with this delegate.
+    {
+      const registered = readRegistry(treasury.registry.utxo);
+      const mapped = registered.get(adapterHash) ?? registered.get(adapterHash.toLowerCase());
+      checks.record(
+        "the launched registry pairs the adapter with its delegate, read off the chain",
+        mapped?.toLowerCase() === venueDelegateHash.toLowerCase(),
+        `registry ${registered.size} entr${registered.size === 1 ? "y" : "ies"}: ` +
+          `${adapterHash.slice(0, 12)}... -> ${
+            mapped === undefined ? "nothing registered" : `${mapped.slice(0, 12)}...`
+          } (the delegate this run built: ${venueDelegateHash.slice(0, 12)}...)`,
+      );
+    }
 
     // The pool's second asset is the fixture mint's unit, which the allow-list
     // above already names. The token itself is minted into the wallet by the
@@ -522,19 +801,20 @@ export async function runVenue(): Promise<Report> {
           pool: { hash: poolHash, address: poolAddress, ref: poolRef },
           poolStake: { hash: poolStakeHash },
           // The venue's own logic: the adapter forwards to it, so a redeem
-          // invokes it as a withdraw-0. Its reward account is opened and the
-          // registry is pointed at it by the redeem stage, which is where both
-          // are needed.
+          // invokes it as a withdraw-0. Its reward account is opened by the
+          // redeem stage, which is where it is needed - the registry already
+          // names it, from its launch datum.
           venueDelegate: { hash: venueDelegateHash },
           order: { hash: orderHash, address: orderAddress },
           manage: { hash: manageHash },
           adapter: { hash: adapterHash, address: adapterAddress },
-          // The upgradeability registry the adapter resolves through. The
-          // register stage proposes against it, so it is recorded whole: the
-          // parameterised script (a script's hash alone cannot rebuild one),
-          // the address and launch UTxO, and the timelock its `Apply` waits
-          // out. `APPLY_DELAY_SECS` is above the on-chain floor (60_000 ms) and
-          // short enough to wait for inside a test.
+          // The upgradeability registry the adapter resolves through, recorded
+          // whole: the parameterised script (a script's hash alone cannot
+          // rebuild one), the address and launch UTxO, the timelock an `Apply`
+          // would wait out (`APPLY_DELAY_SECS` is above the on-chain floor of
+          // 60_000 ms and short enough to wait for inside a test), and the map
+          // itself - `{ adapter -> delegate }`, in place from the launch datum,
+          // so no `Propose`/`Apply` round is needed for the custody rule.
           registry: {
             policy: treasury.registry.policy,
             address: treasury.registry.address,
@@ -545,6 +825,7 @@ export async function runVenue(): Promise<Report> {
             },
             applyDelayMs: APPLY_DELAY_SECS * 1_000,
             modules: treasury.registry.modules.size,
+            moduleMap: Object.fromEntries(treasury.registry.modules),
           },
           treasury: {
             walletAddress: treasury.walletAddress,

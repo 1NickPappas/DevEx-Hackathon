@@ -43,16 +43,28 @@
  *      (`validate_forward -> delegate_invoked`), evaluated locally - never
  *      submitted.
  *
- *   4. **Reads the outcome back off the chain**: the position UTxO is gone, the
+ *   4. **Refuses the same spend aimed at a key address** - the accepted redeem
+ *      with the delegate present and one thing changed: the address its value
+ *      goes to, from the treasury's wallet to the payer's own key address - and
+ *      attributes that refusal to the delegate's custody rule
+ *      (`validate_position_spend -> destination_allowed`, which admits only the
+ *      treasury's wallet, the adapter and allow-listed venues). This is the
+ *      demonstrable form of "no operator can take custody": the twin differs
+ *      from the accepted transaction in exactly one output's address, and the
+ *      ledger's own error names the delegate that refused it.
+ *
+ *   5. **Reads the outcome back off the chain**: the position UTxO is gone, the
  *      adapter holds no LP of that policy, and the treasury's wallet holds it.
  *
- * Re-running is safe: with no position at the adapter, it reports the position
- * is already gone and stops. It records `redeem: { tx, spent, at }` in
+ * Re-running is safe: with no position at the adapter, it reports what the
+ * record already holds - the redeem and both refusals - rather than failing. It
+ * records `redeem: { tx, spent, at }` and `custody: { refusals: [...] }` in
  * `off-chain/.venue/deployment.json`.
  *
  * Run: `just -f off-chain/Justfile venue-redeem` (needs a devnet running, the
- * venue deployed, the delegate registered by `venue-register`, and a position
- * from `venue-order` + `venue-scoop`).
+ * venue deployed - which now leaves the adapter's registry entry in place from
+ * its launch datum, so no `venue-register` round is needed - and a position from
+ * `venue-order` + `venue-scoop`).
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -88,6 +100,7 @@ import {
   chainNowMs,
   devnetFunder,
   devnetSlotConfig,
+  fundedAccount,
   landTx,
   makeProvider,
   NETWORK_ID,
@@ -109,6 +122,19 @@ interface OutRef {
   outputIndex: number;
 }
 
+/** One refusal this run demonstrated, as the deployment record keeps it. */
+interface CustodyRefusal {
+  /** The check's own label: what was changed, and which script refused it. */
+  case: string;
+  /** The script hash the refusal is attributed to. */
+  by: string;
+  /** The branch that refused it, in the validator's own terms. */
+  branch: string;
+  /** The evaluator's first line, the ledger's own error. */
+  evaluator: string;
+  at: string;
+}
+
 interface Deployment {
   adapter: { hash: string; address: string };
   venueDelegate: { hash: string };
@@ -121,6 +147,7 @@ interface Deployment {
   };
   treasury: { walletAddress: string; walletHash: string };
   redeem?: { tx: string; spent: string; at: string };
+  custody?: { refusals: CustodyRefusal[] };
 }
 
 function readRecord(): Deployment {
@@ -279,7 +306,9 @@ export async function runVenueRedeem(): Promise<Report> {
     );
 
     if (found === undefined) {
-      // Re-run: the redeem already happened, so there is nothing to do.
+      // Re-run: the redeem already happened, so this run reports what the
+      // deployment's record holds - the redeem and every refusal it
+      // demonstrated - rather than failing on a position that is gone.
       const already = record.redeem;
       console.log(
         `\nNo position carrying ${short(poolPolicy)} LP sits at the adapter - ` +
@@ -291,6 +320,18 @@ export async function runVenueRedeem(): Promise<Report> {
           ? `no LP of policy ${poolPolicy} at ${record.adapter.address.slice(0, 24)}...`
           : `redeemed in ${already.tx.slice(0, 16)}... at ${already.at}`,
       );
+      if (already !== undefined) {
+        checks.pass(
+          "the redeeming transaction was accepted by the registered delegate",
+          `tx ${already.tx}, spent ${already.spent}, at ${already.at}`,
+        );
+      }
+      for (const refusal of record.custody?.refusals ?? []) {
+        checks.pass(
+          `the ${refusal.case} (recorded)`,
+          `${refusal.branch} [script ${refusal.by}]\nevaluator:  ${refusal.evaluator}`,
+        );
+      }
       return { flow: "venue-redeem", checks: checks.checks };
     }
 
@@ -315,7 +356,17 @@ export async function runVenueRedeem(): Promise<Report> {
     // the payer also contributes one small UTxO - its leftover is swept to the
     // treasury's wallet with the position (a key-address change output would be
     // refused by the delegate).
-    const spendable = spendableUtxos(await provider.fetchAddressUTxOs(funder.address));
+    //
+    // Both come from a throwaway account funded for this run rather than from
+    // the deployment's own payer, which has spent from its UTxO set moments ago
+    // (the order, the pool, the scoop and the registration above) and whose
+    // store read therefore hands back UTxOs the node may already have spent. A
+    // collateral input cannot be re-picked once the transaction is built, and a
+    // spent one arrives at the node as `NoCollateralInputs`. A key nothing else
+    // has ever touched is unspent by construction - and it keeps the accepted
+    // redeem and its two refusal twins sharing one input set exactly.
+    const feePayer = await fundedAccount(provider, [6, 2]);
+    const spendable = spendableUtxos(await provider.fetchAddressUTxOs(feePayer.address));
     const coinOnly = (utxo: UTxO): bigint | undefined => {
       const [only] = utxo.output.amount;
       return utxo.output.amount.length === 1 && only?.unit === "lovelace"
@@ -330,8 +381,8 @@ export async function runVenueRedeem(): Promise<Report> {
     );
     if (collateralUtxo === undefined || payerUtxo === undefined) {
       throw new Error(
-        `the funder holds no lovelace-only UTxOs for the collateral (${COLLATERAL_LOVELACE}) ` +
-          `and the fee (${PAYER_LOVELACE})`,
+        `the fee payer ${feePayer.address} holds no lovelace-only UTxOs for the collateral ` +
+          `(${COLLATERAL_LOVELACE}) and the fee (${PAYER_LOVELACE})`,
       );
     }
 
@@ -356,14 +407,15 @@ export async function runVenueRedeem(): Promise<Report> {
     /**
      * The redeem's parts: the delegate's withdraw-0 (unless we are building the
      * refusal twin), the registry as a reference input, the position spent
-     * through the adapter, and a collateral part. `sendAllTo` sends the
-     * position's whole value home to the treasury's wallet - the only legal
-     * destination for a position besides the adapter and an allow-listed venue.
+     * through the adapter, and a collateral part. `sendTo` is where the whole
+     * position goes: the treasury's wallet for the accepted redeem - the only
+     * legal destination besides the adapter and an allow-listed venue - and a
+     * key address for the custody twin.
      */
-    async function buildRedeem(withDelegate: boolean): Promise<string> {
+    async function buildRedeem(p: { delegate: boolean; sendTo: string }): Promise<string> {
       const authorizer: ScriptAuthorizer = { scriptCbor: delegateScript.code };
       const parts: PartsInput = [
-        ...(withDelegate
+        ...(p.delegate
           ? authorizationParts(scriptCred(delegateHash), authorizer)
           : []),
         referenceInput({ utxo: registryUtxo }),
@@ -378,56 +430,90 @@ export async function runVenueRedeem(): Promise<Report> {
       const { tx } = await builder.build(parts, {
         // Only the chosen key UTxO may be selected - the collateral is given as
         // a part, and no other payer UTxO is offered, so no key-address change
-        // output can appear: `sendAllTo` sweeps everything to the treasury.
-        payer: { changeAddress: funder.address, utxos: [payerUtxo] },
+        // output can appear: `sendAllTo` sweeps everything to `sendTo` - the
+        // treasury's wallet, or, for the custody twin, a key address.
+        payer: { changeAddress: feePayer.address, utxos: [payerUtxo] },
         topUpCollateral: false,
         collateralReturn: false,
-        sendAllTo: walletAddress,
+        sendAllTo: p.sendTo,
       });
       return tx;
+    }
+
+    /**
+     * Build a spend the rule under test must refuse, and attribute the refusal
+     * to the script and the branch that produced it. The local evaluator runs
+     * the same UPLC the ledger would, so nothing here is submitted - and a twin
+     * that comes back ACCEPTED is a failed check, never a silent pass.
+     */
+    async function refused(p: {
+      case: string;
+      branch: string;
+      hash: string;
+      purpose: string;
+      build: () => Promise<string>;
+    }): Promise<CustodyRefusal> {
+      let failure: unknown;
+      try {
+        await p.build();
+        failure = undefined;
+      } catch (err) {
+        failure = err;
+      }
+      const at = asDate(await chainNowMs());
+      if (failure === undefined) {
+        checks.fail(
+          `the ${p.case}`,
+          "the transaction was ACCEPTED (the rule under test did not fire)",
+        );
+        return { case: p.case, by: p.hash, branch: p.branch, evaluator: "accepted, not refused", at };
+      }
+      const attributed = attributeRefusal(failure, { purpose: p.purpose, hash: p.hash });
+      checks.record(
+        `the ${p.case}`,
+        attributed.matched,
+        attributed.matched
+          ? `${p.branch}\nevaluator:  ${attributed.message} [script ${attributed.script}]`
+          : `refused, but NOT by the script this case names (${p.hash}):\n${firstLine(failure)}` +
+            `${attributed.script === undefined ? " (no script hash reported)" : ` [script ${attributed.script}]`}`,
+      );
+      return { case: p.case, by: p.hash, branch: p.branch, evaluator: attributed.message, at };
     }
 
     checks.scenario("the redeem");
     const redeemHash = await landTx(
       provider,
       "redeem the position through the adapter",
-      async () => buildRedeem(true),
-      [funder],
+      async () => buildRedeem({ delegate: true, sendTo: walletAddress }),
+      [feePayer],
       log,
     );
     checks.pass("the redeem is accepted", `tx ${redeemHash.slice(0, 16)}...`);
 
+    checks.scenario("the two rules a position spend has to pass");
     // The same spend without the delegate's withdraw-0: the forced-forward rule
-    // refuses it. The local evaluator runs the same UPLC the ledger would, so
-    // this is the adapter's own refusal, attributed to its hash, never submitted.
-    let refusal: unknown;
-    try {
-      await buildRedeem(false);
-      refusal = undefined;
-    } catch (err) {
-      refusal = err;
-    }
-    if (refusal === undefined) {
-      checks.fail(
-        "the same spend without the delegate's withdraw-0 is refused by the adapter",
-        "the transaction was ACCEPTED (the forced-forward rule did not fire)",
-      );
-    } else {
-      const attributed = attributeRefusal(refusal, {
-        purpose: "spend",
-        hash: adapterHash,
-      });
-      checks.record(
-        "the same spend without the delegate's withdraw-0 is refused by the adapter",
-        attributed.matched,
-        attributed.matched
-          ? "treasury_liquidity_adapter -> validate_forward -> delegate_invoked " +
-            "(the registered delegate does not run)\n" +
-            `evaluator:  ${attributed.message} [script ${attributed.script}]`
-          : `refused, but NOT by spend ${adapterHash}:\n${firstLine(refusal)}` +
-            `${attributed.script === undefined ? " (no script hash reported)" : ` [script ${attributed.script}]`}`,
-      );
-    }
+    // refuses it, and the evaluator names the adapter's own spend purpose.
+    const noDelegate = await refused({
+      case: "same spend without the delegate's withdraw-0 is refused by the adapter",
+      branch: "treasury_liquidity_adapter -> validate_forward -> delegate_invoked",
+      hash: adapterHash,
+      purpose: "spend",
+      build: () => buildRedeem({ delegate: false, sendTo: walletAddress }),
+    });
+
+    // The custody rule: the same spend with the delegate present and one thing
+    // changed - the address the position's whole value goes to. A key address is
+    // never legal, and it is the delegate that reads that, so the refusal names
+    // the delegate's withdraw-0 and not the adapter that admitted it.
+    const keyAddress = await refused({
+      case: "same spend aimed at a key address is refused by the delegate",
+      branch:
+        "treasury_venue_delegate -> validate_position_spend -> destination_allowed " +
+        "(only the treasury's wallet, the adapter and allow-listed venues are legal)",
+      hash: delegateHash,
+      purpose: "withdrawal",
+      build: () => buildRedeem({ delegate: true, sendTo: funder.address }),
+    });
 
     // ----- what the chain says now ------------------------------------------
     checks.scenario("what the chain says now");
@@ -472,10 +558,17 @@ export async function runVenueRedeem(): Promise<Report> {
     );
 
     const at = await chainNowMs();
-    recordRedeem(redeemHash, spentAt, at);
+    recordRedeem({
+      tx: redeemHash,
+      spent: spentAt,
+      atMs: at,
+      refusals: [noDelegate, keyAddress],
+    });
     checks.pass(
-      "the redemption is recorded",
-      `redeem = { tx: ${redeemHash.slice(0, 16)}..., spent: ${spentAt}, at: ${asDate(at)} }`,
+      "the redemption and the refusals it demonstrated are recorded",
+      `redeem = { tx: ${redeemHash.slice(0, 16)}..., spent: ${spentAt}, at: ${asDate(at)} }; ` +
+        `custody.refusals = [${short(noDelegate.by)} (${noDelegate.case}), ` +
+        `${short(keyAddress.by)} (${keyAddress.case})]`,
     );
 
     return { flow: "venue-redeem", checks: checks.checks };
@@ -484,10 +577,16 @@ export async function runVenueRedeem(): Promise<Report> {
   }
 }
 
-/** Record the redeem, without disturbing the rest of the deployment record. */
-function recordRedeem(tx: string, spent: string, atMs: number): void {
+/** Record the redeem and the refusals it demonstrated, without disturbing the rest of the record. */
+function recordRedeem(p: {
+  tx: string;
+  spent: string;
+  atMs: number;
+  refusals: CustodyRefusal[];
+}): void {
   const raw = JSON.parse(readFileSync(RECORD, "utf8")) as Record<string, unknown>;
-  raw.redeem = { tx, spent, at: new Date(atMs).toISOString() };
+  raw.redeem = { tx: p.tx, spent: p.spent, at: new Date(p.atMs).toISOString() };
+  raw.custody = { refusals: p.refusals };
   writeFileSync(
     RECORD,
     `${JSON.stringify(raw, (_key, value) => (typeof value === "bigint" ? value.toString() : value), 2)}\n`,
