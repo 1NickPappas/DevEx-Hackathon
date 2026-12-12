@@ -38,14 +38,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # The blueprint first: the UI's `prebuild` hook reads it to derive the index
-      # address, and it is not committed. `on-chain/Justfile`'s build is this one
-      # command.
+      # address, and it is not committed. `on-chain/Justfile`'s build is these
+      # commands: `aiken build` writes `on-chain/plutus.json` and the recipe copies
+      # it to the repository's `blueprint/`. The assertion is deliberate - without
+      # the copy the bundle carries a null address, and the page then reports an
+      # unreadable chain instead of a demo.
       - uses: aiken-lang/setup-aiken@v1
         with:
           version: v1.1.24
       - name: Compile the contracts (blueprint/plutus.json)
         working-directory: on-chain
-        run: aiken build
+        run: |
+          aiken build
+          cp -f plutus.json ../blueprint/plutus.json
+          test -s ../blueprint/plutus.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
