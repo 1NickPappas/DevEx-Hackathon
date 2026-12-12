@@ -415,7 +415,11 @@ export async function runVenue(): Promise<Report> {
             walletAddress: treasury.walletAddress,
             walletHash: treasury.walletHash,
             registryPolicy: treasury.registry.policy,
-            config,
+            // The wallet's own settings instance - the M-of-N config that every
+            // spend reads as a reference input - and the deployment's config as
+            // data, for anything that only wants the numbers.
+            configUtxo: treasury.config.utxo,
+            daoConfig: config,
             // What spending this wallet needs, recorded so the pool-creation
             // stage can run against this deployment instead of deploying
             // another one: the UTxO it holds, the reference script that

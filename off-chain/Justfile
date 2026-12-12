@@ -129,6 +129,13 @@ venue: _install _blueprint
 venue-fund: _install _blueprint
     npx tsx scripts/venue/funding.ts
 
+# The venue flow's third stage: the treasury submits a liquidity order to the
+# venue's order script, and the same spend aimed at the pool is refused by the
+# recipient allow-list. Needs `venue` (the deployment) and `venue-fund` (the
+# treasury's second asset). See scripts/venue/order.ts.
+venue-order: _install _blueprint
+    npx tsx scripts/venue/order.ts
+
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
 # against a live poll. Stakes, proposes, accepts and casts two votes so the
 # tally sits at the `execute` threshold, cancels the second before the cutoff
