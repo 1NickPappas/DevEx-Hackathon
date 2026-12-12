@@ -153,7 +153,10 @@ export async function runVenueFunding(): Promise<Report> {
     };
 
     checks.scenario("the deposit");
+    // ADA as well as the fixture's asset: the wallet's own minimum coin is not a
+    // spending budget, and a liquidity order needs both legs of the pair.
     const deposit = [
+      { unit: "lovelace", quantity: (100n * 1_000_000n).toString() },
       { unit: record.testAsset.unit, quantity: DEPOSIT.toString() },
     ];
     const depositHash = await landTx(
