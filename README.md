@@ -34,6 +34,22 @@ just test     # Build the blueprint, then run every component's tests
 just clean    # Remove build artifacts
 ```
 
+### Run it locally, end to end
+
+One command from a fresh clone to something you can click through:
+
+```bash
+just local                            # devnet (left running) + the demo's DAOs + the DeFi venue
+just -f off-chain/Justfile serve      # the DAO-creation service, on port 8787
+just -f ui/Justfile dev               # the app, http://localhost:5173
+```
+
+`just local` builds everything, starts a **persistent** devnet, deploys the demo's
+preconfigured DAOs and a real AMM venue against a treasury, and hands the shell back.
+It is deliberately not part of `build`/`test`/`clean` — those must never need a devnet, and
+`just test` brings its own throwaway one. Stop the devnet with
+`just -f devnet/Justfile clean`.
+
 ## Components
 
 - **On-chain (`on-chain/`)** — the Aiken validators. `just build-on-chain` compiles them and
@@ -88,6 +104,18 @@ Two things to know before building for judging:
   why the alternative — a proxy — was rejected.
 - **Creating a DAO needs the local service** (`just -f off-chain/Justfile serve`). The
   deployed demo does not run one and says so, rather than showing a button that cannot work.
+
+### On preprod
+
+The same scripts run against a public network; `.env` decides which (blank `INDEXER_URL`
+means "the provider in `.env`", i.e. preprod). [`docs/preprod.md`](docs/preprod.md) is the
+runbook — the wallet, what each command costs, and what to do when one fails.
+
+```bash
+just -f off-chain/Justfile preprod-tx --submit       # a real transaction from the funded wallet
+just -f off-chain/Justfile preprod-deposit --submit  # fund an existing DAO's treasury, the way its validator requires
+just -f off-chain/Justfile preprod-setup --venue minswap-v2 --check  # re-derive the venue's script from the chain
+```
 
 ## Where to look
 

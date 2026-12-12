@@ -295,6 +295,12 @@ export async function runVenueOrder(): Promise<Report> {
       treasuryPolicy: (settingsUnit?.unit ?? "").slice(0, 56),
       interval: record.treasury.interval,
     });
+    log(
+      `  fee terms datum: ${feeTerms!.output.plutusData === undefined ? "ABSENT" : String(feeTerms!.output.plutusData).slice(0, 24)}`,
+    );
+    log(
+      `  config datum: ${record.treasury.configUtxo.output.plutusData === undefined ? "ABSENT" : String(record.treasury.configUtxo.output.plutusData).slice(0, 24)}`,
+    );
     // Every rebuilt bound hashes to the one the deployment published (checked
     // while this stage was written): the config the record carries is the config
     // the wallet was built with, so nothing here needs re-deploying.

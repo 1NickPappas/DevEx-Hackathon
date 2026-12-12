@@ -52,6 +52,15 @@ just clean    # Remove build artifacts (and blueprint/plutus.json)
 
 `build`, `test`, and `clean` are the only **aggregated** targets — they terminate and compose. Long-running or interactive modes live per component and are **not** aggregated.
 
+`just local` is the one aggregated target that *needs* a chain and *leaves* one running: it
+builds everything, starts a **persistent** devnet, deploys the demo's preconfigured DAOs and a
+real AMM venue against a treasury, and hands the shell back. `just -f off-chain/Justfile serve`
+(the DAO-creation service) and `just -f ui/Justfile dev` are what to run next. It passes the
+devnet's endpoints to the steps that talk to a chain, because an *exported* `INDEXER_URL` wins
+over `.env` for every consumer — without that, a shell holding a blank exported value would send
+the demo and the venue at preprod, where they deploy for real. Everything else runs against
+preprod by leaving `INDEXER_URL` blank — see [`docs/preprod.md`](docs/preprod.md).
+
 **See [`.agents/standards.md`](.agents/standards.md) for the full command reference** — per-component targets, the local devnet, the DAO deploy/play flow, and formal verification.
 
 ## Components
@@ -159,6 +168,44 @@ Constraints to know before extending it:
   a provisional change output at it, and it is not a decodable bech32 address — `addressToData` →
   `deserializeAddress` throws on its checksum — so naming it fails the build outright, before any
   check could run. `payerAddresses` in `assemble.ts` is what the allow-list is built from.
+
+### The DeFi venue (extension component)
+
+A treasury that may only fund an allow-listed venue, as a *deployment parameter* rather than new
+plumbing: the adapter is a forced forwarder, so "support another venue" is a registry entry plus a
+recipient allow-list that names it. `on-chain/lib/treasury/venue.ak` carries the allow-list and two
+rules — `validate_funding` (a wallet bound) and `validate_position_spend` (the adapter's registered
+delegate) — wired as `treasury_venue_bound` and `treasury_venue_delegate`; `just test-on-chain`
+covers both. The position label (`PositionDatum`) is what a client reads to say which venue a
+position is in.
+
+**The treasury never creates a pool.** A pool is made by someone else (on a fresh devnet, by the
+fixture); the treasury only ever *joins* one, and joining is **submitting an order**: it pays the
+venue's `order` script the assets plus a receiver datum, and a permissionless scooper executes it,
+paying the position asset to the receiver — our adapter. That is what makes "positions return to
+the treasury" the venue's own rule rather than our bookkeeping, and it is the shape the DEX leg
+names for any venue (`success_receiver` = our script + datum).
+
+Two venues, and they are not symmetric:
+
+- **Devnet — SundaeSwap V3, from pinned source.** `just -f off-chain/Justfile venue-fetch` builds
+  it at revision `be33466b` into `off-chain/.venue/`; `venue` deploys it *and* a treasury whose
+  recipient allow-list names the venue's order script (the only address the treasury pays — a pool
+  is paid by a scooper, never by the treasury, which is the allow-list's whole point), and
+  `venue-boot` runs fetch + deploy + fund in one go. `venue-order` is the treasury's own order flow.
+- **Preprod — Minswap V2, rules only.** `off-chain/scripts/venue/venues.ts` holds a venue's facts
+  per network. `preprod-setup --venue minswap-v2 --check` re-derives the order script's hash from
+  the script Minswap itself publishes as its `orderRef` reference UTxO (`--check` compares the two,
+  so the constant cannot drift unnoticed), and `--dry` prints the rules a deployment would carry —
+  the admitted addresses and the asset allow-list with its per-epoch cap — without deploying. A
+  Minswap-specific order builder is **not** written; what exists is the allow-list that would admit
+  one. `venue.ts` refuses off a devnet by itself (it brews a throwaway wallet from the faucet),
+  which is why the devnet venue is the one that runs end to end.
+
+Funding is the same idea from the other side: a treasury is a **script** address whose wallet
+validator reads a `WalletDatum` off the UTxO it spends, so a plain payment to one is unspendable
+— `just -f off-chain/Justfile preprod-deposit` is how it is done (it spends the wallet's own UTxO
+and re-creates it with the same datum and more value).
 
 ## Specification (OpenSpec)
 

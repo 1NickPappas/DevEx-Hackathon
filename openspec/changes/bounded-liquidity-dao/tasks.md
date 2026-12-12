@@ -66,11 +66,19 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 ## 7. DeFi integration on preprod
 
 - [ ] 7.1 Obtain integrable contracts/addresses for the lending venue (FluidTokens target, falling back to any venue with published contracts); record the hashes
+
+- The **DEX** venue's identity is resolved for preprod: Minswap V2, whose order script hash is derived from the script the venue publishes as its own `orderRef` reference UTxO (`8c98f053…#0`) and re-derived from the chain by `preprod-setup --venue minswap-v2 --check`. The **lending** venue is still open.
 - [ ] 7.2 Deploy the four contracts to preprod and record the addresses in `docs/`; verify with a read-only query
 - [ ] 7.3 Execute a DEX liquidity deployment (Minswap V2 order with our script as `success_receiver`); verify the LP-token UTxO lands at our script
+
+- Half of it is in place and spends nothing: the treasury's *rules* for that venue — its order script in the recipient allow-list, the pool's units in the asset allow-list with a per-epoch cap — are built by `preprod-setup --venue minswap-v2 --pool-asset <unit>` and printable with `--dry`. The order *builder* for Minswap is not written; the order flow that exists is the devnet venue's (SundaeSwap, `venue-order`).
 - [ ] 7.4 Execute a lending deployment; verify the position UTxO returns to our script
 - [ ] 7.5 Onboard one pilot treasury on preprod (deploy, fund, delegate stake, one governed rebalance); verify the fee charge is recorded and the demo script passes
+
+- Funding an *existing* treasury on preprod is now a real, verified command: `preprod-deposit` (tx `5aa1218e…`, the flagship treasury 115 → 117 ADA), which exists because a plain payment to a treasury address lands a datum-less UTxO its own validator can never spend. Delegation and a governed rebalance on preprod remain open.
 - [ ] 7.6 Update `README.md` and `AGENTS.md` for the new components; verify all doc links resolve
+
+- `README.md`, `AGENTS.md`, `.agents/standards.md` and `docs/preprod.md` now carry the venue component, `just local`, the preprod recipes (`preprod-tx --to`, `preprod-deposit`, `preprod-setup --venue/--dry/--check`) and the rule that an exported `INDEXER_URL` overrides `.env`.
 
 ## 8. Formal verification of the forks
 

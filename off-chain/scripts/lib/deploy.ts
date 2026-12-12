@@ -1106,8 +1106,18 @@ async function splitFunderForSeeds(p: {
 
 // ------------------------------------------------------------------- adoption
 
-/** How far back the funder's history is read when looking for a deployment. */
-export const ADOPT_HISTORY = 100;
+/**
+ * How far back the funder's history is read when looking for a deployment.
+ *
+ * Adoption finds a deployment by hashing the candidate seeds it spent, so the
+ * window has to reach back past that deployment's own transactions - and on a
+ * devnet that has been used for a while that is hundreds of transactions, not
+ * tens. Reading further is cheap (the history is paged, 100 hashes per request,
+ * and the pages are only *hashes*), and the scan itself stops as soon as every
+ * piece is found, so the real cost is the distance to the deployment rather
+ * than this number.
+ */
+export const ADOPT_HISTORY = 1000;
 /** How many transactions past the mint are scanned for the deployment's instances. */
 export const ADOPT_SCAN = 40;
 

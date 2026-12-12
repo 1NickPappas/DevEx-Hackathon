@@ -7,6 +7,16 @@
 # such a mode. Run one directly, e.g. `just -f <dir>/Justfile dev`; list a
 # component's targets with `just -f <dir>/Justfile --list`. See README.md.
 
+# The devnet's own endpoints, exactly as `devnet/scripts/set-env.mjs` publishes
+# them into ../.env. `local` passes them to the steps that talk to a chain,
+# because an *ambient* INDEXER_URL wins over the file for every consumer
+# (`dotenv` does not override what is already exported): a shell that exported
+# the file's keys would otherwise send the demo and the venue at a public chain,
+# where they deploy for real. Pinned here rather than trusted to the ambient
+# environment.
+DEVNET_STORE_URL := "http://localhost:8080/api/v1/"
+DEVNET_ADMIN_URL := "http://localhost:10000"
+
 default:
     @just --list
 
@@ -65,6 +75,26 @@ demo-check:
 # Boot, then prove what was booted.
 demo: demo-boot demo-check
     @echo '{{BOLD + GREEN}}✓ demo ready{{NORMAL}}'
+
+# --- The local environment ---
+# One command from a fresh clone to a local environment to click through: the
+# devnet (started in the background and left running), the demo's preconfigured
+# DAOs, and the DeFi venue deployed against a treasury. Deliberately NOT part of
+# build/test/clean: those must never need a devnet, and `test` brings its own
+# throwaway one. This leaves one running. Then, to use it:
+#   just -f off-chain/Justfile serve   # the deployment service (port 8787)
+#   just -f ui/Justfile dev            # the app (http://localhost:5173)
+# Stop the devnet with `just -f devnet/Justfile clean`.
+local: build
+    @echo '{{BOLD + CYAN}}▶ local · devnet{{NORMAL}}'
+    @just -f devnet/Justfile up
+    @echo '{{BOLD + CYAN}}▶ local · the demo DAOs{{NORMAL}}'
+    @INDEXER_URL={{DEVNET_STORE_URL}} YACI_ADMIN_URL={{DEVNET_ADMIN_URL}} just demo
+    @echo '{{BOLD + CYAN}}▶ local · the DeFi venue{{NORMAL}}'
+    @INDEXER_URL={{DEVNET_STORE_URL}} YACI_ADMIN_URL={{DEVNET_ADMIN_URL}} just -f off-chain/Justfile venue-boot
+    @echo '{{BOLD + GREEN}}✓ local environment ready{{NORMAL}}'
+    @echo '  service: just -f off-chain/Justfile serve'
+    @echo '  app:     just -f ui/Justfile dev'
 
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain build-ui

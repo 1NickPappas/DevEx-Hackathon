@@ -25,6 +25,15 @@ just -f devnet/Justfile clean   # preprod: blanks INDEXER_URL and drops the admi
 provision a local endpoint, or clear it. Both were run this session and the seam
 reported `ON_DEVNET: true` / `false` accordingly.
 
+**An exported `INDEXER_URL` wins over the file.** `dotenv` does not override what
+is already in the environment, so a shell that has exported the file's keys (a
+`set -a; . .env` is enough) decides the mode for everything it launches - and a
+*blank* exported value means preprod even while `../.env` names the devnet. That
+is why `just local` passes the devnet's endpoints explicitly to the steps that
+talk to a chain rather than trusting the ambient environment: without it, a
+poisoned shell sends the demo and the venue at preprod, where they deploy for
+real.
+
 **The default is the local devnet.** The repo's headline path - the UI's
 Create-a-DAO form, the five flows, the vitest suite - is the local one, and a
 fresh clone must keep working without a funded wallet or a public endpoint.
@@ -167,9 +176,12 @@ the service's store (`.daos-preprod.json`) for the directory, and the
 writes the second one, not the client, so a client that times out does not take
 the record with it. `preprod-setup` reads them back and redeploys nothing.
 
-**What exists on preprod as of this writing**: `dao-cd08cb04949a`, minted in
-`cd08cb04…` (block 5517325), with the settings/wallet/stake/proposal/vote/registry
-addresses in `../.env`.
+**What exists on preprod as of this writing**: the demo's two DAOs, adopted by
+`demo-boot` and recorded in `../.env` - the flagship `57cb1a39…` (treasury
+`addr_test1zrn28vqhrnz…`) and the second community `671bc099…`; the service's own
+store (`off-chain/.daos-preprod.json`) holds more, including the earlier
+`dao-cd08cb04…`. Real transactions have been submitted from the funded wallet
+(below), including a deposit into that flagship treasury.
 
 **Refusing to fund a stranger.** `devnetFunder` will not fall back to
 `DEVNET_MNEMONIC` off a devnet: that phrase is committed to this repository and
@@ -177,6 +189,59 @@ printed by the devnet it funds, so a wallet derived from it is one anyone who
 has read the repo can spend. Without `MNEMONIC` set, a preprod run stops and says
 so, and the shortfall message names the wallet *your* mnemonic derives, never an
 address of ours to top up.
+
+## Funding an existing DAO
+
+A treasury is a **script** address, and its wallet validator reads a `WalletDatum`
+off the UTxO it spends. A plain payment to one therefore funds nothing: the UTxO
+lands with no datum, the script refuses every attempt to spend it, and the ADA is
+stuck. `preprod-tx --to <treasury address>` is *not* how a treasury is funded.
+
+`preprod-deposit` is: it reads the treasury's wallet UTxO off the chain, spends
+it, and re-creates it at the same address with the same datum and more value -
+the library's `Deposit` redeemer. The treasury is the one `../.env` records for
+the configured network, and the wallet's own script is read back **by hash**
+(`GET /scripts/{hash}` and `/scripts/{hash}/cbor`), because Blockfrost does not
+hand a reference script back with the UTxO it is published on. The datum comes
+back as CBOR and is translated into the shape MeshJS's builder encodes, so
+nothing about its value changes.
+
+```bash
+just -f off-chain/Justfile preprod-deposit                      # build only
+just -f off-chain/Justfile preprod-deposit --amount 2000000 --submit
+```
+
+## Pointing a treasury at a real venue
+
+A treasury only pays the addresses in its **recipient allow-list** and only holds
+the units in its **asset allow-list**, so a venue has to be in both before the
+treasury can use it. `off-chain/scripts/venue/venues.ts` is where a venue's facts
+live per network: for preprod, **Minswap V2**, whose order script is the one
+address a supply and an exit are both paid to.
+
+The order hash is not typed in from documentation - it is derived from the script
+Minswap itself publishes as its `orderRef` reference UTxO, and `--check`
+re-derives it from the chain so the constant cannot drift unnoticed:
+
+```bash
+just -f off-chain/Justfile preprod-setup --venue minswap-v2 --check
+just -f off-chain/Justfile preprod-setup --venue minswap-v2 --pool-asset <unit> --dry
+just -f off-chain/Justfile preprod-setup --venue minswap-v2 --pool-asset <unit>   # deploy with those rules
+```
+
+`--dry` prints the rules a deployment would carry - the addresses the allow-list
+admits (the venue's order script, plus the operator's own key for the service fee
+and the wallet's own change) and the asset allow-list with its per-epoch cap -
+and spends nothing. `--check` is read-only too, so both are safe to run on a
+public network.
+
+**What is not there**: on preprod the venue is *rules only*. The order flow that
+builds and submits a real liquidity order runs against the devnet venue
+(SundaeSwap, deployed from source by `venue.ts`), and a Minswap-specific order
+builder is not written - what exists is the allow-list that would admit one, and
+the check that the venue's script is what it claims to be. `venue.ts` refuses on
+preprod by itself (it brews a throwaway wallet from the devnet's faucet), which is
+the same guard that keeps the five flows local.
 
 ## What is verified, and what is not
 
@@ -195,6 +260,16 @@ Ran, this session:
 - `preprod-tx` against the devnet: build-only wrote a signed 588-byte
   transaction and submitted nothing, `--submit` produced a real tx and the
   wallet lost exactly the fee with the funds never leaving it
+- `preprod-tx --submit` on preprod: a real self-payment (`a7da38a5…`), and a
+  `--to` run is refused *before* building when the address is not decodable or
+  belongs to another network
+- `preprod-deposit --submit` on preprod: tx `5aa1218e…` landed, spending the
+  treasury's wallet UTxO and re-creating it with the same datum - the flagship
+  treasury went from 115 to 117 ADA
+- `preprod-setup --venue minswap-v2 --check`: the order hash derived from
+  Minswap's own published `orderRef` UTxO (`8c98f053…#0`) is exactly the
+  profile's `324e1dfe…`; `--dry` printed the rules a deployment would carry,
+  without deploying
 - that a deployment's reference-script ADA is **not** stranded: `deploy.ts`
   addresses every published script's UTxO to the funder's own wallet
   (`payer.address`), so the 250 ADA is key-controlled money any later spend
@@ -203,9 +278,11 @@ Ran, this session:
 
 Not run, with the reason:
 
-- **a real preprod deployment.** It needs a funded `MNEMONIC`, which only the
-  wallet's owner can supply. The service is in place and refuses safely until
-  then.
+- **a deployment of our own, this session.** The preprod DAOs that exist were
+  deployed earlier and are *adopted* here: re-running a deployment costs ~1220 ADA
+  of parked reference scripts, so it is a spend, not a test.
+- **a liquidity order on preprod.** The venue's rules and its script are in place
+  (above); the order builder itself is the devnet venue's.
 - **the UI against preprod.** Follows from the deployment above; the service is
   the only thing the UI talks to, and it is verified.
 - **Ogmios, Kupo and UTxO RPC**, beyond the key being present in the

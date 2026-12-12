@@ -22,6 +22,20 @@
  *   just -f off-chain/Justfile preprod-setup          # deploy, or report
  *   just -f off-chain/Justfile preprod-setup --force  # deploy anyway
  *
+ * `--venue <id>` is how a treasury is given the *rules* it needs to use a real
+ * DeFi venue: the venue's order script becomes a recipient (the only address the
+ * treasury may pay, which is where a liquidity supply and a liquidity exit both
+ * go) and `--pool-asset <unit>` puts the pool's tokens in the asset allow-list
+ * (a supply pays the pair's second asset, an exit pays the LP token back). The
+ * venues are in `scripts/venue/venues.ts`.
+ *
+ *   just -f off-chain/Justfile preprod-setup --venue minswap-v2 --pool-asset <unit> --dry
+ *   just -f off-chain/Justfile preprod-setup --venue minswap-v2 --check
+ *
+ * `--dry` prints the rules a deployment would carry and stops; `--check`
+ * re-derives the venue's order hash from the chain and compares it with the
+ * profile. Neither needs the service, and neither spends anything.
+ *
  * Needs the service running, pointed at the same network:
  *   just -f off-chain/Justfile serve
  */
@@ -34,7 +48,9 @@ import {
   ON_DEVNET,
   STORE_URL_DISPLAY,
 } from "../lib/devnet.js";
+import { recipientAddresses } from "../lib/deploy.js";
 import { recordFor, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
+import { venueProfile, verifyVenue, type VenueProfile } from "../venue/venues.js";
 
 const SERVICE = (
   process.env.DEPLOY_URL ??
@@ -51,6 +67,40 @@ const SERVICE = (
 const TIMEOUT_MS = 1_200_000;
 
 const force = process.argv.includes("--force");
+const dry = process.argv.includes("--dry");
+const check = process.argv.includes("--check");
+
+/** The value after a flag, or undefined when the flag is absent. */
+function valueOf(flag: string): string | undefined {
+  const at = process.argv.indexOf(flag);
+  if (at === -1) return undefined;
+  const raw = process.argv[at + 1];
+  if (raw === undefined || raw.startsWith("--")) {
+    throw new Error(`${flag} wants a value, got nothing`);
+  }
+  return raw;
+}
+
+/** Every value given to a repeatable flag, in order. */
+function valuesOf(flag: string): string[] {
+  const values: string[] = [];
+  for (let at = 0; at < process.argv.length; at += 1) {
+    if (process.argv[at] !== flag) continue;
+    const raw = process.argv[at + 1];
+    if (raw === undefined || raw.startsWith("--")) {
+      throw new Error(`${flag} wants a value, got nothing`);
+    }
+    values.push(raw);
+  }
+  return values;
+}
+
+const venueId = valueOf("--venue");
+/** The pool's units, for the asset allow-list: what the treasury may hold/pay. */
+const poolAssets = valuesOf("--pool-asset");
+const poolCap = Number.parseInt(valueOf("--pool-cap") ?? "1000000", 10);
+const venue: VenueProfile | undefined =
+  venueId === undefined ? undefined : venueProfile(venueId);
 
 /** One deployment as the service reports it - every field checked, not assumed. */
 interface DaoRecord {
@@ -195,10 +245,93 @@ function recordedTreasury(): DaoRecord | null {
   };
 }
 
+/**
+ * The bounds a deployment is built with, given the funder's key.
+ *
+ * The operator's own key is always a recipient: it is what the service-fee
+ * output pays and where the wallet's own change goes, and a strict allow-list
+ * has to admit both. `--venue` adds the venue's order script beside it, which
+ * is the address a liquidity supply and a liquidity exit are both paid to.
+ */
+function deploymentConfig(funderKeyHash: string): Record<string, unknown> {
+  return {
+    threshold: 1,
+    operators: [funderKeyHash],
+    recipients:
+      venue === undefined ? [funderKeyHash] : [venue.orderScriptHash, funderKeyHash],
+    adaCap: 50_000_000,
+    assets: poolAssets.map((unit) => ({ unit, cap: poolCap })),
+    feeBps: 200,
+    feeBeneficiary: funderKeyHash,
+    applyDelaySecs: 300,
+  };
+}
+
+/** The rules a deployment would carry, without deploying anything. */
+function reportPlan(config: Record<string, unknown>, funderAddress: string): void {
+  console.log("\n--dry: nothing was deployed. The rules this deployment would carry:");
+  console.log(`  operator:  ${funderAddress}`);
+  console.log(`  recipients (the only addresses the treasury may pay):`);
+  for (const address of recipientAddresses(config.recipients as string[])) {
+    console.log(`    ${address}`);
+  }
+  if (venue !== undefined) {
+    console.log(
+      `  venue:     ${venue.id} - the first address above is its order script's, ` +
+        `where a supply and an exit are both paid`,
+    );
+    console.log(`             source: ${venue.source}`);
+    console.log(`             ${venue.note}`);
+  }
+  const assets = config.assets as { unit: string; cap: number }[];
+  console.log(
+    assets.length === 0
+      ? "  assets:    none - the treasury may only hold ADA"
+      : `  assets (the only tokens it may hold or pay):`,
+  );
+  for (const asset of assets) console.log(`    ${asset.unit}  cap ${asset.cap} per epoch`);
+  console.log(`  ADA cap:   ${Number(config.adaCap) / 1e6} ADA per epoch`);
+}
+
 async function main(): Promise<void> {
   console.log(`network to set up: ${NETWORK_NAME}${ON_DEVNET ? " (local devnet)" : ""}`);
   console.log(`chain:             ${STORE_URL_DISPLAY}`);
   console.log(`service:           ${SERVICE}`);
+
+  const provider = makeProvider();
+  if (venue !== undefined && venue.network !== NETWORK_NAME) {
+    throw new Error(
+      `venue "${venue.id}" is on ${venue.network}, but this machine is ` +
+        `configured for ${NETWORK_NAME}`,
+    );
+  }
+
+  // Read-only: re-derive the venue's order hash from the chain it publishes its
+  // reference UTxO on, so the profile cannot quietly drift from the venue.
+  if (check) {
+    if (venue === undefined) throw new Error("--check wants --venue <id>");
+    const result = await verifyVenue(provider, venue);
+    console.log(`\nvenue ${venue.id}: order script`);
+    console.log(`  profile: ${venue.orderScriptHash}`);
+    console.log(
+      `  chain:   ${result.derived}  (hashed from ${venue.orderReference.txHash}#${venue.orderReference.index})`,
+    );
+    if (!result.matches) {
+      throw new Error(
+        "the venue's on-chain order script no longer hashes to the profile's " +
+          "constant - update scripts/venue/venues.ts",
+      );
+    }
+    console.log("  ✓ the venue's own reference UTxO carries exactly that script");
+    return;
+  }
+
+  if (dry) {
+    const funder = await devnetFunder(provider, 0n);
+    console.log(`\nfunder:  ${funder.address}`);
+    reportPlan(deploymentConfig(funder.keyHash), funder.address);
+    return;
+  }
 
   const service = await serviceNetwork();
   if (service !== NETWORK_NAME) {
@@ -245,20 +378,15 @@ async function main(): Promise<void> {
   const funder = await devnetFunder(makeProvider());
   console.log(`\nfunder:  ${funder.address}`);
 
-  const config = {
-    threshold: 1,
-    operators: [funder.keyHash],
-    recipients: [funder.keyHash],
-    adaCap: 50_000_000,
-    assets: [],
-    feeBps: 200,
-    feeBeneficiary: funder.keyHash,
-    applyDelaySecs: 300,
-  };
+  const config = deploymentConfig(funder.keyHash);
   console.log(
     "\nconfig: 1-of-1 operator (the funder's own key), 50 ADA per epoch, " +
-      "200 bps fee to the funder, 300 s apply delay, no asset bounds\n" +
-      "deploying: ~ten sequential transactions, this takes a minute or two...",
+      "200 bps fee to the funder, 300 s apply delay, " +
+      (venue === undefined
+        ? "no asset bounds"
+        : `${poolAssets.length} asset bound(s), the ${venue.id} order script as ` +
+          `the only venue`) +
+      "\ndeploying: ~ten sequential transactions, this takes a minute or two...",
   );
 
   const created = await call("/api/daos", { method: "POST", body: config });

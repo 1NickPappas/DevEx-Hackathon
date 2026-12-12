@@ -136,6 +136,17 @@ venue-fund: _install _blueprint
 venue-order: _install _blueprint
     npx tsx scripts/venue/order.ts
 
+# Everything the venue leg needs, in order: the venue's contracts built from
+# source (`venue-fetch`; it skips when the pinned revision is already built),
+# the deployment (`venue`), and the treasury's second asset (`venue-fund`).
+# Safe to re-run: `venue` deploys fresh, `venue-fund` deposits into whatever
+# wallet the record names. `venue-order` is deliberately not here - the treasury
+# builds that spend, but the service-fee cap still refuses it (see
+# scripts/venue/order.ts for the open question).
+venue-boot: venue-fetch
+    @just -f Justfile venue
+    @just -f Justfile venue-fund
+
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
 # against a live poll. Stakes, proposes, accepts and casts two votes so the
 # tally sits at the `execute` threshold, cancels the second before the cutoff
@@ -206,13 +217,32 @@ preprod-setup *ARGS: _install
 #
 # It does NOT send anything unless you ask: the signed transaction is written to
 # `.preprod-tx.cbor` for you to submit (cardano-cli, a wallet, the Submit API).
-# The spend is the funder's own and the payback goes to the same address, so a
-# run can never move anyone else's money.
+# By default the spend is the funder's own and the payback goes to the same
+# address, so a run moves nothing but the fee. `--to` pays an explicit address
+# instead: the one way to send funds to something that is not this wallet, e.g.
+# an existing DAO's treasury, to show the money arriving where that DAO's bounds
+# govern it. The address is decoded and its network checked before anything is
+# built, so a typo or a mainnet address is refused rather than paid.
 #   just -f off-chain/Justfile preprod-tx                    # build only
 #   just -f off-chain/Justfile preprod-tx --submit           # build and send
 #   just -f off-chain/Justfile preprod-tx --amount 5000000   # ADA 5, not 1
+#   just -f off-chain/Justfile preprod-tx --to addr_test1... --amount 2000000
 preprod-tx *ARGS: _install
     npx tsx scripts/preprod/tx.ts {{ARGS}}
+
+# Put funds into an existing DAO's treasury, the way its validator requires.
+#
+# A treasury is a script address whose wallet validator reads a `WalletDatum`
+# off the UTxO it spends, so a *plain* payment to that address is unspendable -
+# the script refuses every attempt to spend it. `preprod-tx --to <treasury>` is
+# therefore not how a treasury is funded; this is: it spends the wallet's own
+# UTxO and re-creates it at the same address with the same datum and more value
+# (the library's `Deposit` redeemer). The treasury is the one ../.env records
+# for the network this machine is configured for.
+#   just -f off-chain/Justfile preprod-deposit                 # build only
+#   just -f off-chain/Justfile preprod-deposit --amount 5000000 --submit
+preprod-deposit *ARGS: _install
+    npx tsx scripts/preprod/deposit.ts {{ARGS}}
 
 # Bring the demo up on the network ../.env is configured for: deploy the
 # preconfigured DAOs (by default Project X with all six bounds, 3-of-5, and a

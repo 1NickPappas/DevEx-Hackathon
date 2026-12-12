@@ -271,13 +271,107 @@ export async function funderTxHashes(
   address: string,
   limit: number,
 ): Promise<string[]> {
-  const res = await fetch(`${STORE_URL}addresses/${address}/transactions?count=${limit}`);
-  if (!res.ok) throw new Error(`/addresses/.../transactions failed: HTTP ${res.status}`);
-  const list: unknown = await res.json();
-  if (!Array.isArray(list)) return [];
-  return list
-    .map((entry) => (entry as { tx_hash?: unknown }).tx_hash)
-    .filter((hash): hash is string => typeof hash === "string");
+  // The store pages 100 at a time (Blockfrost's cap), so a caller asking for
+  // more than that has to walk the pages - one request each.
+  const hashes: string[] = [];
+  for (let page = 1; hashes.length < limit; page += 1) {
+    const count = Math.min(100, limit - hashes.length);
+    const res = await fetch(
+      `${STORE_URL}addresses/${address}/transactions?count=${count}&page=${page}`,
+    );
+    if (!res.ok) throw new Error(`/addresses/.../transactions failed: HTTP ${res.status}`);
+    const list: unknown = await res.json();
+    if (!Array.isArray(list) || list.length === 0) break;
+    for (const entry of list) {
+      const hash = (entry as { tx_hash?: unknown }).tx_hash;
+      if (typeof hash === "string") hashes.push(hash);
+    }
+  }
+  return hashes.slice(0, limit);
+}
+
+/** One of the three Plutus languages a deployed script can be in. */
+export type ScriptVersion = "V1" | "V2" | "V3";
+
+/** A CBOR byte reader over a hex string, for the script encodings below. */
+function reader(hex: string): {
+  byte: () => number;
+  length: (first: number) => number;
+  take: (bytes: number) => string;
+} {
+  let i = 0;
+  const byte = (): number => {
+    const value = Number.parseInt(hex.slice(i, i + 2), 16);
+    if (Number.isNaN(value)) throw new Error(`truncated CBOR: ${hex.slice(0, 24)}...`);
+    i += 2;
+    return value;
+  };
+  const length = (first: number): number => {
+    if (first === 0x58) return byte();
+    if (first === 0x59) return (byte() << 8) | byte();
+    if (first === 0x5a) return ((byte() << 24) | (byte() << 16) | (byte() << 8) | byte()) >>> 0;
+    throw new Error(`unexpected CBOR length byte 0x${first.toString(16)}`);
+  };
+  const take = (bytes: number): string => {
+    const code = hex.slice(i, i + bytes * 2);
+    if (code.length !== bytes * 2) {
+      throw new Error(`truncated CBOR: wanted ${bytes} bytes, got ${code.length / 2}`);
+    }
+    return code;
+  };
+  return { byte, length, take };
+}
+
+/**
+ * The Plutus script inside a UTxO's `scriptRef`: `[version, code]`, either bare
+ * (`82 02 59…`) or wrapped in tag 24 (`d8 18 59…`), the two encodings the ledger
+ * and MeshJS use. Throws on anything else - some providers report the reference
+ * script's *hash* in this field, which is not a script.
+ */
+export function scriptRefCode(cbor: string): { code: string; version: ScriptVersion } {
+  const r = reader(cbor);
+  const first = r.byte();
+  const array = first === 0xd8 ? (r.byte(), r.byte(), r.byte()) : first;
+  if (array !== 0x82) throw new Error(`unexpected script CBOR 0x${first.toString(16)}`);
+  const version = r.byte();
+  const name = (["V1", "V2", "V3"] as const)[version - 1];
+  if (name === undefined) throw new Error(`unexpected script version ${version}`);
+  return { code: r.take(r.length(r.byte())), version: name };
+}
+
+/**
+ * A deployed script, by hash: the store's own hash-to-code mapping, from
+ * `GET /scripts/{hash}` (the language) and `/scripts/{hash}/cbor` (the code, as
+ * a bare `58/59/5a` byte string).
+ *
+ * This is the way back to a script's bytes when the provider does not hand its
+ * reference script back with the UTxO it is published on - Blockfrost does not -
+ * and a treasury wallet's hash is its address's own payment credential, so it is
+ * known without reconstructing the parameters the deployment was built from.
+ */
+export async function scriptByHash(
+  hash: string,
+): Promise<{ code: string; version: ScriptVersion }> {
+  const [infoRes, cborRes] = await Promise.all([
+    fetch(`${STORE_URL}scripts/${hash}`),
+    fetch(`${STORE_URL}scripts/${hash}/cbor`),
+  ]);
+  if (!infoRes.ok) throw new Error(`/scripts/${hash} failed: HTTP ${infoRes.status}`);
+  if (!cborRes.ok) throw new Error(`/scripts/${hash}/cbor failed: HTTP ${cborRes.status}`);
+  const info = (await infoRes.json()) as { type?: unknown };
+  const body = (await cborRes.json()) as { cbor?: unknown };
+  const type = typeof info.type === "string" ? info.type.toLowerCase() : "";
+  const version = { plutusv1: "V1", plutusv2: "V2", plutusv3: "V3" }[
+    type as "plutusv1" | "plutusv2" | "plutusv3"
+  ] as ScriptVersion | undefined;
+  if (version === undefined) {
+    throw new Error(`/scripts/${hash} answered with type ${JSON.stringify(info.type)}`);
+  }
+  if (typeof body.cbor !== "string") {
+    throw new Error(`/scripts/${hash}/cbor did not answer with CBOR`);
+  }
+  const r = reader(body.cbor);
+  return { code: r.take(r.length(r.byte())), version };
 }
 
 /** One transaction's inputs and outputs. */

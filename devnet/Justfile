@@ -27,6 +27,14 @@ build:
 test:
     @sh scripts/devnet-test.sh
 
+# Start a persistent devnet in the BACKGROUND and leave it running, publishing
+# its connection details to ../.env. The detached twin of `just dev` (the same
+# devnet in the foreground), so `just local` at the project root can boot a
+# whole local environment in one command. Idempotent: a devnet that is already
+# serving is left alone. Stop it with `just -f devnet/Justfile clean`.
+up:
+    @sh scripts/devnet-up.sh
+
 # Start a PERSISTENT local devnet and publish its connection details to ../.env
 # so off-chain consumers can find it (use this when iterating on transactions,
 # not for `just test`). Long-running: Ctrl-C to stop.

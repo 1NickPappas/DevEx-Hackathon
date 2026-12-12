@@ -11,9 +11,12 @@ component's targets with `-f`. High-level guidance lives in [`../AGENTS.md`](../
 | `just build` | Build all components (on-chain first, so the blueprint exists) |
 | `just test` | Build the blueprint, then run every component's tests in role order |
 | `just clean` | Remove build artifacts (and `blueprint/plutus.json`) |
+| `just local` | **A whole local environment in one command**: build, a persistent devnet, the demo's DAOs, the DeFi venue |
 
-`build`, `test`, `clean` and the demo targets (`demo-boot`, `demo-check`, `demo`) are the
-aggregated ones. `dev` is per-component and is never aggregated.
+`build`, `test`, `clean`, the demo targets (`demo-boot`, `demo-check`, `demo`) and `local`
+are the aggregated ones. `dev` is per-component and is never aggregated. `local` is the one
+that *needs* a chain and *leaves* one running; `build`/`test`/`clean` never touch a devnet
+(`just test` starts its own throwaway one).
 
 ## Per component
 
@@ -33,13 +36,17 @@ just -f <dir>/Justfile dev      # long-running mode (only where it exists)
 ## Devnet & DAO
 
 ```bash
-just -f devnet/Justfile dev          # start a persistent Yaci devnet; writes INDEXER_URL / YACI_ADMIN_URL into .env
+just local                           # the whole local environment: devnet (persistent) + demo DAOs + venue
+just -f devnet/Justfile up           # start a persistent devnet in the BACKGROUND and leave it running (what `local` calls)
+just -f devnet/Justfile dev          # the same devnet in the foreground (Ctrl-C stops it)
 just -f devnet/Justfile clean        # stop it and clear those .env keys
 just test-integration                # ephemeral devnet: smoke test, then teardown
 just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
 just -f off-chain/Justfile treasury-assemble  # publish the bounds as reference scripts, put all of them on ONE wallet, prove each on-chain
 just -f off-chain/Justfile venue-fetch # fetch + build the venue's own contracts (SundaeSwap V3) at a pinned revision, into off-chain/.venue/
 just -f off-chain/Justfile venue # the venue flow: deploy a real AMM and a treasury that may only fund it, boot the venue's settings, record it
+just -f off-chain/Justfile venue-boot # fetch + deploy + fund in one go, against the treasury that is already deployed
+just -f off-chain/Justfile venue-order # the treasury's own order flow: build, sign and submit a real liquidity order to that AMM
 just -f off-chain/Justfile serve     # the DAO-creation HTTP interface on http://localhost:8787 (long-running; needs a devnet)
 ```
 
@@ -131,6 +138,36 @@ changes**: derive it from `blueprint/plutus.json` (what `useValidator(title, [])
 and what `ui/scripts/bundle-blueprint.mjs` and `off-chain/scripts/lib/entry.ts` both do).
 Never write it down. A client that reads an entry it cannot decode must skip and say so, not
 crash — the address outlives the schema.
+
+## Preprod
+
+The same code, the other chain: `.env` decides (`INDEXER_URL` blank means "the provider in
+`.env`"). [`../docs/preprod.md`](../docs/preprod.md) is the runbook. Nothing here spends
+without `--submit`.
+
+```bash
+just -f off-chain/Justfile preprod-tx             # build a real transaction over the wallet's own UTxOs
+just -f off-chain/Justfile preprod-tx --submit     # …and send it
+just -f off-chain/Justfile preprod-tx --to addr_test1... --amount 2000000 --submit  # pay an explicit address
+just -f off-chain/Justfile preprod-deposit --submit # put funds into an existing DAO's treasury, datum and all
+just -f off-chain/Justfile preprod-setup           # deploy (or report) the demo's DAO on preprod
+just -f off-chain/Justfile preprod-setup --force   # …deploying even when one is recorded
+just -f off-chain/Justfile preprod-setup --venue minswap-v2 --check   # re-derive the venue's script from its own UTxO
+just -f off-chain/Justfile preprod-setup --venue minswap-v2 --pool-asset <unit> --dry  # the rules a deployment would carry
+```
+
+- **`--to` is the only way funds leave the wallet.** Without it a `preprod-tx` pays the
+  funder's own address back and moves nothing but the fee. The address is decoded and its
+  network checked before anything is built, so a typo is refused rather than paid.
+- **A treasury is a script address.** A plain payment to one is *unspendable* — its wallet
+  validator reads a `WalletDatum` off the UTxO it spends. `preprod-deposit` is how a
+  treasury is funded: it spends the wallet's own UTxO and re-creates it at the same address
+  with the same datum and more value (the library's `Deposit` redeemer).
+- **A venue has to be in the treasury's rules before it can be used.** `--venue` puts the
+  venue's order script in the recipient allow-list and `--pool-asset <unit>` puts the pool's
+  tokens in the asset allow-list; `--dry` prints exactly what a deployment would carry, and
+  `--check` re-derives the venue's order hash from its own published reference UTxO. The
+  profiles are in `off-chain/scripts/venue/venues.ts`.
 
 ## Running the flows as tests
 
