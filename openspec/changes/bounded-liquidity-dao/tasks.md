@@ -101,6 +101,23 @@ The stock restriction scripts ship **compiled** in `@contracts-library/meshjs` (
 - Evidence, wired into the deploy (`walletMintPartsWithReferences` mints the entry in the same transaction as the wallet NFT, as the policy requires) on a local devnet: `treasury-assemble` **31 checks, 0 failed**, run twice, and after two deployments **ONE** query at the one address returned **both** entries - each carrying a 28-byte treasury hash equal to the script that had rejected that run's out-of-bounds spends, plus the proposal policy, vote and settings hashes. The datum decodes cleanly (a 5-field constructor, every byte consumed).
 - The trust model is now stated rather than implied (capability `dao-directory`): a parameterless policy cannot prove that a claimed treasury is *this* project's wallet, because that script's hash is a function of the seed, so an entry is a **claim** and a client needing certainty verifies the claimed address holds the treasury NFT instead of trusting the entry.
 
+## 10. Venue module: DeFi positions as an extension component
+
+The adapter is a forced forwarder, so "supporting another venue" is a deployment
+parameter plus a registry entry, not new plumbing. `on-chain/lib/treasury/venue.ak`
+carries the allow-list and two rules: `validate_funding` (a wallet bound) and
+`validate_position_spend` (the adapter's registered delegate).
+
+- [x] 10.1 Add the venue allow-list and the position label (`PositionDatum`) to `treasury/venue.ak`; verify a well-formed list is accepted and a venue with no position policy, one claiming the adapter, and a duplicate are all rejected
+- [x] 10.2 Wire the two entry points: `treasury_venue_bound` (stateless wallet spender, via `reference_publish` / `reference_withdraw`) and `treasury_venue_delegate` (the adapter's registered logic, via `delegated_to`, refusing the four delegated kinds it does not handle)
+- [x] 10.3 Unit-test both rules in `treasury/venue.test.ak` (26 tests): the accepted funding round-trip, no position, an unlabelled adapter output, the position at a key address, a label naming another venue, a spend touching no venue, a redeem to the wallet, a redeploy to the venue, and a delegated mint / withdrawal / certificate / vote
+- [ ] 10.4 Self-deploy a real venue on the Yaci devnet from pinned source (SundaeSwap V3: `settings`, `pool`, `order`), recording the revision and the built script hashes
+- [ ] 10.5 Create a pool with treasury funds through the wallet bound, with the LP position landing at the adapter; verify the same transaction without the position is refused by `treasury_venue_bound`
+- [ ] 10.6 Verify the custody rule on the devnet: a position that returns to the wallet is accepted by the delegate, and one that leaves for a key address is refused
+- [ ] 10.7 Prove both compiled handlers with Lean-Blaster (`Formal/Treasury/Venue/{Script,Datum}.lean`), the acceptance twin included
+- [ ] 10.8 Read the position on the DAO page: the LP the treasury holds, the venue it sits in, and which interactions the bounds permit
+- [ ] 10.9 Document the venue module and the deploy in `.agents/standards.md`; verify each documented command runs as written
+
 ## Workflow follow-up
 
 - Archive the change once the project's review requirements are satisfied.

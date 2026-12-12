@@ -31,12 +31,17 @@ Deploying funds MUST return the resulting position (LP token or lending receipt)
 
 ### Requirement: Positions are distinguishable
 
-Each position MUST be tagged with a unique NFT or a distinct datum, so two positions returning to the same script address are not merged or ambiguous.
+Each position MUST be tagged with an inline datum naming the venue and the position asset, so two positions returning to the same script address are not merged or ambiguous, and a client can read what a position is without decoding the venue's own schema.
 
 #### Scenario: Two positions at one venue
 
 - **WHEN** the treasury holds two positions at the same venue
-- **THEN** each is a distinct, individually spendable UTxO
+- **THEN** each is a distinct, individually spendable UTxO, and each carries its own label
+
+#### Scenario: An adapter output without a label
+
+- **WHEN** a transaction leaves value at the adapter address without the position label
+- **THEN** it is rejected on-chain
 
 ### Requirement: No discretionary custody
 
@@ -46,6 +51,21 @@ The adapter MUST NOT give any party discretionary control over treasury funds; e
 
 - **WHEN** an operator builds a transaction to move treasury funds outside the bounds
 - **THEN** it is rejected on-chain regardless of operator signatures
+
+#### Scenario: A position sent to a key
+
+- **WHEN** a transaction spends a position UTxO and pays any part of it to a verification-key address
+- **THEN** it is rejected: the treasury's own wallet, the adapter, and allow-listed venues are the only legal destinations
+
+#### Scenario: Funding a venue without the position
+
+- **WHEN** a spend pays an allow-listed venue and no output at the adapter carries that venue's position asset
+- **THEN** it is rejected on-chain
+
+#### Scenario: A spend that touches no venue
+
+- **WHEN** a spend pays no allow-listed venue
+- **THEN** the venue rules impose nothing, so the bound composes with the treasury's other flows
 
 ### Requirement: Repointable adapter logic
 
@@ -73,3 +93,22 @@ The adapter MUST support at least one DEX venue and at least one lending venue.
 
 - **WHEN** the treasury deploys to a DEX pool and separately to a lending venue
 - **THEN** both are supported through the same bounds
+
+#### Scenario: A lending receipt
+
+- **WHEN** the position asset is a lending receipt minted under the lending venue's own policy
+- **THEN** it returns to the adapter under the same rule an LP token does
+
+### Requirement: Adding a venue never moves treasury UTxOs
+
+The allow-list MUST be a deployment parameter of the rules that read it, so supporting another pool or another protocol is a governed permissions change on the wallet plus a registry repoint, and never a migration of the treasury's UTxOs or positions.
+
+#### Scenario: A second pool
+
+- **WHEN** the community approves a wallet permissions update naming a second venue
+- **THEN** the treasury may fund that venue without moving an existing position or UTxO
+
+#### Scenario: A malformed allow-list
+
+- **WHEN** a deployment lists a venue with no position policy, names the adapter itself, or lists the same venue twice
+- **THEN** the bound refuses to register
