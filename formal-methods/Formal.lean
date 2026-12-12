@@ -18,5 +18,7 @@ import Formal.Treasury.Settings.Script
 import Formal.Treasury.Settings.Datum
 import Formal.Treasury.Registry.Script
 import Formal.Treasury.Registry.Datum
+import Formal.Treasury.Venue.Script
+import Formal.Treasury.Venue.Datum
 import Formal.Treasury.VoteCancel.Script
 import Formal.Treasury.VoteCancel.Cutoff

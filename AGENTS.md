@@ -79,13 +79,20 @@ A local throwaway chain for development and integration tests. Its `dev` is a **
 
 ### Formal methods — Lean-Blaster (`formal-methods/`, Lean 4 + Z3)
 
-Verification of the **compiled UPLC** of our on-chain validators, via IOG's [Lean-Blaster](https://github.com/input-output-hk/Lean-blaster) — an SMT backend for Lean 4 that discharges goals with Z3. Each module builds one **concrete** `ScriptContext` and asserts that the compiled handler accepts or rejects it:
+Verification of the **compiled UPLC** of our on-chain validators, via IOG's [Lean-Blaster](https://github.com/input-output-hk/Lean-blaster) — an SMT backend for Lean 4 that discharges goals with Z3. Each module builds one **concrete** `ScriptContext` and asserts that the compiled handler accepts or rejects it. Ten handlers are covered — the three original forks, then the ones the treasury, registry and venue work added; `just -f formal-methods/Justfile verify` reports **143 theorems Valid**:
 
 | module | handler | theorems |
 |---|---|---|
 | `Formal/Treasury/AssetPeriodLimit/Cap.lean` | `asset_period_limit` withdraw | `within_cap_accepts` — a spend leaving the accumulated total at or under `max_spend` is accepted; `over_cap_rejects` — one pushing it over is rejected; `params_zero_interval_rejects` — a zero period length fails `params_valid` |
 | `Formal/Treasury/Settings/Datum.lean` | `treasury_settings` mint | `sane_datum_accepts` — a well-formed policy is accepted at launch; `sub_floor_delay_rejects`, `zero_delay_rejects` — a sub-floor or zero `apply_delay` is rejected; `out_of_band_rate_rejects` — a fee rate above `max_fee_bps` is rejected |
 | `Formal/Treasury/VoteCancel/Cutoff.lean` | `treasury_vote` spend (`Cancel`) | `before_cutoff_accepts` — a cancel whose upper validity bound is strictly before `voting_end - cancel_cutoff` is accepted; `inside_cutoff_rejects` — one inside the final window is rejected; `at_the_boundary_rejects` — `upper = voting_end - cancel_cutoff` is rejected, because the comparison is strict |
+| `Formal/Treasury/Registry/Datum.lean` | `treasury_registry_settings` mint + spend | 9 — `well_formed_registry_accepts`, `propose_accepts` and its live twin `close_rejected`, plus the shape refusals (`non_map_datum_rejects`, `unsorted_keys_reject`, `duplicate_keys_reject`, `short_key_rejects`, `short_delegate_value_rejects`, `sub_floor_deployment_rejects`) |
+| `Formal/Treasury/Apply/Datum.lean` | `treasury_apply` mint + spend | 14 — the creation and apply branches are all it admits and `Close` is refused; `mint_purpose_rejected` / `spend_purpose_rejected` exercise purpose dispatch and `else(_) { fail }`, a layer `aiken check` cannot reach |
+| `Formal/Treasury/Admin/Datum.lean` | `treasury_admin` mint + spend | 12 — the module's doc-comment properties one by one, every refusal the accepted context with exactly one field changed |
+| `Formal/Treasury/BoundsEffect/Datum.lean` | `treasury_bounds_effect` | 16 — ditto; this is the value-pinning effect a DAO-authorised apply leans on |
+| `Formal/Treasury/FeeCap/Datum.lean` | `treasury_fee_cap` | 20 — ditto, including the `role_stateless_unchanged` demand (the wallet's input **and** output datums must list the script with `Data 0`), which a `spenders: []` unit fixture would fail |
+| `Formal/Treasury/LiquidityAdapter/Datum.lean` | `treasury_liquidity_adapter` | 21 — ditto, including `self_registration_admits_its_own_withdrawal_accepts`, which pins the "never register the adapter for itself" CAUTION |
+| `Formal/Treasury/Venue/Datum.lean` | `treasury_venue_bound` + `treasury_venue_delegate` withdraw | 41 — the position must come back to the adapter **labelled**; a position leaving for a key address is refused; the delegate handles the delegated kinds it accepts and refuses mint / withdrawal / certificate / vote. Both flats are the whole wrapper (their `.publish` / `.withdraw` / `.else` dumps are byte-identical), so purpose dispatch is under test too |
 
 Toolchain: **elan** manages Lean `v4.24.0` (`lean-toolchain`); Z3 must be **4.15.2** (the version Lean-Blaster targets). On Nix, `nix develop` provides both (`flake.nix`). Run it with `just verify` — see [`.agents/standards.md`](.agents/standards.md).
 
