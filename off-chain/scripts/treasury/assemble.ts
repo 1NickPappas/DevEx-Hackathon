@@ -46,6 +46,7 @@ import {
   spend,
   stringToHex,
   TxBuilder,
+  type Data,
   type UTxO,
   validity,
   withdrawal,
@@ -194,6 +195,8 @@ export function walletSpendPartsWithReferences(p: {
   datum: WalletDatum;
   payoutAddress: string;
   payoutAmount: Asset[];
+  /** The payout's inline datum, for a payout that composes with another protocol. */
+  payoutDatum?: Data;
   changeAmount: Asset[];
   signers: string[];
   spenders: Spender[];
@@ -242,7 +245,13 @@ export function walletSpendPartsWithReferences(p: {
           ...p.spenders.map((s) => referenceInput({ utxo: s.ref.utxo })),
         ]
       : []),
-    output({ address: p.payoutAddress, value: p.payoutAmount }),
+    output({
+      address: p.payoutAddress,
+      value: p.payoutAmount,
+      ...(p.payoutDatum === undefined
+        ? {}
+        : { datum: { type: "inline", data: p.payoutDatum } }),
+    }),
     output({
       label: WALLET_OUTPUT,
       address: p.walletUtxo.output.address,

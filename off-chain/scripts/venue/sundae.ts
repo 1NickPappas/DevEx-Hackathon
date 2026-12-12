@@ -251,13 +251,22 @@ export async function runVenue(): Promise<Report> {
     checks.pass("the venue's settings script is parameterised by the boot UTxO", `policy ${settingsPolicy}`);
     checks.pass("the pool script is bound to that settings instance", `pool ${poolHash} at ${poolAddress}`);
     checks.pass("the pool's stake credential is the venue's own", `pool_stake ${poolStakeHash}`);
+    // The venue's order script, bound to that same stake credential: this is the
+    // script the treasury actually pays, and the only one it may pay.
+    const orderScript = applyParamsToScript(venueValidator("order.order.spend"), [poolStakeHash], "Mesh");
+    const orderHash = resolveScriptHash(orderScript, "V3");
+    const orderAddress = serializePlutusScript({ code: orderScript, version: "V3" }, undefined, NETWORK_ID).address;
+    checks.pass("the order script is bound to that stake credential", `order ${orderHash} at ${orderAddress}`);
 
     // ----- the treasury, whose allow-list names this pool and nothing else
     checks.scenario("the treasury that will fund it");
     const config: DaoConfig = {
       threshold: 1,
       operators: [funderKeyHash],
-      recipients: [poolAddress, funder.address],
+      // The venue's **order** script, not its pool: the treasury submits orders
+      // and a permissionless scooper pays the pool. Paying the pool directly is
+      // what a pool creator does, which is exactly what the treasury never does.
+      recipients: [orderAddress, funder.address],
       adaCap: Number(ADA_CAP),
       // The pool's second asset, named by unit: the wallet may fund a pool with
       // it, and no other asset may leave the treasury at all.
@@ -399,6 +408,7 @@ export async function runVenue(): Promise<Report> {
           settings: { policy: settingsPolicy, address: settingsAddress, tx: bootTx, utxo: settingsUtxo.input },
           pool: { hash: poolHash, address: poolAddress, ref: { txHash: poolRefTx, outputIndex: 0 } },
           poolStake: { hash: poolStakeHash },
+          order: { hash: orderHash, address: orderAddress },
           manage: { hash: manageHash },
           adapter: { hash: adapterHash, address: adapterAddress },
           treasury: {
