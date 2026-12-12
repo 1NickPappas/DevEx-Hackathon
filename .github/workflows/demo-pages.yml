@@ -1,0 +1,75 @@
+# Publish the demo: the UI built against preprod, hosted on GitHub Pages.
+#
+# A static bundle cannot keep a secret, and this one does not try. The Blockfrost
+# port it bakes in is the demo's, rate-limited, and rotated once judging ends
+# (DEMO_PREPROD.md, "A public key"). The two values live in repository secrets so
+# they are not in the repository - they end up in the bundle either way, because
+# the browser has to read the chain from somewhere.
+#
+# It builds with a base path, because a project page is served from
+# https://<owner>.github.io/<repo>/, and it compiles the contracts before the UI:
+# the directory address the page reads is derived from the blueprint at build
+# time, and `blueprint/plutus.json` is a build artifact that is not in the
+# repository - so without that step the UI build emits a null address and the
+# deployed page queries nothing at all.
+name: demo-pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ui/**"
+      - "on-chain/**"
+      - ".github/workflows/demo-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The blueprint first: the UI's `prebuild` hook reads it to derive the index
+      # address, and it is not committed. `on-chain/Justfile`'s build is this one
+      # command.
+      - uses: aiken-lang/setup-aiken@v1
+        with:
+          version: v1.1.24
+      - name: Compile the contracts (blueprint/plutus.json)
+        working-directory: on-chain
+        run: aiken build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: ui
+      - name: Build the bundle against preprod
+        working-directory: ui
+        env:
+          VITE_BLOCKFROST_URL: ${{ secrets.VITE_BLOCKFROST_URL }}
+          VITE_BLOCKFROST_KEY: ${{ secrets.VITE_BLOCKFROST_KEY }}
+        run: node scripts/build-preprod.mjs --base "/${{ github.event.repository.name }}/"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ui/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
