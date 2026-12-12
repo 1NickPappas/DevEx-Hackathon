@@ -142,6 +142,45 @@ The service keeps **one store per network** (`off-chain/.daos.json` local,
 network it is on in each record and at `GET /api/network`, so the UI can say
 which chain it is about to deploy to instead of assuming.
 
+## The deployment that is up
+
+Recorded 2026-12-13. These are the addresses the demo's two DAOs live at; the
+command below re-reads them from the chain rather than trusting this table. A
+deployment parks ~250 ADA in reference-script UTxOs and reserves 200 more, so
+re-running one is a spend, not a test - which is why the addresses are written
+down at all.
+
+| | flagship (Project X) | second community |
+|---|---|---|
+| DAO id (datum) | `57cb1a39dea54947a420c244bbc1175a775c71fba4a5eda96210d69b5e5b6c75#1` | `671bc099a6cdbd2eab06ccc60b1a7db1792c5c86dc3110547b3479e2ae333c90#1` |
+| deployed by tx | `c2f1e9024676a254b01e8058219569fab2ffcee6fce8554af17cf50884f73249` | `a4613ed184cd1c3877354c322dbd7bb682f8f2f253e07cd061059746d60c6918` |
+| treasury (wallet) | `addr_test1zrn28vqhrnzmllxzf08tcxfznvkczj62mjhpp7qaffy7gqca56vu5lt98yjfgd5hmdxx2cs5240hmhsh7n9cr7clvlfqnrvfm3` | `addr_test1zplzfh75ugyh05nn282vn35kmaxa3emnr5x6zkfu8x6jcrzdgyy5vvrsd6v8husagsdwfthc8tqa67azelxmwt2j6d5q352vt3` |
+| settings | `addr_test1wzlp3fk3t2laldcskgc0r0ps7dq4husey27szxln8c0c7gcyn9zh3` | `addr_test1wzyssqp38k9fz7ugrt3rfykh753pz87f3smpgy6pldx6wgg0vzrj7` |
+| stake credential | `stake_test17qw6dxw204jnjfy5x6taknr9vg292hmamctlfjuplv0k05spgh826` | `stake_test17px5zz2xxpcxaxrm7gw5gxhy4mur4swa0w3vlndh94fdx6q4kxvxs` |
+| proposal | `addr_test1wz6rmfpdxnqxjkc0sv56a499qz5rmq97whpfpxggg07rewsa9xutc` | `addr_test1wrkqcw7ptjd3ym49vzl3u87w43rn930x7qlav2xupzm78qcuyppe9` |
+| vote | `addr_test1wpy5smduuxu529ywcd24y43x3scaxm7j2unl63njg6qnsnqchqmla` | `addr_test1wpcd7nr5t2kdycen6tgpdqnnl9wdq7unm5uw9qc345sfy7quwch70` |
+| registry | `addr_test1wzdh5qg3cez353lwmrj9t0f4th38erm9w8609gldskj2qsslhtwhv` (both DAOs record this one) | same |
+| index | `addr_test1wpquua2tgd2hwadlq69g7tmme5kfsdvrqqx0kygjgaq9wvq6hwmpr` (both) | same |
+
+The full values live in `../.env` under `TREASURY_PREPROD_*` and
+`TREASURY_PREPROD_SECOND_*` - `demo-boot` wrote them, and it is idempotent, so a
+fresh checkout reads them rather than deploying again.
+
+**Re-read it, read-only:**
+
+```bash
+INDEXER_URL= just -f off-chain/Justfile demo-check
+```
+
+`INDEXER_URL=` (blank) is the seam: the scripts and the service then talk to
+preprod through Demeter instead of the local devnet. Run on 2026-12-13 it
+reported **12 held, 0 did not**: both DAOs discoverable at the index address in
+**one** query, each decoding to the six fields with a non-empty `config`, the
+recorded treasury address holding the entry's NFT, and every reference script
+both wallets read still unspent (7 for the flagship, 5 for the second) - which
+matters because spending one would make that wallet permanently unspendable and
+nothing else notices.
+
 ## Setting it up
 
 1. **Get testnet ADA.** Create or use a wallet (Lace on preprod), then use the
