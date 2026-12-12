@@ -51,6 +51,11 @@ node_modules/
 *.swp
 *.swo
 
+# The venue's own source, fetched and built by
+# `off-chain/scripts/venue/fetch-venue.sh` at a pinned revision. It is
+# third-party code we deploy, not code we maintain.
+off-chain/.venue/
+
 # OS
 .DS_Store
 Thumbs.db
