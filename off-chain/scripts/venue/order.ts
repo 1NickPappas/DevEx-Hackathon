@@ -44,15 +44,12 @@
  *    address - is the form the treasury's config has to list.
  *
  * With those three fixed the treasury's spend is **accepted** and the order
- * lands at the order script. Two assertions below still fail, and both are
- * about this flow's reader of the venue's order datum rather than about the
- * treasury: `deserializeDatum` yields `{ constructor, fields }` while the
- * reader looks for `alternative`, so `destination` and `details` come back as
- * objects whose shape it does not recognise. The third is the refusal
- * attribution: the direct-pool spend *is* refused by the allow-list - the
- * evaluator names exactly the hash the record carries for it - yet
- * `attributeRefusal` reports no match, so what needs fixing there is the
- * helper's parsing, not the chain.
+ * lands at the order script, and the assertions below read the venue's own
+ * `OrderDatum` the way MeshJS actually decodes Plutus data: a constructor
+ * alternative and its fields, bytestrings as `{ bytes }`, integers as
+ * `{ int }`. The refusal check names the allow-list's withdrawal in full -
+ * `withdrawal "<tag>"` - because that whole string is the evaluator's part
+ * label, and `attributeRefusal` compares it as one.
  *
  * The wallet's spend uses the reference-script form (`walletSpendPartsWithReferences`):
  * a wallet invokes every spender on every spend, and the six bounds cannot fit
@@ -464,39 +461,62 @@ export async function runVenueOrder(): Promise<Report> {
         `${Number(ada) / 1e6} ADA + ${units} units at ${record.order.address.slice(0, 24)}...`,
       );
 
-      const decoded = deserializeDatum<{
-        fields: { alternative: number; fields: unknown[] }[];
-      }>(orderUtxo.output.plutusData ?? "");
+      // Plutus data as MeshJS decodes it: a constructor alternative and its
+      // fields, bytestrings as `{ bytes }`, integers as `{ int }`, and a Plutus
+      // list as `{ list }`. Alternatives and integers arrive as BigInts, so
+      // both are compared numerically - `1n === "1"` is false, and a template
+      // literal would render it identically to the string it is not.
+      type Plutus = {
+        constructor?: number | bigint | string;
+        fields?: Plutus[];
+        list?: Plutus[];
+        bytes?: string;
+        int?: number | bigint | string;
+      };
+      const node = (v: Plutus | undefined): Plutus => v ?? {};
+      const hex = (v: Plutus | undefined): string => node(v).bytes ?? "";
+      const alt = (v: Plutus | undefined): number => Number(node(v).constructor ?? -1);
+      const num = (v: Plutus | undefined): number => Number(node(v).int ?? Number.NaN);
+
+      const decoded = deserializeDatum<Plutus>(orderUtxo.output.plutusData ?? "");
+
       // destination = fields[3] :: Fixed { address, datum }; the address's
-      // payment credential is a Script, whose hash is the adapter's.
-      const destination = decoded.fields[3] as unknown as {
-        fields: { fields: { fields: unknown[] }[] }[];
-      };
-      const credential = destination.fields[0].fields[0] as unknown as {
-        fields: string[];
-      };
+      // payment credential is a `Script` alternative whose single field is the
+      // adapter's hash.
+      const destination = node(decoded.fields?.[3]);
+      const paymentCredential = node(node(destination.fields?.[0]).fields?.[0]);
+      const credentialHash = hex(paymentCredential.fields?.[0]);
+      // Hex is case-insensitive, and the two sides come from different encoders
+      // (MeshJS's datum decoder and the venue's own registry).
+      const sameCredential =
+        alt(paymentCredential) === 1 &&
+        credentialHash.toLowerCase() === record.adapter.hash.toLowerCase();
       checks.record(
         "the order's destination is the adapter's script credential",
-        credential.fields[0] === record.adapter.hash,
-        `${String(credential.fields[0]).slice(0, 16)}... vs adapter ${record.adapter.hash.slice(0, 16)}...`,
+        sameCredential,
+        `credential ${alt(paymentCredential)} ${credentialHash} vs adapter ` +
+          `${record.adapter.hash}`,
       );
 
-      // details = fields[4] :: Deposit { assets } - the pair we offered.
-      const details = decoded.fields[4] as unknown as {
-        alternative: number;
-        fields: (string | number)[][][];
-      };
-      const [pair] = details.fields as unknown as (string | number)[][][];
+      // details = fields[4] :: Deposit { assets } - the pair we offered, as
+      // `[(policy, name, quantity)]` entries under one Plutus list.
+      const details = node(decoded.fields?.[4]);
+      const entries = node(details.fields?.[0]).list ?? [];
+      const [adaLeg, assetLeg] = entries.map((entry) => node(entry).list ?? []);
+      const assetId = hex(assetLeg?.[0]) + hex(assetLeg?.[1]);
       const samePair =
-        details.alternative === 2 &&
-        pair?.[0]?.[0] === "" &&
-        Number(pair?.[0]?.[2]) === Number(OFFER_ADA) &&
-        pair?.[1]?.[0] === record.testAsset.policy &&
-        Number(pair?.[1]?.[2]) === Number(OFFER_ASSET);
+        alt(details) === 2 &&
+        hex(adaLeg?.[0]) === "" &&
+        hex(adaLeg?.[1]) === "" &&
+        num(adaLeg?.[2]) === Number(OFFER_ADA) &&
+        assetId.toLowerCase() === record.testAsset.unit.toLowerCase() &&
+        num(assetLeg?.[2]) === Number(OFFER_ASSET);
       checks.record(
         "the order's details are a Deposit of the pair the treasury offered",
         samePair,
-        `Order alternative ${details.alternative}, ${pair?.[0]?.[2]} ADA + ${pair?.[1]?.[2]} units`,
+        `Order alternative ${alt(details)}, ` +
+          `${num(adaLeg?.[2])} ADA + ${num(assetLeg?.[2])} units of ` +
+          `${assetId} offered ${record.testAsset.unit}`,
       );
     }
 
@@ -508,7 +528,9 @@ export async function runVenueOrder(): Promise<Report> {
     } else {
       const expected: RefusalExpectation = {
         hash: allowList.scriptHash,
-        purpose: "withdrawal",
+        // The evaluator's label is the whole part label, and this flow labels
+        // each bound's withdrawal with its tag, so the expectation names it.
+        purpose: `withdrawal "${allowList.tag}"`,
       };
       let failure: unknown;
       try {
