@@ -4,7 +4,23 @@
 
 Lets bounded operators deploy treasury funds into approved DeFi venues (DEX liquidity and lending) and return positions to the treasury, with the adapter's logic repointable by governance without migrating treasury UTxOs.
 
+The treasury's DeFi actions are to **participate** in venues that already exist: provide liquidity to an allow-listed pool, lend to an allow-listed market, borrow against a position where the venue supports it, and withdraw those positions back. It never creates a pool, a market, or any other venue-side object.
+
 ## ADDED Requirements
+
+### Requirement: Participation, never creation
+
+The treasury's DeFi actions MUST be limited to joining venues that already exist. Creating a pool, a market, or any venue-side object SHALL NOT be a treasury action and no bound authorises one: a venue's creation rules belong to the venue, and the treasury's allow-list names venues to join, not venues to build.
+
+#### Scenario: Providing liquidity to an existing pool
+
+- **WHEN** operators fund an allow-listed pool that already holds liquidity
+- **THEN** the pool's position asset comes back to the adapter as a labelled position
+
+#### Scenario: A devnet fixture needs a pool to exist
+
+- **WHEN** a throwaway devnet has no pool to join
+- **THEN** the pool is created by the test scaffolding, outside the treasury's bounds, and the treasury's own flows only ever join it
 
 ### Requirement: Only approved venues
 
@@ -98,6 +114,25 @@ The adapter MUST support at least one DEX venue and at least one lending venue.
 
 - **WHEN** the position asset is a lending receipt minted under the lending venue's own policy
 - **THEN** it returns to the adapter under the same rule an LP token does
+
+### Requirement: A position may collateralise a borrow
+
+Where an allow-listed lending venue lets a supplier borrow against its own position, the treasury MAY borrow, and the borrow MUST move value only under the treasury's existing bounds.
+
+#### Scenario: Borrowing against a lending position
+
+- **WHEN** operators borrow against a labelled lending position at an allow-listed venue
+- **THEN** the borrowed asset lands at a treasury-controlled output and the debt is labelled at the adapter, like any other position
+
+#### Scenario: Borrowing past the epoch cap
+
+- **WHEN** a borrow would commit collateral beyond the community's per-epoch cap
+- **THEN** it is rejected by the same bound that caps every other outflow
+
+#### Scenario: Who carries the liquidation risk
+
+- **WHEN** a borrowed position's loan-to-value moves against the treasury
+- **THEN** the venue's own liquidation rules apply: the community bounds the collateral it commits per epoch, not the venue's ratio
 
 ### Requirement: Adding a venue never moves treasury UTxOs
 
