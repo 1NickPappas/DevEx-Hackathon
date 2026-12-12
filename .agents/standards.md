@@ -93,6 +93,110 @@ curl -s -X POST http://localhost:8787/api/daos -H 'content-type: application/jso
 
 **Never invoke the `yaci-devkit` CLI while a devnet is running** — not even `yaci-devkit --help` or `--version`: every invocation kills the running `yaci-cli` process, and the devnet with it (then the next `up` fails on a held port 10000 until the strays are cleared). To read its options, read the installed package under `$(npm root -g)/@bloxbean/yaci-devkit`; to restart the devnet, use `just -f devnet/Justfile dev` and wait for port 8080.
 
+## The fee model
+
+A treasury pays its operator a **service fee**: a share of the value it actually moved in a
+transaction, at a rate the community sets, to a beneficiary the community names, changeable
+only through the governed, timelocked path. Nothing about it needs an oracle or an off-chain
+feed.
+
+| Where | What |
+|---|---|
+| `on-chain/lib/treasury/settings.ak` | `TreasurySettings { apply_delay, fee: FeeTerms { beneficiary, rate_bps } }` — the terms live in the settings datum. `validate_datum` refuses an `apply_delay` below `min_apply_delay` (60 000 ms) or a `rate_bps` outside `[0, max_fee_bps]` (50%), at mint and at every apply |
+| `on-chain/lib/treasury/fee_cap.ak` | `treasury_fee_cap`, a delegated **stateless** withdraw-0 on the wallet: for **every** asset the beneficiary receives, the amount received must be at most `rate_bps` of that asset's net outflow from the wallet in the same transaction — so **no movement means no fee**. It reads the terms from the settings UTxO as a **reference input** |
+| the wallet's datum | `treasury_fee_cap` is one of the wallet's `Spender`s, so it runs on every spend; the terms themselves live in the settings instance, so changing a rate is a governed change, never a redeploy |
+
+- The comparison is exact integer arithmetic (`charge * 10_000 <= rate_bps * moved`), so it
+  can round in neither party's favour.
+- A charge is a **dedicated output to the beneficiary**, which is what makes every fee
+  auditable from the chain alone.
+- The wallet's **recipient allow-list must also admit the beneficiary**, or no fee can leave
+  at all — and the beneficiary has to be distinct from whoever *pays* the spend, because
+  everything paid to the beneficiary counts as received, and a payer's own change would then
+  read as an over-rate fee.
+- Fees whose size depends on realized yield or on a fiat valuation are computed **off-chain**;
+  the on-chain rule bounds their result. **No oracle is consulted on-chain** (capability
+  `service-fees`).
+- The terms are per instance: each client's settings instance carries its own rate and
+  beneficiary, and the wallet's `treasury_fee_cap` spender is parameterised by that
+  instance's policy — see the multi-tenant deployment below.
+
+```bash
+just -f off-chain/Justfile treasury-assemble   # the governed rate applied to what moved
+just -f off-chain/Justfile govern              # a fee-term change behind the timelock
+```
+
+- `treasury-assemble` asserts the charge against the governed rate **applied to what moved**,
+  on the deployed instance: `a charge that IS the governed rate of what moved (900000 = 500 bps
+  x 18000000 moved; bound 900000)` is **accepted**, and `one lovelace above the governed rate of
+  what moved (900001 charged against the same 18000000 moved; the rate admits 900000)` is
+  **refused** by `withdrawal "service-fee rate cap"` — attributed to that spender, not to
+  "something threw".
+- `govern` runs the DAO round that changes the terms. The queued value is read back off the
+  chain (`current unchanged: true; next == pinned expected: true; next_apply: …`), the
+  mandatory timelock is proved by `Apply before next_apply elapses (the timelock gate) —
+  refused by: treasury_settings.validate_spend -> validate_apply (validity lower bound <
+  next_apply)`, the post-delay `Apply` needs no key — and `Propose raising the service fee to
+  the ceiling and paying it to the deployer's key` is `refused by:
+  treasury_settings.validate_spend -> is_authorized(propose_auth) (a key cannot change the fee
+  terms)`.
+- `just -f off-chain/Justfile tenants` deploys two instances whose fee terms differ in every
+  field (delay, rate and beneficiary) and prints them side by side.
+
+## Multi-tenant deployment
+
+Treasury-as-a-service means many clients, and two instances must share nothing that matters:
+not a settings UTxO, not a governance lifecycle, not a wallet, not a registry, not an
+administrator.
+
+```bash
+just -f off-chain/Justfile tenants      # two clients, two independent stacks
+```
+
+`off-chain/scripts/tenants/deploy.ts` stands two deliberately contrasting clients up with one
+`deployTreasury()` call each — the same parameterised sequence `treasury-assemble` and
+`serve` drive. Per client it builds the **settings** instance (fee terms + apply delay), the
+**wallet** with its bounds published as reference scripts, the **DAO** (library settings +
+stake + proposal + our `treasury_vote` fork) and the **upgrade registry**. Each client
+deploys from a key of its own, and that key administers its instances (the wallet config's
+M-of-N admin, the DAO's `propose_auth`/`apply_auth`, the fee terms' `apply_auth`).
+
+| Parameter | atlas | boreal |
+|---|---|---|
+| apply delay | 61 000 ms | 120 000 ms |
+| fee rate / beneficiary | 100 bps / its own key | 500 bps / its own key |
+| ADA epoch cap | 2 ADA | 600 ADA |
+| per-asset cap | 100 of one unit | 1 000 000 of another |
+| recipient allow-list | its own payer + its own beneficiary | its own payer + a venue payee + its own beneficiary |
+| operator M-of-N | 1-of-2 | 2-of-2 |
+| registry authorizer | `Script(treasury_apply)` — permissionless | `Key` — the client's own |
+| registry timelock | 61 000 ms | 120 000 ms |
+
+Both timelocks are above the on-chain floor (`treasury/registry_settings.min_apply_delay`,
+60 000 ms), which the registry checks **at mint**: the timelock is a deployment parameter, so
+a governed `Apply` can never shorten it. The registry's authorizer is a parameter too, which
+is why one validator can give one client a permissionless lifecycle and another a keyed one.
+
+The run prints the two instances side by side — every script hash, address and policy token,
+and every bound's script — and then proves the parameters are enforced **on-chain**, not
+merely labelled:
+
+- a 1.5 ADA payment to a payee only boreal's allow-list names is **refused by atlas's
+  recipient allow-list** (attributed to that spender) and **accepted** by boreal: the same
+  builder, amount, witnesses and validity window;
+- a 3 ADA movement is **refused by atlas's ADA epoch cap** (attributed) and **accepted**
+  under boreal's 600 ADA cap;
+- each refusal is paired with an accepted twin on the same wallet, so a malformed fixture
+  cannot pass for a parameter that refused.
+
+Each client's record is written to the gitignored
+`off-chain/.tenants/<client>/deployment.json`: its parameters, addresses, UTxOs, spender
+hashes and mint transaction. A deployment is one-shot-seeded and is **never adopted** here —
+every run stands a *fresh* pair up and says so in its log and in its own check ("deployed
+fresh, never adopted … a re-run stands up a second pair"), leaving an earlier pair on-chain
+and untouched. Adopting one would prove nothing about two instances deploying independently;
+adoption is what `serve` and `demo-boot` do.
+
 ## The demo: boot it, prove it, build it
 
 The demo a judge opens is this UI plus a small set of DAOs deployed ahead of the event.

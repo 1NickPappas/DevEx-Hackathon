@@ -968,6 +968,23 @@ export interface DeployedTreasury {
   addresses: DeploymentAddresses;
 }
 
+/**
+ * The registry's own `apply_auth`: the credential its lifecycle is authorised
+ * by, and - for a **script** credential - the withdraw-0 that satisfies it.
+ *
+ * A **key** credential needs no authorizer: the library adds it as a required
+ * signer, and the registry's launch is signed by the deployment's payer, so a
+ * key authorizer has to be that payer's own key. One deployment per client can
+ * therefore give each client a registry whose lifecycle is its own - gated by
+ * its key rather than permissionless - while the registry stays one
+ * parameterised validator.
+ */
+export interface RegistryAuth {
+  credential: Credential;
+  /** How a *script* credential is satisfied. Ignored for a key credential. */
+  authorizer?: ScriptAuthorizer;
+}
+
 export interface DeployOptions {
   /** A provider to reuse; defaults to a fresh `makeProvider()`. */
   provider?: YaciProvider;
@@ -1007,6 +1024,13 @@ export interface DeployOptions {
   reserveLovelace?: bigint;
   /** The registry's initial map (defaults to empty: nothing registered yet). */
   registry?: Map<string, string>;
+  /**
+   * The registry's own `apply_auth` (defaults to the permissionless
+   * `treasury_apply` script). It is a parameter of the registry script, so two
+   * deployments that name different authorizers get different registries - see
+   * `RegistryAuth`.
+   */
+  registryAuth?: RegistryAuth;
   /** Where the deployment's progress lines go (defaults to `console.log`). */
   log?: (message: string) => void;
 }
@@ -1400,8 +1424,13 @@ export async function adoptTreasury(
   const treasurySettings = treasurySettingsOf(treasurySeed);
 
   // ----- the DAO settings instance and the registry, by their own seeds -----
+  // The registry's parameters are how a candidate seed is recognised, so the
+  // authorizer it was deployed with has to be the one this deployment uses.
   const applyScript = useValidator("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
-  const applyAuth: Credential = { kind: "script", hash: hashOf(applyScript) };
+  const applyAuth: Credential = options.registryAuth?.credential ?? {
+    kind: "script",
+    hash: hashOf(applyScript),
+  };
   const applyDelayMs = config.applyDelaySecs * 1_000;
   const registryParams = (seed: TxInput): unknown[] => [
     outputRefToData(seed),
@@ -2129,20 +2158,30 @@ export async function deployTreasury(
   // A registry's `current` value is a `Map<own_hash, delegate_hash>` with
   // nowhere to carry a delay, so our fork takes the timelock as a deployment
   // parameter (floored at `min_apply_delay` *at mint*). The apply is the
-  // permissionless `treasury_apply` authorizer, as in the other flows.
+  // permissionless `treasury_apply` authorizer, as in the other flows - unless
+  // the caller names an authorizer of its own (`DeployOptions.registryAuth`),
+  // which is how one deployment per client gives each client a registry of its
+  // own.
   const applyScript = useValidator("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
   const applyAuthHash = resolveScriptHash(applyScript.code, applyScript.version);
-  const applyAuth: Credential = { kind: "script", hash: applyAuthHash };
-  const applyAuthorizer: ScriptAuthorizer = {
-    scriptCbor: applyScript.code,
-    redeemer: mConStr0([]),
+  const registryAuth: RegistryAuth = options.registryAuth ?? {
+    credential: { kind: "script", hash: applyAuthHash },
+    authorizer: { scriptCbor: applyScript.code, redeemer: mConStr0([]) },
   };
-  const applyRegistered = await registerScriptCredential(
-    provider,
-    funder,
-    applyAuthHash,
-    reservable,
-  );
+  const applyAuth: Credential = registryAuth.credential;
+  const applyAuthorizer: ScriptAuthorizer | undefined = registryAuth.authorizer;
+  // A script credential is satisfied by its own withdraw-0, whose reward account
+  // has to exist; a key credential is satisfied by a signature, and the launch
+  // below is signed by the funder, so there is nothing to register for one.
+  const applyRegistered =
+    applyAuth.kind === "script"
+      ? await registerScriptCredential(provider, funder, applyAuth.hash, reservable)
+      : false;
+  /** What the log names the registry's authorizer by: the default keeps its own label. */
+  const applyAuthLabel =
+    applyAuth.kind === "script" && applyAuth.hash === applyAuthHash
+      ? `treasury_apply ${applyAuthHash.slice(0, 12)}...`
+      : `${applyAuth.kind === "script" ? "Script" : "Key"}(${applyAuth.hash.slice(0, 12)}...)`;
 
   // The registry's seed was chosen with every other one, before anything was
   // built, and has been held out of every transaction since (see `held`).
@@ -2185,7 +2224,7 @@ export async function deployTreasury(
   log(
     `  registry at ${registryAddr} (policy ${registryPolicy.slice(0, 12)}..., ` +
       `${modules.size} registered module(s), timelock ${applyDelayMs} ms, ` +
-      `apply_auth = treasury_apply ${applyAuthHash.slice(0, 12)}... ` +
+      `apply_auth = ${applyAuthLabel} ` +
       `registered: ${applyRegistered})`,
   );
 

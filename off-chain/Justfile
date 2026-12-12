@@ -284,6 +284,35 @@ staking: _install _blueprint
 serve: _install _blueprint
     npx tsx scripts/serve.ts
 
+# The multi-tenant deployment: **two clients, two independent stacks**, from one
+# parameterised `deployTreasury()` call each. Per client it stands up the
+# settings instance (fee terms + apply delay), the smart wallet with its bounds
+# published as reference scripts, the DAO (library settings + stake + proposal +
+# our vote fork) and the upgrade registry — and the two clients' parameters
+# deliberately contrast: the apply delay (both above the 60 000 ms floor), the
+# fee rate and beneficiary, the ADA epoch cap, the per-asset cap and the asset it
+# names, the recipient allow-list, the operator M-of-N set, and the registry's
+# authorizer (a permissionless script for one, the client's own key for the
+# other) and timelock. Each client deploys from a key of its own, and that key
+# administers its instances.
+#
+# It prints the two instances side by side — script hashes, addresses, policy
+# tokens, every bound's script — and then proves the parameters are enforced
+# ON-CHAIN rather than merely labelled: a 3 ADA movement atlas's 2 ADA epoch cap
+# refuses is ACCEPTED under boreal's 600 ADA cap, and a payment boreal's
+# allow-list admits is REFUSED by atlas's. Each refusal is attributed to the
+# bound that made it, and paired with the accepted twin on the same wallet that
+# shows the transaction itself is sound.
+#
+# Each client's deployment is recorded in the gitignored
+# `off-chain/.tenants/<client>/deployment.json`. A deployment is
+# one-shot-seeded and is never adopted: a re-run stands up a FRESH pair and says
+# so, leaving the earlier pair on-chain untouched.
+# Needs a devnet running (`just -f devnet/Justfile dev`).
+# See scripts/tenants/deploy.ts.
+tenants: _install _blueprint
+    npx tsx scripts/tenants/deploy.ts
+
 # Set up one real DAO on the network this machine is configured for, so the UI
 # has something to verify against. Talks to the running service (`serve`) rather
 # than around it, so the treasury lands in the store the UI's directory reads.
