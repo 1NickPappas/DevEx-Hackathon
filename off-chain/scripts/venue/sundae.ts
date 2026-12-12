@@ -406,6 +406,21 @@ export async function runVenue(): Promise<Report> {
             walletHash: treasury.walletHash,
             registryPolicy: treasury.registry.policy,
             config,
+            // What spending this wallet needs, recorded so the pool-creation
+            // stage can run against this deployment instead of deploying
+            // another one: the UTxO it holds, the reference script that
+            // witnesses it, each spender's published script, the datum it
+            // carries, and the fee-terms UTxO its spend reads.
+            walletUtxo: treasury.wallet.utxo,
+            walletRef: treasury.wallet.ref.utxo,
+            spenders: treasury.wallet.spenders.map((spender) => ({
+              tag: spender.tag,
+              scriptHash: spender.ref.hash,
+              ref: spender.ref.utxo.input,
+            })),
+            initialDatum: treasury.initialDatum,
+            settingsUtxo: treasury.settings.utxo.input,
+            interval: treasury.interval,
           },
           testAsset: { policy: ALWAYS_TRUE.hash, name: TEST_TOKEN_NAME, unit: TEST_TOKEN_UNIT },
           onChain,
