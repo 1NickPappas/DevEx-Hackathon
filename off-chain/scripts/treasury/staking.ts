@@ -115,6 +115,7 @@ import {
   NETWORK_ID,
   scriptOutputOf,
   signAndSubmit,
+  spendableUtxos,
   STORE_URL,
   waitForTx,
   type YaciProvider,
@@ -294,7 +295,7 @@ export async function runStaking(): Promise<Report> {
     }
 
     // --- the wallet's M-of-N config (the library `settings` instance) --------
-    const configSeed = (await owner.wallet.getUtxos())[0];
+    const configSeed = spendableUtxos(await owner.wallet.getUtxos())[0];
     const config = settingsScript({
       seedUtxo: configSeed.input,
       proposeAuth: ownerCred,
@@ -344,7 +345,7 @@ export async function runStaking(): Promise<Report> {
     );
 
     // --- the wallet, and the two addresses it can sit at --------------------
-    const walletSeed = (await owner.wallet.getUtxos())[0];
+    const walletSeed = spendableUtxos(await owner.wallet.getUtxos())[0];
     const wallet = smartWalletScript({
       seedUtxo: walletSeed.input,
       settingsPolicy: configPolicy,

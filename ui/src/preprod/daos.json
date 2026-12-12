@@ -207,5 +207,19 @@
       "270db5868f6518df37350aaeb7bab63542a40fa70df408e55c2c3b76": "service-fee rate cap"
     },
     "network": "preprod"
+  },
+  "b9fefeba0c8f2b75c1c37506e64875d82bb4ff1c7f7e37da59f24779a06ae5fa": {
+    "name": "Project X",
+    "tagline": "The treasury this repository deploys and proves.",
+    "about": "A real bounded treasury: a 3-of-5 operator committee, 5 spending bounds written on the chain, and fees governed by a timelocked settings instance. Everything on its page - the balance, this epoch's spend against each cap, the operators, the queued change, the proposals - is read from the chain with no service behind it.",
+    "operatorsLabel": "the liquidity committee",
+    "bounds": {
+      "9d07644c03216418dcc876b1e1e381ddb91fd4c5e0d28f15153e7165": "recipient allow-list",
+      "716f19b3335d7139f9a422269374646ce333c087199067000df7f049": "ADA epoch cap",
+      "fc46e672c4ead0d164f74a8d8c1704c96230c53085e1c3d34e879b58": "asset allow-list",
+      "ee3f1d1a1e51a3711c381c25323434d093a0dfda64ff30f2853fe9bb": "per-asset epoch cap (bd3ae991b5aa...)",
+      "d8fb451e85ffbac201eeaf591b512a6a567b8ad5619f6dc1dddc08f2": "service-fee rate cap"
+    },
+    "network": "local-devnet"
   }
 }

@@ -24,25 +24,32 @@ function fixture(rawCompiledCode: string) {
 
 export const ALWAYS_TRUE = fixture("5101010023259800a518a4d136564004ae69");
 
-/** Mint `quantity` of `policy`+`tokenName` for `account` via the always-true
- * fixture minting script. Test-only + devnet-only. */
-export async function mintTestToken(
+/**
+ * The unsigned fixture mint, built from the chain's current UTxO set. The caller
+ * signs, submits and waits - so it can rebuild around an input set the chain has
+ * moved on. Test-only + devnet-only.
+ */
+export async function mintTestTokenParts(
   provider: YaciProvider,
   account: Account,
   quantity: bigint,
   policy: string,
   tokenName: string,
-): Promise<void> {
-  const col =
-    (await account.wallet.getCollateral().catch(() => []))[0] ??
-    (await account.wallet.getUtxos()).find(
-      (u) =>
-        u.output.amount.length === 1 &&
-        BigInt(u.output.amount[0].quantity) >= 5_000_000n,
-    );
+): Promise<string> {
+  // Read the account's UTxOs from the chain, not from the wallet: MeshJS caches
+  // its set for ten seconds, so a caller that mints moments after its own
+  // transaction would be handed inputs that transaction already spent (the node
+  // rejects the whole mint as `BadInputsUTxO`). A pure-lovelace UTxO is also
+  // what the collateral has to be.
+  const utxos = await provider.fetchAddressUTxOs(account.address);
+  const col = utxos.find(
+    (u) =>
+      u.output.amount.length === 1 &&
+      BigInt(u.output.amount[0]!.quantity) >= 5_000_000n,
+  );
   if (col === undefined)
     throw new Error("mintTestToken: the account has no collateral UTxO");
-  const mintTx = await newTxBuilder(provider)
+  return newTxBuilder(provider)
     .mintPlutusScriptV3()
     .mint(quantity.toString(), policy, tokenName)
     .mintRedeemerValue(mConStr0([]))
@@ -54,7 +61,24 @@ export async function mintTestToken(
       col.output.address,
     )
     .changeAddress(account.address)
-    .selectUtxosFrom(await account.wallet.getUtxos())
+    .selectUtxosFrom(utxos)
     .complete();
-  await waitForTx(provider, await signAndSubmit(account, mintTx));
+}
+
+/** Mint `quantity` of `policy`+`tokenName` for `account` via the always-true
+ * fixture minting script, and return the transaction hash. Test-only +
+ * devnet-only. */
+export async function mintTestToken(
+  provider: YaciProvider,
+  account: Account,
+  quantity: bigint,
+  policy: string,
+  tokenName: string,
+): Promise<string> {
+  const hash = await signAndSubmit(
+    account,
+    await mintTestTokenParts(provider, account, quantity, policy, tokenName),
+  );
+  await waitForTx(provider, hash);
+  return hash;
 }

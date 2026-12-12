@@ -34,7 +34,7 @@ import {
   ON_DEVNET,
   STORE_URL_DISPLAY,
 } from "../lib/devnet.js";
-import { readEnv, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
+import { recordFor, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
 
 const SERVICE = (
   process.env.DEPLOY_URL ??
@@ -185,21 +185,14 @@ function report(record: DaoRecord): void {
  * the network key has to match.
  */
 function recordedTreasury(): DaoRecord | null {
-  const values = readEnv();
-  const id = values.get("TREASURY_DAO_ID");
-  const txId = values.get("TREASURY_DAO_TX");
-  const network = values.get("TREASURY_DAO_NETWORK");
-  if (id === undefined || id === "" || txId === undefined || txId === "") return null;
-  if (network === undefined || network !== NETWORK_NAME) return null;
-
-  const addresses: Record<string, string> = {};
-  for (const [key, value] of values) {
-    const role = /^TREASURY_ADDRESS_(.+)$/.exec(key)?.[1];
-    if (role !== undefined && value !== "") {
-      addresses[role.toLowerCase().replace(/_/g, " ")] = value;
-    }
-  }
-  return { id, txId, network, addresses };
+  const record = recordFor(NETWORK_NAME);
+  if (record === null || record.network !== NETWORK_NAME) return null;
+  return {
+    id: record.id,
+    txId: record.txId,
+    network: record.network,
+    addresses: record.addresses,
+  };
 }
 
 async function main(): Promise<void> {

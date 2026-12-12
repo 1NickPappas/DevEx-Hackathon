@@ -124,6 +124,7 @@ import {
   newTxBuilder,
   scriptOutputOf,
   signAndSubmit,
+  spendableUtxos,
   STORE_URL,
   waitForTx,
   type YaciProvider,
@@ -267,7 +268,7 @@ async function registerStakeCredential(
       {
         payer: {
           changeAddress: payer.address,
-          utxos: await payer.wallet.getUtxos(),
+          utxos: spendableUtxos(await payer.wallet.getUtxos()),
         },
       },
     );
@@ -404,7 +405,7 @@ export async function runCancel(): Promise<Report> {
 
     // 2. The DAO's Settings instance: the library's, carrying `DaoSettings`
     //    (thresholds/timings/sibling hashes).
-    const daoSeed = (await admin.wallet.getUtxos())[0];
+    const daoSeed = spendableUtxos(await admin.wallet.getUtxos())[0];
     const daoSettingsScript = settingsScript({
       seedUtxo: daoSeed.input,
       proposeAuth: keyCred(admin),
@@ -484,7 +485,7 @@ export async function runCancel(): Promise<Report> {
         adminCol.output.address,
       )
       .changeAddress(admin.address)
-      .selectUtxosFrom(await admin.wallet.getUtxos())
+      .selectUtxosFrom(spendableUtxos(await admin.wallet.getUtxos()))
       .complete();
     const daoHash = await signAndSubmit(admin, daoTx);
     await waitForTx(provider, daoHash);
@@ -512,7 +513,7 @@ export async function runCancel(): Promise<Report> {
       );
 
     async function createPosition(who: Account, quantity: bigint): Promise<UTxO> {
-      const utxos = await who.wallet.getUtxos();
+      const utxos = spendableUtxos(await who.wallet.getUtxos());
       const hash = await accepted(
         `stake position (${quantity} staked)`,
         who,

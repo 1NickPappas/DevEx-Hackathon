@@ -40,6 +40,7 @@ import {
   STORE_URL,
   scriptOutputOf,
   signAndSubmit,
+  spendableUtxos,
   waitForTx,
 } from "../lib/devnet.js";
 import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
@@ -78,7 +79,7 @@ async function main(): Promise<void> {
 
   // 2. Build the Settings script and derive its hash (the settings NFT policy),
   //    which parameterizes the DAO validators.
-  const settingsSeed = (await admin.wallet.getUtxos())[0];
+  const settingsSeed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const settings = settingsScript({
     seedUtxo: settingsSeed.input,
     proposeAuth: { kind: "key", hash: admin.keyHash },
@@ -143,7 +144,7 @@ async function main(): Promise<void> {
       adminCol.output.address,
     )
     .changeAddress(admin.address)
-    .selectUtxosFrom(await admin.wallet.getUtxos())
+    .selectUtxosFrom(spendableUtxos(await admin.wallet.getUtxos()))
     .complete();
   const launchHash = await signAndSubmit(admin, launchTx);
   await waitForTx(provider, launchHash);
@@ -151,7 +152,7 @@ async function main(): Promise<void> {
   console.log(`Deployed Settings instance (DaoSettings): ${launchHash}`);
 
   // 5. Create a token-weighted stake position.
-  const seed = (await owner.wallet.getUtxos())[0];
+  const seed = spendableUtxos(await owner.wallet.getUtxos())[0];
   const positionDatum: StakePositionDatum = {
     owner: { kind: "key", hash: owner.keyHash },
     delegatee: null,

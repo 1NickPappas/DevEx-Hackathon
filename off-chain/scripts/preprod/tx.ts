@@ -35,6 +35,7 @@ import {
   newTxBuilder,
   ON_DEVNET,
   signAndSubmit,
+  spendableUtxos,
   waitForTx,
 } from "../lib/devnet.js";
 
@@ -91,7 +92,7 @@ async function main(): Promise<void> {
   const built = await newTxBuilder(provider)
     .txOut(funder.address, [{ unit: "lovelace", quantity: AMOUNT.toString() }])
     .changeAddress(funder.address)
-    .selectUtxosFrom(await funder.wallet.getUtxos())
+    .selectUtxosFrom(spendableUtxos(await funder.wallet.getUtxos()))
     .complete();
 
   const signed = await funder.wallet.signTx(built, true);

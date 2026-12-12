@@ -55,8 +55,11 @@ import {
   scriptAddress,
   serializeAddressObj,
   serializePlutusScript,
+  type SlotConfig,
   spend,
   stringToHex,
+  type TxInput,
+  unixTimeToEnclosingSlot,
   type UTxO,
 } from "@meshsdk/core";
 import {
@@ -68,6 +71,7 @@ import {
   launchParts,
   lovelaceSpendingPeriodLimitScript,
   outputRefToData,
+  registryFromUtxo,
   registryToData,
   type Registry,
   type ScriptAuthorizer,
@@ -84,9 +88,24 @@ import {
 
 import { bundledBlueprint, findValidator } from "../../src/contract.js";
 import {
+  decodePeriodState,
+  decodeSettingsDatum,
+  decodeTreasurySettings,
+  decodeWalletConfig,
+  decodeWalletSpenders,
+  fetchTxIo,
+  funderTxHashes,
+  isRegistryDatum,
+  RecoveryError,
+  toMeshData,
+  type TxIo,
+} from "./chain-recover.js";
+import {
   type Checks,
 } from "./checks.js";
 import {
+  daoStackFrom,
+  daoStackParts,
   delegationEffect,
   type DaoStack,
   launchDao,
@@ -100,15 +119,20 @@ import {
 import {
   type Account,
   buildWith,
+  confirmedUtxo,
   devnetEpochMs,
   devnetFunder,
+  landTx,
   makeProvider,
   NETWORK_ID,
+  newTxBuilder,
+  PhantomUtxo,
   scriptOutputOf,
-  signAndSubmit,
-  waitForTx,
+  spendableUtxos,
+  utxoOf,
   type YaciProvider,
 } from "./devnet.js";
+import { type DirectoryEntry, entriesAtIndex, type IndexDatum } from "./entry.js";
 import { failingScript, firstLine } from "./refusal.js";
 
 // ------------------------------------------------------------------ constants
@@ -117,6 +141,16 @@ import { failingScript, firstLine } from "./refusal.js";
 export const WALLET_TOKEN_NAME = stringToHex("treasury");
 /** Lovelace carried by every published reference-script UTxO (comfortably above min-UTxO). */
 export const REF_SCRIPT_COIN = "50000000";
+
+/**
+ * The float `ensureLovelace` insists the funder hold *above* a deployment's
+ * reference scripts. It is not spent: it is the slack that lets a rejected
+ * transaction be retried, or a fee land above its estimate, without a mid-run
+ * top-up that a public network cannot serve. Zero is legal and still completes -
+ * there is then no slack at all - so a caller with a small funder can trim it
+ * (`DeployOptions.reserveLovelace`, `DEMO_RESERVE_ADA` in the demo boot).
+ */
+export const DEPLOY_RESERVE_LOVELACE = 200_000_000n;
 /** The ledger's maximum transaction size, in bytes. */
 export const MAX_TX_BYTES = 16_384;
 /** Lovelace the wallet's own UTxO carries at mint: its datum lists every bound. */
@@ -130,6 +164,14 @@ export const WALLET_MIN_COIN = 5_000_000n;
  */
 export const INDEX_MIN_COIN = 3_000_000n;
 /**
+ * Lovelace locked in our fee-terms (`treasury_settings`) UTxO. Same reason as
+ * `CONFIG_MIN_LOVELACE` below: the `Propose` continuation carries the same value
+ * with a larger datum (`next = Some(terms)`), so the instance has to start clear
+ * of that continuation's min-UTxO (~1.59 ADA here). The library's 1.5 ADA
+ * default is under it, and a fee-terms change could then never be queued at all.
+ */
+export const SETTINGS_MIN_LOVELACE = 3_000_000n;
+/**
  * Lovelace locked in the wallet-config settings UTxO. The `Propose`
  * continuation carries the same value with a larger datum (`next = Some(...)`),
  * so the instance must start clear of that continuation's min-UTxO - otherwise a
@@ -138,6 +180,20 @@ export const INDEX_MIN_COIN = 3_000_000n;
 export const CONFIG_MIN_LOVELACE = 3_000_000n;
 /** Lovelace locked in the registry UTxO (same reason: its `Propose` grows the datum). */
 export const REGISTRY_MIN_LOVELACE = 3_000_000n;
+/**
+ * UTxOs a deployment parks as **one-shot seeds**: the wallet's own, and one per
+ * launched instance (the DAO settings, the wallet config, our fee terms, the
+ * upgrade registry). Every one is chosen from a single chain read taken before
+ * the deployment builds anything, so a funder with fewer free UTxOs than this
+ * cannot deploy at all.
+ */
+export const DEPLOY_SEED_COUNT = 5;
+/**
+ * The least a seed may hold. The wallet's seed pays for the wallet (5 ADA), the
+ * directory entry (3 ADA) and a fee; an instance seed pays for its instance's
+ * min-UTxO (3 ADA). The rest comes back to the funder as change.
+ */
+export const DEPLOY_SEED_MIN_LOVELACE = 10_000_000n;
 /** The devnet's `keyDeposit`, stated on the treasury stake credential's registration. */
 export const KEY_DEPOSIT = 2_000_000n;
 /** The registry's timelock floor, mirrored from `treasury/registry_settings.min_apply_delay`. */
@@ -335,6 +391,32 @@ export function subtractAssets(amount: Asset[], subtract: Asset[]): Asset[] {
 /** The end of the `[start, end)` period containing `time`. */
 export function periodEnd(time: number, interval: number): number {
   return (Math.floor(time / interval) + 1) * interval;
+}
+
+/**
+ * A validity window for one stateful spend: both bounds inside one cap period.
+ *
+ * The epoch caps charge a spend to a fixed `[start, end)` period of `interval`
+ * ms and require the transaction's *whole* validity interval inside it, so a
+ * window that straddles a boundary is refused outright - which a fixed
+ * "now, plus a hundred slots" window does roughly one run in six. Start at the
+ * slot holding `nowMs` and end at the earlier of `spanMs` later and the period
+ * end. Ending exactly on the boundary is inside the period: the ledger's upper
+ * bound is exclusive, and the script admits `upper <= period`.
+ */
+export function capPeriodWindow(
+  slotConfig: SlotConfig,
+  nowMs: number,
+  interval: number,
+  spanMs = 30_000,
+): { validFrom: number; validUntil: number } {
+  const slot = unixTimeToEnclosingSlot(nowMs, slotConfig);
+  const validFrom =
+    slotConfig.zeroTime + (slot - slotConfig.zeroSlot) * slotConfig.slotLength;
+  return {
+    validFrom,
+    validUntil: Math.min(validFrom + spanMs, periodEnd(validFrom, interval)),
+  };
 }
 
 /** `txHash#outputIndex`, the key the builder names an input by. */
@@ -590,12 +672,29 @@ export async function publishRefScripts(
         scriptRef: script,
       }),
     );
-    const spendable = (await payer.wallet.getUtxos()).filter(
-      (u) => !reserved.has(outRefKey(u)),
+    // Read from the chain on every attempt, never the wallet's cache: the point
+    // of a rebuild is to pick from an input set the store has caught up with.
+    // The batch's own size, captured inside the builder: `landTx` returns the
+    // hash, and a retry rebuilds, so the last attempt is the one that landed.
+    let bytesOnWire = 0;
+    const hash = await landTx(
+      provider,
+      `publish ${group.length} reference script(s)`,
+      async () => {
+        const tx = await buildWith(
+          provider,
+          payer,
+          parts,
+          spendableUtxos(await provider.fetchAddressUTxOs(payer.address)).filter(
+            (u) => !reserved.has(outRefKey(u)),
+          ),
+        );
+        bytesOnWire = tx.length / 2;
+        return tx;
+      },
+      [payer],
+      log,
     );
-    const tx = await buildWith(provider, payer, parts, spendable);
-    const hash = await signAndSubmit(payer, tx);
-    await waitForTx(provider, hash);
 
     const published = await provider.fetchUTxOs(hash);
     let total = 0;
@@ -617,7 +716,7 @@ export async function publishRefScripts(
     }
     log(
       `  (${group.length} reference scripts, ${total} bytes, in ${hash.slice(0, 16)}...; ` +
-        `${tx.length / 2} bytes on the wire, ledger limit ${MAX_TX_BYTES})`,
+        `${bytesOnWire} bytes on the wire, ledger limit ${MAX_TX_BYTES})`,
     );
   }
   return refs;
@@ -649,6 +748,45 @@ export function walletDatumFor(
     })),
     depositors: [],
   };
+}
+
+/**
+ * The accumulators a wallet datum stores, keyed back to the bounds that own
+ * them: the ADA cap's own period and spend, and each per-asset cap's.
+ *
+ * `stored` is what `decodeWalletSpenders` read off the wallet's UTxO, so this is
+ * how a caller reads the state the chain holds without having written it.
+ */
+export function walletStateOf(
+  spenders: Spender[],
+  stored: { scriptHash: string; data: unknown }[],
+  assets: { unit: string }[],
+): WalletState {
+  // `boundsFor` names each per-asset cap by the unit's first twelve hex chars,
+  // so the tag is what ties a spender back to the asset it limits.
+  const unitOfTag = new Map(
+    assets.map(({ unit }) => [`per-asset epoch cap (${unit.slice(0, 12)}...)`, unit]),
+  );
+  let state: WalletState = { period: 0, ada: 0n, assets: {} };
+  for (const spender of spenders) {
+    const data = stored.find(
+      (s) => s.scriptHash.toLowerCase() === spender.ref.hash.toLowerCase(),
+    )?.data;
+    if (data === undefined) continue;
+    if (spender.tag === "ADA epoch cap") {
+      const parsed = decodePeriodState(data);
+      if (parsed !== null) {
+        state = { ...state, period: parsed.period, ada: BigInt(parsed.accSpend) };
+      }
+      continue;
+    }
+    const unit = unitOfTag.get(spender.tag);
+    const parsed = unit === undefined ? null : decodePeriodState(data);
+    if (unit !== undefined && parsed !== null) {
+      state = { ...state, assets: { ...state.assets, [unit]: BigInt(parsed.accSpend) } };
+    }
+  }
+  return state;
 }
 
 /** Label of the wallet's continuation output, which the redeemers point at. */
@@ -789,6 +927,12 @@ export interface DeployedRegistry {
 /** Everything one deployment built, in the shape the flows and the service need. */
 export interface DeployedTreasury {
   provider: YaciProvider;
+  /**
+   * Whether this run deployed it or adopted one already on-chain. An adopted
+   * deployment is checked against the chain field by field (see
+   * `adoptTreasury`), and nothing is submitted to produce it.
+   */
+  adopted: boolean;
   /** The account that paid and signed every deployment transaction. */
   funder: Account;
   /** The deployed DAO stack (library settings/stake/proposal + our vote fork). */
@@ -829,6 +973,12 @@ export interface DeployOptions {
   provider?: YaciProvider;
   /** The account that pays and signs; defaults to the devnet's own funded account. */
   funder?: Account;
+  /**
+   * Adopt a deployment of this configuration that is already on-chain instead
+   * of deploying another one (see `adoptTreasury`). Off by default: the flows
+   * deploy a fresh instance on purpose.
+   */
+  adopt?: boolean;
   /** When given, the deployment records its checks into this run. */
   checks?: Checks;
   /**
@@ -843,6 +993,18 @@ export interface DeployOptions {
   interval?: number;
   /** Extra spending bounds, built against the deployed wallet credential. */
   extraBounds?: (ctx: BoundContext) => Bound[];
+  /**
+   * Bound tags to leave out of the deployment, by their `boundsFor` tag (the
+   * demo boot's presets trim here: every published bound is 50 ADA of the
+   * funder's balance, parked permanently). An unknown tag fails the deployment
+   * rather than quietly publishing more than the caller asked to pay for.
+   */
+  omitBounds?: string[];
+  /**
+   * Lovelace `ensureLovelace` requires the funder to hold above the reference
+   * scripts (defaults to `DEPLOY_RESERVE_LOVELACE`). Held, not spent.
+   */
+  reserveLovelace?: bigint;
   /** The registry's initial map (defaults to empty: nothing registered yet). */
   registry?: Map<string, string>;
   /** Where the deployment's progress lines go (defaults to `console.log`). */
@@ -870,6 +1032,11 @@ export function classifyFailure(err: unknown): FailureReport {
   };
 }
 
+/** The lovelace one UTxO carries. */
+function lovelaceOf(utxo: UTxO): bigint {
+  return BigInt(utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0");
+}
+
 /** Top the funder up from the faucet when its balance is short of `needed`. */
 async function ensureLovelace(
   provider: YaciProvider,
@@ -878,12 +1045,7 @@ async function ensureLovelace(
   log: (message: string) => void,
 ): Promise<void> {
   const utxos = await provider.fetchAddressUTxOs(account.address);
-  const balance = utxos.reduce(
-    (sum, utxo) =>
-      sum +
-      BigInt(utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0"),
-    0n,
-  );
+  const balance = utxos.reduce((sum, utxo) => sum + lovelaceOf(utxo), 0n);
   if (balance >= needed) return;
   const topUpAda = Math.ceil(Number(needed) / 1_000_000) + 1_000;
   log(`  funder short of ${needed} lovelace - topping up ${topUpAda} ADA from the faucet`);
@@ -891,11 +1053,565 @@ async function ensureLovelace(
 }
 
 /**
+ * Make sure the funder can park one-shot seeds, by splitting its largest UTxO
+ * into enough parts when it cannot.
+ *
+ * A seed is a whole UTxO, so a wallet that holds one big UTxO can deploy
+ * nothing at all - and that is the shape every caller starts from: the flow
+ * scripts, the DAO-creation service and the demo boot. The split is a plain
+ * self-payment from the funder (`parts` outputs plus its own change, ~0.2 ADA
+ * of fee), and it is idempotent: a funder that already holds enough qualifying
+ * UTxOs is left alone, so a run that adopts its deployment never splits
+ * anything.
+ *
+ * Returns the out-refs it spent. The seed choice has to skip them: a store that
+ * settles behind the node still lists them as unspent, and a seed that is
+ * already gone cannot be replaced.
+ */
+async function splitFunderForSeeds(p: {
+  provider: YaciProvider;
+  funder: Account;
+  log: (message: string) => void;
+  parts?: number;
+}): Promise<{ split: boolean; spent: string[] }> {
+  const parts = p.parts ?? DEPLOY_SEED_COUNT + 2;
+  const free = spendableUtxos(await p.provider.fetchAddressUTxOs(p.funder.address));
+  const usable = free.filter((utxo) => lovelaceOf(utxo) >= DEPLOY_SEED_MIN_LOVELACE);
+  if (usable.length >= parts || free.length === 0) return { split: false, spent: [] };
+  const largest = free.reduce((a, b) => (lovelaceOf(a) >= lovelaceOf(b) ? a : b));
+  // Leave a fee and a change output behind: exact parts would spend the last
+  // lovelace of the input on the outputs alone.
+  const each = (lovelaceOf(largest) - 5_000_000n) / BigInt(parts);
+  if (each < DEPLOY_SEED_MIN_LOVELACE) return { split: false, spent: [] };
+  p.log(
+    `  funder has ${usable.length} UTxO(s) of at least ` +
+      `${Number(DEPLOY_SEED_MIN_LOVELACE) / 1e6} ADA; splitting the largest into ` +
+      `${parts} of ~${Number(each) / 1e6} ADA before deploying`,
+  );
+  await landTx(
+    p.provider,
+    "the funder split",
+    async () => {
+      const split = newTxBuilder(p.provider);
+      for (let i = 0; i < parts; i += 1) {
+        split.txOut(p.funder.address, [{ unit: "lovelace", quantity: each.toString() }]);
+      }
+      return split.changeAddress(p.funder.address).selectUtxosFrom([largest]).complete();
+    },
+    [p.funder],
+    p.log,
+  );
+  return { split: true, spent: [outRefKey(largest)] };
+}
+
+// ------------------------------------------------------------------- adoption
+
+/** How far back the funder's history is read when looking for a deployment. */
+export const ADOPT_HISTORY = 100;
+/** How many transactions past the mint are scanned for the deployment's instances. */
+export const ADOPT_SCAN = 40;
+
+/** One entry whose wallet and bounds check out against the configuration. */
+interface AdoptableEntry {
+  entry: DirectoryEntry;
+  datum: IndexDatum;
+  walletScript: PlutusScript;
+  walletHash: string;
+  stakeCredential: PlutusScript;
+  stakeHash: string;
+  walletAddress: string;
+  walletUtxo: UTxO;
+  bounds: Bound[];
+  spenders: { scriptHash: string; data: unknown }[];
+}
+
+/** The enterprise address a script hash sits at. */
+function scriptAddrOf(hash: string): string {
+  return serializeAddressObj(scriptAddress(hash), NETWORK_ID);
+}
+
+/** A script's own hash, the way every builder here resolves one. */
+function hashOf(script: PlutusScript): string {
+  return resolveScriptHash(script.code, script.version);
+}
+
+/**
+ * The transaction that **launched** the instance a UTxO belongs to.
+ *
+ * A settings instance can be spent and recreated at its own address (a queued
+ * change is exactly that), so the transaction that created the UTxO at the
+ * address is not necessarily the launch. Walk back while the transaction at
+ * hand spent something at the same address; the first one that did not is the
+ * launch, and its inputs are where the one-shot seed is.
+ */
+async function launchTxOf(address: string, utxo: UTxO): Promise<string> {
+  let tx = utxo.input.txHash;
+  for (let hops = 0; hops < 16; hops += 1) {
+    const spent = (await fetchTxIo(tx)).inputs.find((input) => input.address === address);
+    if (spent === undefined) return tx;
+    tx = spent.txHash;
+  }
+  throw new RecoveryError(
+    `the instance at ${address} was recreated more than 16 times; giving up on finding its launch`,
+  );
+}
+
+/**
+ * The one-shot seed a launch transaction spent: a script's hash is a pure
+ * function of its parameters, so the input that reproduces the hash the chain
+ * carries *is* the seed it was launched with.
+ */
+async function seedOfLaunch(
+  txHash: string,
+  build: (seed: TxInput) => PlutusScript,
+  want: string,
+): Promise<TxInput | null> {
+  for (const input of (await fetchTxIo(txHash)).inputs) {
+    if (hashOf(build(input)) === want) return input;
+  }
+  return null;
+}
+
+/**
+ * Read a deployment that is already on-chain, if the chain holds one that
+ * matches `config` - rather than trusting a log or a hand-written env file.
+ *
+ * The entry's asset name is the wallet's one-shot seed transaction id and its
+ * datum carries the wallet hash and the three instance policies; every script is
+ * a pure function of that seed, so the whole deployment is derived and then
+ * **checked against the chain**: the wallet hash against the entry, the wallet's
+ * own spenders against the bounds `config` builds, the config instance's
+ * members/threshold and the fee-terms instance's values against what they must
+ * carry, the DAO's settings instance against the vote hash the entry names, and
+ * every published bound against a reference-script UTxO at the funder's address.
+ *
+ * When several entries match - a long-lived devnet has many - the most recent
+ * one wins, ordered by the funder's own transaction history (the only recency
+ * signal the chain gives).
+ *
+ * Returns null when nothing matches (the caller deploys one). Throws a
+ * `RecoveryError` naming the piece when something matches but a part of it is
+ * missing: adopting half a deployment would mint the other half twice.
+ */
+export async function adoptTreasury(
+  config: DaoConfig,
+  options: DeployOptions = {},
+): Promise<DeployedTreasury | null> {
+  const log = options.log ?? console.log;
+  const provider = options.provider ?? makeProvider();
+  const interval = options.interval ?? (await devnetEpochMs());
+  const funder = options.funder ?? (await devnetFunder(provider));
+  const funderCred: Credential = { kind: "key", hash: funder.keyHash };
+  const omit = new Set(options.omitBounds ?? []);
+  const boundsOf = (ctx: BoundContext): Bound[] =>
+    [...boundsFor(config, ctx), ...(options.extraBounds?.(ctx) ?? [])].filter(
+      (bound) => !omit.has(bound.tag),
+    );
+
+  // Every entry the chain publishes, in one query.
+  const matches: AdoptableEntry[] = [];
+  for (const entry of await entriesAtIndex(provider)) {
+    const datum = entry.datum;
+    if (datum === null) continue;
+    // The label is the wallet's seed out-reference, in text; the asset name is
+    // that seed's transaction id. Both come from the entry itself.
+    const [labelTx, labelIndex] = datum.id.split("#");
+    if (labelTx !== entry.name || labelIndex === undefined) continue;
+    const seed: TxInput = { txHash: entry.name, outputIndex: Number(labelIndex) };
+    const walletScript = smartWalletScript({
+      seedUtxo: seed,
+      settingsPolicy: datum.config,
+      settingsTokenName: SETTINGS_TOKEN_NAME,
+      walletTokenName: WALLET_TOKEN_NAME,
+      admin: funderCred,
+    });
+    const walletHash = hashOf(walletScript);
+    if (walletHash !== datum.treasury) continue;
+    const stakeCredential = treasuryStakeScript({
+      treasuryPaymentHash: walletHash,
+      walletTokenName: WALLET_TOKEN_NAME,
+      proposalPolicy: datum.proposalPolicy,
+      delegationEffect: hashOf(delegationEffect(datum.proposalPolicy)),
+    });
+    const stakeHash = hashOf(stakeCredential);
+    const walletAddress = serializePlutusScript(walletScript, stakeHash, NETWORK_ID).address;
+    const walletUtxo = await confirmedUtxo(
+      provider,
+      walletAddress,
+      await provider.fetchAddressUTxOs(walletAddress),
+      { log },
+    );
+    if (walletUtxo?.output.plutusData === undefined) continue;
+    const spenders = decodeWalletSpenders(walletUtxo.output.plutusData);
+    if (spenders === null) continue;
+    const bounds = boundsOf({
+      wallet: { kind: "script", hash: walletHash },
+      walletTokenName: WALLET_TOKEN_NAME,
+      treasuryPolicy: datum.settings,
+      interval,
+    });
+    const want = bounds.map((bound) => hashOf(bound.script)).sort().join(",");
+    const have = spenders.map((s) => s.scriptHash.toLowerCase()).sort().join(",");
+    if (want !== have) continue;
+    matches.push({
+      entry,
+      datum,
+      walletScript,
+      walletHash,
+      stakeCredential,
+      stakeHash,
+      walletAddress,
+      walletUtxo,
+      bounds,
+      spenders,
+    });
+  }
+  if (matches.length === 0) return null;
+
+  const history = await funderTxHashes(funder.address, ADOPT_HISTORY);
+  const position = new Map(history.map((hash, index) => [hash.toLowerCase(), index]));
+  const mintPositionOf = (candidate: AdoptableEntry): number =>
+    position.get(candidate.entry.utxo.input.txHash.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+  matches.sort((a, b) => mintPositionOf(a) - mintPositionOf(b));
+  const chosen = matches[0]!;
+  const mintPosition = mintPositionOf(chosen);
+  log(
+    `adoption: ${matches.length} deployment(s) match this configuration at ${chosen.entry.name.slice(0, 12)}...` +
+      (matches.length > 1 ? " (the most recent one wins)" : ""),
+  );
+
+  // ----- the two library instances, from the addresses their policies name --
+  const operatorEffect = useValidator("treasury_bounds_effect.withdraw", [
+    chosen.datum.proposalPolicy,
+    SETTINGS_TOKEN_NAME,
+    walletConfigToData(options.effectOperators ?? {
+      members: config.operators,
+      threshold: config.threshold,
+    }),
+  ]);
+  const operatorEffectHash = hashOf(operatorEffect);
+  const configApplyDelayMs = options.configApplyDelayMs ?? config.applyDelaySecs * 1_000;
+  const configAddr = scriptAddrOf(chosen.datum.config);
+  const configUtxo = await confirmedUtxo(
+    provider,
+    configAddr,
+    await provider.fetchAddressUTxOs(configAddr),
+    { log },
+  );
+  const configDatum = decodeSettingsDatum(configUtxo?.output.plutusData);
+  if (configUtxo === undefined || configDatum === null) {
+    throw new RecoveryError(
+      `the wallet-config instance (${chosen.datum.config}) the entry names is not on-chain`,
+    );
+  }
+  const members = decodeWalletConfig(configDatum.current);
+  if (
+    members === null ||
+    members.threshold !== config.threshold ||
+    members.members.join(",") !== config.operators.join(",")
+  ) {
+    throw new RecoveryError(
+      `the wallet-config instance at ${chosen.datum.config} carries ` +
+        `${members === null ? "no WalletConfig" : `${members.members.length} members at threshold ${members.threshold}`}, ` +
+        `not this configuration's ${config.operators.length} at threshold ${config.threshold}`,
+    );
+  }
+  const configLaunch = await launchTxOf(configAddr, configUtxo);
+  const configSeed = await seedOfLaunch(
+    configLaunch,
+    (seed) =>
+      settingsScript({
+        seedUtxo: seed,
+        proposeAuth: scriptCred(operatorEffectHash),
+        applyAuth: funderCred,
+        applyDelay: configApplyDelayMs,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+      }),
+    chosen.datum.config,
+  );
+  if (configSeed === null) {
+    throw new RecoveryError(
+      `the launch transaction ${configLaunch} of the wallet-config instance ` +
+        `spends no seed that reproduces ${chosen.datum.config}`,
+    );
+  }
+
+  const settingsAddr = scriptAddrOf(chosen.datum.settings);
+  const settingsUtxo = await confirmedUtxo(
+    provider,
+    settingsAddr,
+    await provider.fetchAddressUTxOs(settingsAddr),
+    { log },
+  );
+  const settingsDatum = decodeSettingsDatum(settingsUtxo?.output.plutusData);
+  if (settingsUtxo === undefined || settingsDatum === null) {
+    throw new RecoveryError(
+      `the fee-terms instance (${chosen.datum.settings}) the entry names is not on-chain`,
+    );
+  }
+  const fee = decodeTreasurySettings(settingsDatum.current);
+  if (
+    fee === null ||
+    fee.applyDelayMs !== config.applyDelaySecs * 1_000 ||
+    fee.rateBps !== config.feeBps ||
+    fee.beneficiary !== config.feeBeneficiary.toLowerCase()
+  ) {
+    throw new RecoveryError(
+      `the fee-terms instance at ${chosen.datum.settings} carries ` +
+        `${JSON.stringify(fee)}, not this configuration's ` +
+        `${config.applyDelaySecs * 1_000} ms at ${config.feeBps} bps to ${config.feeBeneficiary}`,
+    );
+  }
+  const treasurySettingsOf = (seed: TxInput): PlutusScript =>
+    script(
+      applyParamsToScript(
+        validatorCode("treasury_settings.spend"),
+        [
+          outputRefToData(seed),
+          credentialToData(funderCred),
+          credentialToData(funderCred),
+          SETTINGS_TOKEN_NAME,
+        ],
+        "Mesh",
+      ),
+    );
+  const settingsLaunch = await launchTxOf(settingsAddr, settingsUtxo);
+  const treasurySeed = await seedOfLaunch(
+    settingsLaunch,
+    treasurySettingsOf,
+    chosen.datum.settings,
+  );
+  if (treasurySeed === null) {
+    throw new RecoveryError(
+      `the launch transaction ${settingsLaunch} of the fee-terms instance ` +
+        `spends no seed that reproduces ${chosen.datum.settings}`,
+    );
+  }
+  const treasurySettings = treasurySettingsOf(treasurySeed);
+
+  // ----- the DAO settings instance and the registry, by their own seeds -----
+  const applyScript = useValidator("treasury_apply.withdraw", [SETTINGS_TOKEN_NAME]);
+  const applyAuth: Credential = { kind: "script", hash: hashOf(applyScript) };
+  const applyDelayMs = config.applyDelaySecs * 1_000;
+  const registryParams = (seed: TxInput): unknown[] => [
+    outputRefToData(seed),
+    credentialToData(funderCred),
+    credentialToData(applyAuth),
+    applyDelayMs,
+    SETTINGS_TOKEN_NAME,
+  ];
+  let daoSettingsSeed: TxInput | null = null;
+  const registryHits: { seed: TxInput; address: string; position: number }[] = [];
+  const scanLimit =
+    mintPosition === Number.MAX_SAFE_INTEGER
+      ? ADOPT_SCAN
+      : Math.min(history.length, mintPosition + ADOPT_SCAN);
+  for (let i = 0; i < scanLimit; i += 1) {
+    const io: TxIo = await fetchTxIo(history[i]!);
+    for (const input of io.inputs) {
+      if (daoSettingsSeed === null) {
+        // The DAO settings instance's own hash is a parameter of the vote
+        // script, so the seed that reproduces the entry's `vote` field is the
+        // one this deployment launched.
+        if (hashOf(daoStackParts(input, funderCred).vote) === chosen.datum.vote) {
+          daoSettingsSeed = input;
+        }
+      }
+      const address = serializePlutusScript(
+        useValidator("treasury_registry_settings.spend", registryParams(input)),
+        undefined,
+        NETWORK_ID,
+      ).address;
+      if (io.outputs.some((output) => output.address === address)) {
+        registryHits.push({ seed: input, address, position: i });
+      }
+    }
+    if (daoSettingsSeed !== null && registryHits.length > 0 && i > mintPosition) break;
+  }
+  if (daoSettingsSeed === null) {
+    throw new RecoveryError(
+      `the DAO settings instance behind ${chosen.datum.proposalPolicy} was not found ` +
+        `among the funder's last ${scanLimit} transactions`,
+    );
+  }
+  const daoSettingsAddr = scriptAddrOf(hashOf(daoStackParts(daoSettingsSeed, funderCred).settings));
+  const daoSettingsUtxo = await confirmedUtxo(
+    provider,
+    daoSettingsAddr,
+    await provider.fetchAddressUTxOs(daoSettingsAddr),
+    { log },
+  );
+  if (daoSettingsUtxo?.output.plutusData === undefined) {
+    throw new RecoveryError(`the DAO settings instance at ${daoSettingsAddr} is not on-chain`);
+  }
+  const dao = daoStackFrom({
+    seedUtxo: daoSettingsSeed,
+    admin: funderCred,
+    settingsUtxo: daoSettingsUtxo,
+  });
+  if (registryHits.length === 0) {
+    throw new RecoveryError(
+      `the upgrade registry launched with ${chosen.entry.name.slice(0, 12)}... was not found ` +
+        `among the funder's last ${scanLimit} transactions`,
+    );
+  }
+  // The registry is launched after the mint and before the next deployment's
+  // first transaction, so among the candidates newer than the mint it is the
+  // *oldest* one - the next deployment's registry is newer than it.
+  const beforeMint = registryHits.filter((hit) => hit.position < mintPosition);
+  const registryPick = (beforeMint.length > 0 ? beforeMint : registryHits).sort(
+    (a, b) => b.position - a.position,
+  )[0]!;
+  const registryUtxo = await confirmedUtxo(
+    provider,
+    registryPick.address,
+    await provider.fetchAddressUTxOs(registryPick.address),
+    { log },
+  );
+  if (registryUtxo?.output.plutusData === undefined) {
+    throw new RecoveryError(`the upgrade registry at ${registryPick.address} is not on-chain`);
+  }
+  const registryScript = useValidator(
+    "treasury_registry_settings.spend",
+    registryParams(registryPick.seed),
+  );
+  const registryMintScript = useValidator(
+    "treasury_registry_settings.mint",
+    registryParams(registryPick.seed),
+  );
+
+  // ----- every published bound, by the hash the wallet's datum carries ------
+  const funderUtxos = await provider.fetchAddressUTxOs(funder.address);
+  const refs: RefScript[] = [];
+  for (const bound of chosen.bounds) {
+    const hash = hashOf(bound.script);
+    const published = await confirmedUtxo(
+      provider,
+      funder.address,
+      funderUtxos.filter(
+        (u) =>
+          u.output.scriptRef !== undefined &&
+          u.output.scriptHash?.toLowerCase() === hash.toLowerCase(),
+      ),
+      { log },
+    );
+    if (published === undefined) {
+      throw new RecoveryError(
+        `the reference script for "${bound.tag}" (${hash}) is not published at ${funder.address}`,
+      );
+    }
+    refs.push({ script: bound.script, hash, utxo: published });
+  }
+  const spenders: Spender[] = chosen.bounds.map((bound, i) => ({ ...bound, ref: refs[i]! }));
+
+  // The wallet's own accumulators, read back from the datum it carries.
+  const state = walletStateOf(spenders, chosen.spenders, config.assets);
+
+  const walletRefUtxo = await confirmedUtxo(
+    provider,
+    funder.address,
+    funderUtxos.filter(
+      (u) =>
+        u.output.scriptRef !== undefined &&
+        u.output.scriptHash?.toLowerCase() === chosen.walletHash.toLowerCase(),
+    ),
+    { log },
+  );
+  if (walletRefUtxo === undefined) {
+    throw new RecoveryError(
+      `the wallet's own script (${chosen.walletHash}) is not published at ${funder.address}`,
+    );
+  }
+  const wallet: Wallet = {
+    ref: { script: chosen.walletScript, hash: chosen.walletHash, utxo: walletRefUtxo },
+    address: chosen.walletAddress,
+    spenders,
+    utxo: chosen.walletUtxo,
+    state,
+  };
+
+  const indexScript = useValidator("treasury_index.treasury_index.mint", []);
+  const configScript = settingsScript({
+    seedUtxo: configSeed,
+    proposeAuth: scriptCred(operatorEffectHash),
+    applyAuth: funderCred,
+    applyDelay: configApplyDelayMs,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+  });
+  const stakeAddress = rewardAddressOf(chosen.stakeHash);
+  const delegationEffectHash = hashOf(delegationEffect(chosen.datum.proposalPolicy));
+  return {
+    adopted: true,
+    provider,
+    funder,
+    dao,
+    interval,
+    config: {
+      script: configScript,
+      policy: chosen.datum.config,
+      address: scriptAddrOf(chosen.datum.config),
+      utxo: configUtxo,
+      datum: {
+        // The builder's schema, not the decoder's. An adopted deployment hands
+        // this `current` to `applyParts`, which re-encodes it into the
+        // continuation - and a JSON-schema node makes the builder read
+        // `alternative` off it and throw on `BigInt(undefined)`.
+        current: toMeshData(configDatum.current),
+        next: configDatum.next === null ? null : toMeshData(configDatum.next),
+        nextApply: configDatum.nextApply,
+      },
+      applyDelayMs: configApplyDelayMs,
+    },
+    settings: {
+      script: treasurySettings,
+      policy: chosen.datum.settings,
+      address: scriptAddrOf(chosen.datum.settings),
+      utxo: settingsUtxo,
+      applyDelayMs,
+    },
+    wallet,
+    walletScript: chosen.walletScript,
+    walletHash: chosen.walletHash,
+    walletAddress: chosen.walletAddress,
+    stakeCredential: chosen.stakeCredential,
+    stakeHash: chosen.stakeHash,
+    stakeAddress,
+    registry: {
+      script: registryScript,
+      mintScript: registryMintScript,
+      policy: hashOf(registryScript),
+      address: registryPick.address,
+      utxo: registryUtxo,
+      modules: registryFromUtxo(registryUtxo),
+    },
+    operatorEffect,
+    operatorEffectHash,
+    delegationEffectHash,
+    refs,
+    spenders,
+    initialDatum: walletDatumFor(spenders, 0, { ada: 0n, assets: {} }),
+    minted: chosen.walletUtxo,
+    mintTx: chosen.entry.utxo.input.txHash,
+    addresses: {
+      settings: scriptAddrOf(chosen.datum.settings),
+      wallet: chosen.walletAddress,
+      stakeCredential: stakeAddress,
+      proposal: dao.proposalAddr,
+      vote: dao.voteAddr,
+      registry: registryPick.address,
+      index: serializePlutusScript(indexScript, undefined, NETWORK_ID).address,
+    },
+  };
+}
+
+/**
  * Deploy the whole stack for `config`, and return the real addresses plus
  * everything a flow needs to keep working with it.
  *
  * Not idempotent, not instant: callers that may run concurrently must serialize
- * (the service does).
+ * (the service does). With `options.adopt` it first tries to adopt a deployment
+ * of the same configuration that is already on-chain, and only deploys when the
+ * chain has none.
  */
 export async function deployTreasury(
   config: DaoConfig,
@@ -907,19 +1623,154 @@ export async function deployTreasury(
   const provider = options.provider ?? makeProvider();
   const interval = options.interval ?? (await devnetEpochMs());
   const funder = options.funder ?? (await devnetFunder(provider));
+  if (options.adopt === true) {
+    const adopted = await adoptTreasury(config, { ...options, provider, interval, funder });
+    if (adopted !== null) return adopted;
+    log("no deployment of this configuration is on-chain; deploying one");
+  }
 
-  /** Build, sign with the payer, submit and wait; the ledger must accept it. */
+  /**
+   * The out-refs this deployment **holds out** of every input set: its one-shot
+   * seeds (`held` - each is a parameter of the script it launches, so a rebuild
+   * cannot replace one), and every reference script it has published or reused
+   * (`published` - a UTxO at the funder's address worth 50 ADA and carrying a
+   * `scriptRef`, which nothing may spend and which the ledger also refuses as an
+   * input of the transaction that names it).
+   */
+  const held = new Set<string>();
+  const published = new Set<string>();
+  /** What the funder may still spend: the chain's spendable set, minus both. */
+  const reservable = async (): Promise<UTxO[]> =>
+    spendableUtxos(await provider.fetchAddressUTxOs(funder.address)).filter(
+      (utxo) => !held.has(outRefKey(utxo)) && !published.has(outRefKey(utxo)),
+    );
+
+  // A seed is a whole UTxO, so the funder has to hold enough of them before the
+  // first instance transaction: split for them when it does not. The split is
+  // the only thing built before them, and its own inputs are skipped below.
+  const setup = await splitFunderForSeeds({ provider, funder, log });
+  const spentOnSetup = new Set(setup.spent);
+
+  /**
+   * Every seed this deployment parks, chosen **now**: from one chain read, taken
+   * before a single instance transaction of it is built.
+   *
+   * A seed is a parameter of the script it launches, so it can never be swapped
+   * for another one - whatever spends it, that is the end of the deployment.
+   * Choosing one between two transactions is only safe while the read it comes
+   * from is current, and on preprod the store behind `fetchAddressUTxOs` settles
+   * behind the node, so it can offer a UTxO this deployment's own previous
+   * transaction spent moments earlier. That is how a resume picked a fee-terms
+   * seed the wallet-config launch had just spent (and an earlier one a wallet
+   * seed the fee-terms launch had spent): four silent rebuilds, and an instance
+   * nothing can use.
+   *
+   * A read taken before anything is built cannot see this deployment's own
+   * spends at all, so it cannot offer one. Each seed is held from the moment it
+   * is chosen, so no transaction built later can spend it either, however far
+   * behind the store is.
+   */
+  const free = spendableUtxos(await provider.fetchAddressUTxOs(funder.address)).filter(
+    (utxo) =>
+      !spentOnSetup.has(outRefKey(utxo)) &&
+      lovelaceOf(utxo) >= DEPLOY_SEED_MIN_LOVELACE,
+  );
+  if (free.length < DEPLOY_SEED_COUNT) {
+    throw new Error(
+      `a deployment parks ${DEPLOY_SEED_COUNT} UTxOs as one-shot seeds (wallet, DAO ` +
+        `settings, wallet config, fee terms, upgrade registry), each of at least ` +
+        `${Number(DEPLOY_SEED_MIN_LOVELACE) / 1e6} ADA, and ${funder.address} holds ` +
+        `${free.length} that qualify - reference scripts parked at that address are ` +
+        `not spendable, so fund the wallet and retry`,
+    );
+  }
+  const seed = free[0]!;
+  const daoSettingsSeed = free[1]!;
+  const configSeed = free[2]!;
+  const treasurySeed = free[3]!;
+  const registrySeed = free[4]!;
+  const walletSeedRef = outRefKey(seed);
+  for (const parked of [seed, daoSettingsSeed, configSeed, treasurySeed, registrySeed]) {
+    held.add(outRefKey(parked));
+  }
+  log(
+    `  one-shot seeds, chosen from one chain read before anything is built and ` +
+      `held out of every transaction from here on: wallet ${walletSeedRef} (the ` +
+      `deployment's id), DAO settings ${outRefKey(daoSettingsSeed)}, wallet config ` +
+      `${outRefKey(configSeed)}, fee terms ${outRefKey(treasurySeed)}, upgrade ` +
+      `registry ${outRefKey(registrySeed)}`,
+  );
+
+  /**
+   * What the mint may spend: everything but the reference scripts it names, and
+   * everything but the seeds this deployment has not spent yet - its own wallet
+   * seed excepted, because the mint is what spends it.
+   */
+  const mintSpendable = async (): Promise<UTxO[]> =>
+    spendableUtxos(await provider.fetchAddressUTxOs(funder.address)).filter(
+      (utxo) =>
+        !published.has(outRefKey(utxo)) &&
+        (outRefKey(utxo) === walletSeedRef || !held.has(outRefKey(utxo))),
+    );
+
+  /**
+   * The reserving view, plus the one seed the transaction being built is
+   * allowed to spend: its own launch takes that seed as an input, and the
+   * selector may pay the fee out of it too (the value returns as change).
+   */
+  const reservableWith = (parked: UTxO) => async (): Promise<UTxO[]> => [
+    ...(await reservable()),
+    parked,
+  ];
+
+  /**
+   * Refuse to build against a seed the chain no longer holds. The rebuild loop
+   * retries a transaction whose inputs raced, but a spent seed is not a race:
+   * it is a parameter of the script, so every rebuild fails identically and the
+   * ledger reports only an out-reference inside `BadInputsUTxO`. Naming the
+   * seed, and what it parameterizes, is what turns four silent attempts into
+   * one answer.
+   */
+  const requireSeed = async (seed: UTxO, what: string): Promise<void> => {
+    const live = await provider.fetchAddressUTxOs(funder.address);
+    if (!live.some((utxo) => outRefKey(utxo) === outRefKey(seed))) {
+      throw new Error(
+        `the ${what} seed ${outRefKey(seed)} is already spent, and the instance ` +
+          `scripts are parameterized by it: this deployment cannot continue - it ` +
+          `has to be deployed from a seed the chain still holds`,
+      );
+    }
+  };
+
+  /**
+   * Build, sign, submit and wait; the ledger must accept it. `utxos` is called
+   * again on every attempt, so a rebuild picks from a freshly read set; `seed`
+   * names a one-shot seed the build must not go ahead without.
+   */
   const accepted = async (
     label: string,
     payer: Account,
     parts: PartsInput,
-    utxos?: UTxO[],
+    utxos?: () => Promise<UTxO[]>,
+    seed?: { utxo: UTxO; what: string },
   ): Promise<string> => {
     let hash: string;
     try {
-      const tx = await buildWith(provider, payer, parts, utxos);
-      hash = await signAndSubmit(payer, tx);
-      await waitForTx(provider, hash);
+      hash = await landTx(
+        provider,
+        label,
+        async () => {
+          if (seed !== undefined) await requireSeed(seed.utxo, seed.what);
+          return buildWith(
+            provider,
+            payer,
+            parts,
+            utxos === undefined ? await reservable() : await utxos(),
+          );
+        },
+        [payer],
+        log,
+      );
     } catch (err) {
       checks?.fail(label, `expected ACCEPTED, got: ${firstLine(err)}`);
       throw err;
@@ -932,13 +1783,20 @@ export async function deployTreasury(
 
   // ----- the DAO the treasury answers to -----------------------------------
   scenario("the DAO the treasury answers to");
-  const dao = await launchDao({ provider, payer: funder, accepted });
+  const dao = await launchDao({
+    provider,
+    payer: funder,
+    accepted,
+    utxos: reservableWith(daoSettingsSeed),
+    seed: daoSettingsSeed,
+  });
   const delegation = delegationEffect(dao.proposalPolicy);
   const delegationEffectHash = resolveScriptHash(delegation.code, delegation.version);
   const delegationRegistered = await registerScriptCredential(
     provider,
     funder,
     delegationEffectHash,
+    reservable,
   );
   log(
     `  DAO settings at ${dao.settingsAddr}; delegation effect ` +
@@ -961,10 +1819,10 @@ export async function deployTreasury(
     provider,
     funder,
     operatorEffectHash,
+    reservable,
   );
 
   const configApplyDelayMs = options.configApplyDelayMs ?? config.applyDelaySecs * 1_000;
-  const configSeed = (await funder.wallet.getUtxos())[0];
   const configScript = settingsScript({
     seedUtxo: configSeed.input,
     proposeAuth: scriptCred(operatorEffectHash),
@@ -995,13 +1853,14 @@ export async function deployTreasury(
       minUtxoLovelace: CONFIG_MIN_LOVELACE,
       networkId: NETWORK_ID,
     }),
+    reservableWith(configSeed),
+    { utxo: configSeed, what: "wallet config" },
   );
   const configUtxo = await scriptOutputOf(provider, configHash, configAddr);
   log(`  wallet config (M-of-N, governed) at ${configAddr}`);
 
   // ----- our TreasurySettings instance (the fee terms) ---------------------
   scenario("our TreasurySettings instance - the fee terms");
-  const treasurySeed = (await funder.wallet.getUtxos())[0];
   const applyDelayMs = config.applyDelaySecs * 1_000;
   const treasurySettings = script(
     applyParamsToScript(
@@ -1021,32 +1880,42 @@ export async function deployTreasury(
   // check is what refuses an out-of-range `applyDelaySecs` (or fee rate), and
   // its script hash is what a refusal is attributed to.
   log(`  TreasurySettings (fee terms) at ${treasuryAddr}`);
-  const treasuryTx = await buildWith(
+  const treasuryHash = await landTx(
     provider,
-    funder,
-    launchParts({
-      script: treasurySettings,
-      seedUtxo: treasurySeed,
-      datum: {
-        current: treasurySettingsData(
-          applyDelayMs,
-          { kind: "key", hash: config.feeBeneficiary },
-          config.feeBps,
-        ),
-        next: null,
-        nextApply: null,
-      },
-      applyAuth: funderCred,
-      networkId: NETWORK_ID,
-    }),
+    "launch the TreasurySettings instance (the fee terms)",
+    async () => {
+      await requireSeed(treasurySeed, "fee terms");
+      return buildWith(
+        provider,
+        funder,
+        launchParts({
+          script: treasurySettings,
+          seedUtxo: treasurySeed,
+          datum: {
+            current: treasurySettingsData(
+              applyDelayMs,
+              { kind: "key", hash: config.feeBeneficiary },
+              config.feeBps,
+            ),
+            next: null,
+            nextApply: null,
+          },
+          applyAuth: funderCred,
+          // Clear of the `Propose` continuation's min-UTxO, or a fee-terms
+          // change could never be queued (see `SETTINGS_MIN_LOVELACE`).
+          minUtxoLovelace: SETTINGS_MIN_LOVELACE,
+          networkId: NETWORK_ID,
+        }),
+        await reservableWith(treasurySeed)(),
+      );
+    },
+    [funder],
+    log,
   );
-  const treasuryHash = await signAndSubmit(funder, treasuryTx);
-  await waitForTx(provider, treasuryHash);
   const treasuryUtxo = await scriptOutputOf(provider, treasuryHash, treasuryAddr);
 
   // ----- the wallet, its stake credential, and the bounds it must carry ----
   scenario("the one wallet, and the bounds it must carry");
-  const seed = (await funder.wallet.getUtxos())[0];
   const walletScript = smartWalletScript({
     seedUtxo: seed.input,
     settingsPolicy: configPolicy,
@@ -1071,21 +1940,80 @@ export async function deployTreasury(
     treasuryPolicy,
     interval,
   };
-  const bounds = [
+  const built = [
     ...boundsFor(config, boundContext),
     ...(options.extraBounds?.(boundContext) ?? []),
   ];
+  // A caller may leave bounds out; an unknown tag is a typo worth failing on,
+  // not a silent 50 ADA per bound the caller did not ask to park.
+  const omit = new Set(options.omitBounds ?? []);
+  const unknown = [...omit].filter((tag) => !built.some((bound) => bound.tag === tag));
+  if (unknown.length > 0) {
+    throw new Error(
+      `omitBounds names no such bound: ${unknown.join(", ")}; this configuration ` +
+        `builds ${built.map((bound) => bound.tag).join(", ")}`,
+    );
+  }
+  const bounds = built.filter((bound) => !omit.has(bound.tag));
 
   // ----- publish every bound as a reference script, in one transaction -----
   scenario("publish every bound as a reference script, in one transaction");
+  // A bound's script hash is a pure function of the deployment's parameters, and
+  // a reference script is just a UTxO at the funder's address carrying it. A
+  // deployment that failed *after* publishing - a stuck mint, a lost
+  // transaction - leaves those UTxOs behind, so reuse them by hash instead of
+  // parking a second 50-ADA copy of each beside the first.
+  const reportedByHash = new Map<string, UTxO[]>();
+  for (const utxo of await provider.fetchAddressUTxOs(funder.address)) {
+    const hash = utxo.output.scriptHash?.toLowerCase();
+    if (hash === undefined || utxo.output.scriptRef === undefined) continue;
+    reportedByHash.set(hash, [...(reportedByHash.get(hash) ?? []), utxo]);
+  }
+  const publishedByHash = new Map<string, UTxO>();
+  for (const [hash, candidates] of reportedByHash) {
+    // Confirm each through the transaction route first: the address route can
+    // report a UTxO the chain has never had, and a reference witness naming one
+    // fails the transaction that spends it. A hash whose every reported copy is
+    // a phantom counts as not published, and the script is published fresh.
+    const utxo = await confirmedUtxo(provider, funder.address, candidates, { log }).catch(
+      (err) => {
+        if (err instanceof PhantomUtxo) return undefined;
+        throw err;
+      },
+    );
+    if (utxo !== undefined) publishedByHash.set(hash, utxo);
+  }
+  const reusedByHash = new Map<string, RefScript>();
+  const toPublish: typeof bounds = [];
+  for (const bound of bounds) {
+    const hash = hashOf(bound.script).toLowerCase();
+    const utxo = publishedByHash.get(hash);
+    if (utxo === undefined) toPublish.push(bound);
+    else reusedByHash.set(hash, { script: bound.script, hash, utxo });
+  }
+  if (reusedByHash.size > 0) {
+    log(`  reusing ${reusedByHash.size} reference script(s) already at ${funder.address}`);
+  }
   await ensureLovelace(
     provider,
     funder,
-    BigInt(bounds.length + 1) * BigInt(REF_SCRIPT_COIN) + 200_000_000n,
+    BigInt(toPublish.length + 1) * BigInt(REF_SCRIPT_COIN) +
+      (options.reserveLovelace ?? DEPLOY_RESERVE_LOVELACE),
     log,
   );
-  log(`\nPublishing ${bounds.length} reference scripts ...`);
-  const refs = await publishRefScripts(provider, funder, bounds, [outRefKey(seed)], log);
+  if (toPublish.length > 0) {
+    log(`\nPublishing ${toPublish.length} reference scripts ...`);
+  }
+  const fresh =
+    toPublish.length === 0
+      ? []
+      : await publishRefScripts(provider, funder, toPublish, [...held], log);
+  const freshByHash = new Map(fresh.map((ref) => [ref.hash.toLowerCase(), ref]));
+  const refs: RefScript[] = bounds.map(
+    (bound) =>
+      reusedByHash.get(hashOf(bound.script).toLowerCase()) ??
+      freshByHash.get(hashOf(bound.script).toLowerCase())!,
+  );
   const spenders: Spender[] = bounds.map((b, i) => ({ ...b, ref: refs[i] }));
 
   // ----- mint the wallet, registering every bound by reference -------------
@@ -1109,7 +2037,16 @@ export async function deployTreasury(
     walletHash,
     dao.proposalPolicy,
     resolveScriptHash(dao.vote.code, dao.vote.version),
-    resolveScriptHash(dao.settings.code, dao.settings.version),
+    // The fee-terms instance - the `treasury_settings` UTxO carrying
+    // `TreasurySettings { apply_delay, fee }`. NOT the library DAO settings
+    // instance launched above (`DaoStack.settings`, whose `current` is
+    // `DaoSettings`): a client reads the entry's `settings` field to show the
+    // fee terms and the change queued behind the timelock, which only this
+    // instance carries. It is also the address under `addresses.settings`.
+    treasuryPolicy,
+    // The wallet-config instance: where the operators are. A client cannot
+    // work it out, so the entry names it (see `treasury/index`).
+    configPolicy,
   ]);
 
   const mintParts = walletMintPartsWithReferences({
@@ -1128,14 +2065,22 @@ export async function deployTreasury(
   // forbids a reference input being spent in the same transaction - which is
   // what the mint would do if its fee selector reached for one of these
   // 50-ADA outputs at the funder's address.)
-  const published = new Set(spenders.map((s) => outRefKey(s.ref.utxo)));
-  const deploymentSpendable = async (): Promise<UTxO[]> =>
-    (await funder.wallet.getUtxos()).filter((u) => !published.has(outRefKey(u)));
-  const mintTx = await buildWith(provider, funder, mintParts, await deploymentSpendable());
-  const mintHash = await signAndSubmit(funder, mintTx);
-  await waitForTx(provider, mintHash);
+  for (const ref of spenders) published.add(outRefKey(ref.ref.utxo));
+  let mintBytes = 0;
+  const mintHash = await landTx(
+    provider,
+    "mint the wallet NFT with every bound registered by reference",
+    async () => {
+      await requireSeed(seed, "wallet");
+      const tx = await buildWith(provider, funder, mintParts, await mintSpendable());
+      mintBytes = tx.length / 2;
+      return tx;
+    },
+    [funder],
+    log,
+  );
   const minted = await scriptOutputOf(provider, mintHash, walletAddress);
-  log(`  mint ${mintTx.length / 2} bytes - wallet NFT at ${walletAddress}`);
+  log(`  mint ${mintBytes} bytes - wallet NFT at ${walletAddress}`);
 
   const walletRefUtxo = (await provider.fetchUTxOs(mintHash)).find(
     (u) => u.output.scriptHash?.toLowerCase() === walletHash,
@@ -1166,7 +2111,7 @@ export async function deployTreasury(
     `register the treasury's script stake credential (RegisterCredential, deposit ${KEY_DEPOSIT} lovelace)`,
     funder,
     [stakeRegistrationPart({ stake: stakeCredential, deposit: KEY_DEPOSIT })],
-    await deploymentSpendable(),
+    reservable,
   );
 
   // ----- the upgrade registry ----------------------------------------------
@@ -1186,12 +2131,11 @@ export async function deployTreasury(
     provider,
     funder,
     applyAuthHash,
-    await deploymentSpendable(),
+    reservable,
   );
 
-  // The seed is spent by the registry's launch, so it must not be one of the
-  // scripts this deployment published (see `published` above).
-  const registrySeed = (await deploymentSpendable())[0];
+  // The registry's seed was chosen with every other one, before anything was
+  // built, and has been held out of every transaction since (see `held`).
   const registryParams = [
     outputRefToData(registrySeed.input),
     credentialToData(funderCred),
@@ -1204,22 +2148,29 @@ export async function deployTreasury(
   const registryAddr = serializePlutusScript(registryScript, undefined, NETWORK_ID).address;
   const registryPolicy = resolveScriptHash(registryScript.code, registryScript.version);
   const modules: Registry = options.registry ?? new Map();
-  const registryTx = await buildWith(
+  const registryHash = await landTx(
     provider,
-    funder,
-    launchParts({
-      script: registryMintScript,
-      seedUtxo: registrySeed,
-      datum: { current: registryToData(modules), next: null, nextApply: null },
-      applyAuth,
-      authorizer: applyAuthorizer,
-      minUtxoLovelace: REGISTRY_MIN_LOVELACE,
-      networkId: NETWORK_ID,
-    }),
-    await deploymentSpendable(),
+    "launch the upgrade registry",
+    async () => {
+      await requireSeed(registrySeed, "upgrade registry");
+      return buildWith(
+        provider,
+        funder,
+        launchParts({
+          script: registryMintScript,
+          seedUtxo: registrySeed,
+          datum: { current: registryToData(modules), next: null, nextApply: null },
+          applyAuth,
+          authorizer: applyAuthorizer,
+          minUtxoLovelace: REGISTRY_MIN_LOVELACE,
+          networkId: NETWORK_ID,
+        }),
+        await reservableWith(registrySeed)(),
+      );
+    },
+    [funder],
+    log,
   );
-  const registryHash = await signAndSubmit(funder, registryTx);
-  await waitForTx(provider, registryHash);
   const registryUtxo = await scriptOutputOf(provider, registryHash, registryAddr);
   log(
     `  registry at ${registryAddr} (policy ${registryPolicy.slice(0, 12)}..., ` +
@@ -1229,6 +2180,7 @@ export async function deployTreasury(
   );
 
   return {
+    adopted: false,
     provider,
     funder,
     dao,

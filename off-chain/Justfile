@@ -176,5 +176,52 @@ preprod-setup *ARGS: _install
 preprod-tx *ARGS: _install
     npx tsx scripts/preprod/tx.ts {{ARGS}}
 
+# Bring the demo up on the network ../.env is configured for: deploy the
+# preconfigured DAOs (by default Project X with all six bounds, 3-of-5, and a
+# second community, 2-of-3), leave them in the state the demo reads (a
+# partly-spent epoch, a change queued behind the timelock, a proposal in
+# Voting), write ui/src/preprod/daos.json, and record the deployments in ../.env.
+#
+# It reads the funder's **spendable** balance first and refuses if it is short:
+# every bound is a reference-script UTxO parking 50 ADA the funder never gets
+# back (the wallet's own script is one more), each deployment holds a reserve
+# while it runs, and 150 ADA goes into the flagship's treasury so its balance
+# clears its own ADA cap - so the full demo needs ~1220 ADA, more than a funded
+# preprod wallet usually holds. Reference scripts from an earlier deployment are
+# parked at the same address and cannot pay for a later one, which is why the
+# guard measures spendable ADA rather than the total; `--presets` prints every
+# size and what it needs (a ~578 ADA wallet fits `pair-lean`). A run against the
+# local devnet asks its faucet when it is short; against preprod the wallet must
+# already hold it. Prints what it did and what it skipped.
+#
+# Size is a preset, and every field of one is overridable from ../.env:
+#   DEMO_PRESET=full|lean|pair-lean|solo|reader   (default `full`)
+#   DEMO_FLAGSHIP_ASSETS=0|1, DEMO_OMIT_BOUNDS=<tag,...>, DEMO_SECOND=0|1,
+#   DEMO_OMIT_SECOND_BOUNDS=<tag,...>, DEMO_RESERVE_ADA=<n>
+# Phase lengths come from the network (`DEMO_PROPOSAL_PHASES_MS` to override):
+# seconds on a devnet, days on a public network, so a proposal is still open
+# when a judge arrives.
+#   just -f off-chain/Justfile demo-boot
+#   just -f off-chain/Justfile demo-boot --presets   # sizes, and what each needs
+demo-boot *ARGS: _install _blueprint
+    npx tsx scripts/demo/boot.ts {{ARGS}}
+
+# Prove the demo is discoverable the way a client does it: ONE query at the
+# index address (derived from the bundled blueprint), one entry per demo DAO,
+# each decoding to the six fields of the frozen contract with a non-empty
+# `config` hash - plus, per DAO, that every reference script a spend of its
+# wallet reads is still unspent (spend one and the wallet can never be spent
+# again, which nothing else notices). Prints a summary for the judging checklist
+# and exits non-zero on any failed check.
+#   just -f off-chain/Justfile demo-check
+demo-check: _install _bundle
+    npx tsx scripts/demo/check.ts
+
+# Bundle the compiled blueprint into src/ without rebuilding Aiken - the demo
+# check only needs the parameterless index validator's hash, and nothing it
+# reads changes on-chain. `demo-boot` (or `just build`) must have run once.
+_bundle: _install
+    @npm run --silent bundle-blueprint
+
 clean:
     @rm -rf node_modules dist

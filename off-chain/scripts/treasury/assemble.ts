@@ -47,7 +47,6 @@ import {
   stringToHex,
   TxBuilder,
   type UTxO,
-  unixTimeToEnclosingSlot,
   validity,
   withdrawal,
 } from "@meshsdk/core";
@@ -83,11 +82,11 @@ import {
   NETWORK_ID,
   scriptOutputOf,
   signAndSubmit,
+  spendableUtxos,
   waitForTx,
   type YaciProvider,
 } from "../lib/devnet.js";
 import {
-
   type DaoConfig,
   type PeriodSpend,
   type RefScript,
@@ -95,6 +94,7 @@ import {
   WALLET_OUTPUT,
   type Wallet,
   type WalletState,
+  capPeriodWindow,
   deployTreasury,
   outRefKey,
   periodEnd,
@@ -152,33 +152,24 @@ const FUNDING: Asset[] = [
 ];
 /** The ledger's maximum transaction size in bytes - the number to beat. */
 const MAX_TX_BYTES = 16_384;
-// ------------------------------------------------------------------- math
-
-/** POSIX ms at `slot`. */
-function startMs(cfg: SlotConfig, slot: number): number {
-  return cfg.zeroTime + (slot - cfg.zeroSlot) * cfg.slotLength;
-}
 
 /**
- * MeshJS's `complete()` runs input selection, and the CSDK selector builds a
- * provisional change output at this fixed placeholder, evaluating the scripts
- * against that skeleton before the change address is rewritten to the payer's
- * real one. A strict recipient allow-list therefore has to authorise it, even
- * though the built transaction never pays it.
+ * Where a payer-funded transaction emits outputs: its change, and its UTxOs.
+ *
+ * Deliberately *only* addresses this machine actually pays to. MeshJS's input
+ * selector sizes a provisional change output at `@cardano-sdk/input-selection`'s
+ * `stubMaxSizeAddress` before the real change address is written in - but that
+ * stub is not a decodable bech32 address (`deserializeAddress` refuses its
+ * checksum), so it can never appear in the transaction a script is evaluated
+ * against. Naming it in a recipient allow-list makes the *build* throw
+ * (`addressToData` -> `deserializeAddress`), not a check fail.
+ *
+ * Exported for the demo boot (`scripts/demo/boot.ts`), which names exactly
+ * these addresses in a spend's allow-list for the same reason this flow does.
  */
-const FEE_ESTIMATION_CHANGE_ADDRESS =
-  "addr_test1qqydn46r6mhge0kfpqmt36m6q43knzsd9ga32n96m89px3nuzcjqw982pcftgx53fu5527z2cj2tkx2h8ux2vxsg475qypp3m9";
-
-/** Where a payer-funded transaction emits outputs: its change, its UTxOs, the placeholder. */
-async function payerAddresses(payer: Account): Promise<string[]> {
+export async function payerAddresses(payer: Account): Promise<string[]> {
   const utxos = await payer.wallet.getUtxos();
-  return [
-    ...new Set([
-      payer.address,
-      ...utxos.map((u) => u.output.address),
-      FEE_ESTIMATION_CHANGE_ADDRESS,
-    ]),
-  ];
+  return [...new Set([payer.address, ...utxos.map((u) => u.output.address)])];
 }
 
 /**
@@ -191,8 +182,12 @@ async function payerAddresses(payer: Account): Promise<string[]> {
  *
  * Coverage is checked as the library's `assertScriptsCover` does: a spender in
  * the datum with no published script fails here, before anything is submitted.
+ *
+ * Exported so the demo boot reuses it rather than restating it: the flagship's
+ * six bounds do not fit inlined under the ledger's 16384-byte limit, so any
+ * real spend of that wallet has to be built exactly this way.
  */
-function walletSpendPartsWithReferences(p: {
+export function walletSpendPartsWithReferences(p: {
   wallet: RefScript;
   walletUtxo: UTxO;
   settingsUtxo: UTxO;
@@ -900,10 +895,11 @@ async function planSpend(
   opts: SpendOptions,
   mode: ScriptMode = "reference",
 ): Promise<SpendPlan> {
-  const nowMs = await chainNowMs();
-  const slot = unixTimeToEnclosingSlot(nowMs, ctx.slotConfig);
-  const validFrom = startMs(ctx.slotConfig, slot);
-  const validUntil = startMs(ctx.slotConfig, slot + 100);
+  const { validFrom, validUntil } = capPeriodWindow(
+    ctx.slotConfig,
+    await chainNowMs(),
+    ctx.interval,
+  );
 
   const payout: Asset[] = [
     { unit: "lovelace", quantity: opts.ada.toString() },
@@ -988,7 +984,7 @@ async function buildSpend(
   const { tx, fee } = await builder.build(parts, {
     payer: {
       changeAddress: ctx.admin.address,
-      utxos: await ctx.admin.wallet.getUtxos(),
+      utxos: spendableUtxos(await ctx.admin.wallet.getUtxos()),
     },
     ...(declaredFee !== undefined && { fee: declaredFee }),
   });

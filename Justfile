@@ -46,6 +46,26 @@ test-ui:
 	@echo '{{BOLD + CYAN}} ui · typechecking · TypeScript{{NORMAL}}'
 	@just -f ui/Justfile test
 
+# --- The preprod demo (off-chain) ---
+# One command from a clean checkout and a funded wallet to a fresh demo: two
+# preconfigured DAOs in the state the demo reads, the UI's labels file, and the
+# deployment record in `.env`. Then `demo-check` proves discovery: ONE query at
+# the index address, one entry per DAO, six fields each.
+#   just demo-boot            # deploy (devnet, or preprod with INDEXER_URL blank)
+#   just demo-boot --presets  # the sizes, and what each one needs in the funder
+#   just demo-check           # read it back and assert
+demo-boot *ARGS:
+    @echo '{{BOLD + CYAN}}▶ off-chain · demo · boot{{NORMAL}}'
+    @just -f off-chain/Justfile demo-boot {{ARGS}}
+
+demo-check:
+    @echo '{{BOLD + CYAN}}▶ off-chain · demo · check{{NORMAL}}'
+    @just -f off-chain/Justfile demo-check
+
+# Boot, then prove what was booted.
+demo: demo-boot demo-check
+    @echo '{{BOLD + GREEN}}✓ demo ready{{NORMAL}}'
+
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain build-ui
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'

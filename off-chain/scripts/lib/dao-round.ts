@@ -58,6 +58,7 @@ import {
   type PlutusScript,
   resolveScriptHash,
   serializeRewardAddress,
+  type TxInput,
   type UTxO,
   withdrawal,
 } from "@meshsdk/core";
@@ -67,10 +68,11 @@ import {
   type Account,
   buildWith,
   chainNowMs,
+  landTx,
   NETWORK_ID,
+  ON_DEVNET,
   scriptOutputOf,
-  signAndSubmit,
-  waitForTx,
+  spendableUtxos,
   type YaciProvider,
 } from "./devnet.js";
 import { ALWAYS_TRUE, mintTestToken } from "./fixtures.js";
@@ -87,12 +89,67 @@ const THRESHOLDS: ProposalThresholds = {
   execute: 200_000n,
 };
 
-/** Phase durations (POSIX ms): 15 s each, so a round stays minutes-long. */
-const TIMINGS: ProposalTimingConfig = {
+/** Phase durations on a devnet (POSIX ms): 15 s each, so a round stays minutes-long. */
+const DEVNET_PHASES: ProposalTimingConfig = {
   draftLength: 15_000,
   votingLength: 15_000,
   tallyLength: 15_000,
 };
+
+/**
+ * Phase durations on a public network: days per phase, so a proposal is still
+ * open - and still votable - when a judge opens the page days after the deploy.
+ * A round is left in `Voting` there rather than driven to its close.
+ */
+const PUBLIC_PHASES: ProposalTimingConfig = {
+  draftLength: 86_400_000,
+  votingLength: 259_200_000,
+  tallyLength: 86_400_000,
+};
+
+/**
+ * The DAO's phase durations (POSIX ms).
+ *
+ * One source of truth: `launchDao` writes them into the settings instance's
+ * `DaoSettings`, so the proposal validator enforces them, and
+ * `openProposalRound`/`runPollRound` read them back off the returned
+ * `DaoStack`. They are part of the deployed configuration - the timings are
+ * hashed into the settings instance - so changing them changes that hash and
+ * everything derived from it. A redeploy, not a migration.
+ *
+ * The default follows the chain, through the same `INDEXER_URL` seam everything
+ * else uses: 15 s per phase on a devnet, days on a public network.
+ *
+ * `DEMO_PROPOSAL_PHASES_MS` overrides both, as `draft,vote,tally` in ms: a
+ * short setting keeps a round inside a test's patience, a long one leaves a
+ * proposal open.
+ *
+ * Note for callers: `runPollRound` *waits each phase out*, so a public-network
+ * setting makes it wait days - which is the point of the long window, not a bug
+ * to work around. Flows that must finish use `openProposalRound`, which stops
+ * once the vote is cast and narrows that round's own transaction validity to
+ * `ROUND_VALIDITY_WINDOW_MS`, so a days-long phase still leaves every
+ * transaction inside the ledger's forecast horizon.
+ */
+export function proposalTimings(
+  env: NodeJS.ProcessEnv = process.env,
+): ProposalTimingConfig {
+  const override = env.DEMO_PROPOSAL_PHASES_MS?.trim();
+  if (override !== undefined && override !== "") {
+    const [draft, voting, tally] = override
+      .split(",")
+      .map((part) => Number(part.trim()));
+    const ms = [draft, voting, tally];
+    if (!ms.every((value) => Number.isFinite(value) && value! > 0)) {
+      throw new Error(
+        `DEMO_PROPOSAL_PHASES_MS wants three positive millisecond values, ` +
+          `"draft,vote,tally" - got ${JSON.stringify(override)}`,
+      );
+    }
+    return { draftLength: draft!, votingLength: voting!, tallyLength: tally! };
+  }
+  return ON_DEVNET ? DEVNET_PHASES : PUBLIC_PHASES;
+}
 
 /** Milliseconds of slack taken past a phase boundary before acting. */
 const PHASE_SLACK = 3_000;
@@ -200,20 +257,27 @@ export async function registerScriptCredential(
   provider: YaciProvider,
   payer: Account,
   scriptHash: string,
-  utxos?: UTxO[],
+  /** The UTxOs to pay from, re-read on every attempt (defaults to the chain). */
+  utxos?: () => Promise<UTxO[]>,
 ): Promise<boolean> {
   try {
-    const tx = await buildWith(
+    const hash = await landTx(
       provider,
-      payer,
-      certificate.legacyStakeRegistration({
-        stake: serializeRewardAddress(scriptHash, true, NETWORK_ID),
-      }),
-      utxos,
+      `register the reward account of ${scriptHash.slice(0, 12)}...`,
+      async () =>
+        buildWith(
+          provider,
+          payer,
+          certificate.legacyStakeRegistration({
+            stake: serializeRewardAddress(scriptHash, true, NETWORK_ID),
+          }),
+          utxos === undefined
+            ? spendableUtxos(await provider.fetchAddressUTxOs(payer.address))
+            : await utxos(),
+        ),
+      [payer],
     );
-    const hash = await signAndSubmit(payer, tx);
-    await waitForTx(provider, hash);
-    return true;
+    return hash.length > 0;
   } catch (err) {
     if (String((err as Error)?.message ?? err).includes("StakeKeyRegistered")) {
       return false;
@@ -306,26 +370,41 @@ export interface DaoStack {
   stakeTokenUnit: string;
 }
 
+/** The timelock the library DAO settings instance is launched with, in ms. */
+const DAO_SETTINGS_APPLY_DELAY = 4_000;
+
+/** Everything about the DAO stack that is a pure function of its seed. */
+export interface DaoStackParts {
+  timings: ProposalTimingConfig;
+  stakeTokenUnit: string;
+  settings: PlutusScript;
+  settingsAddr: string;
+  settingsPolicy: string;
+  stake: PlutusScript;
+  stakeAddr: string;
+  proposal: PlutusScript;
+  proposalAddr: string;
+  proposalPolicy: string;
+  vote: PlutusScript;
+  voteAddr: string;
+}
+
 /**
- * Deploy the DAO: the settings instance (launched, so thresholds and timings
- * resolve at run time), the stake and proposal validators, and our vote fork.
+ * The DAO's scripts and addresses, as a pure function of the settings seed and
+ * the admin key. The settings instance is one-shot-seeded, so this is where the
+ * stack's identity comes from; everything else (stake, proposal, our vote fork)
+ * is parameterized by the instance's own hash.
  */
-export async function launchDao(p: {
-  provider: YaciProvider;
-  payer: Account;
-  /** Submit the launch and record its check. */
-  accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
-}): Promise<DaoStack> {
-  const { provider, payer, accepted } = p;
+export function daoStackParts(seedUtxo: TxInput, admin: Credential): DaoStackParts {
+  const timings = proposalTimings();
   const stakePolicy = stakeTokenPolicy();
   const stakeTokenUnit = stakePolicy + STAKE_TOKEN_NAME;
 
-  const seed = (await payer.wallet.getUtxos())[0];
   const settings = settingsScript({
-    seedUtxo: seed.input,
-    proposeAuth: keyCred(payer),
-    applyAuth: keyCred(payer),
-    applyDelay: 4_000,
+    seedUtxo,
+    proposeAuth: admin,
+    applyAuth: admin,
+    applyDelay: DAO_SETTINGS_APPLY_DELAY,
     settingsTokenName: SETTINGS_TOKEN_NAME,
   });
   const settingsAddr = settingsScriptAddress(settings, NETWORK_ID);
@@ -348,18 +427,98 @@ export async function launchDao(p: {
     CANCEL_CUTOFF,
   ]);
 
+  return {
+    timings,
+    stakeTokenUnit,
+    settings,
+    settingsAddr,
+    settingsPolicy,
+    stake,
+    stakeAddr: stakeScriptAddress(stake, NETWORK_ID),
+    proposal,
+    proposalAddr: proposalScriptAddress(proposal, NETWORK_ID),
+    proposalPolicy,
+    vote,
+    voteAddr: voteScriptAddress(vote, NETWORK_ID),
+  };
+}
+
+/**
+ * Rebuild the DAO stack an earlier deployment launched, from the settings
+ * instance recovered off the chain: the seed its launch spent, and the admin
+ * key that launched it. The scripts are a pure function of those, so this is
+ * byte-for-byte the stack `launchDao` built - and the caller checks the
+ * resulting `settingsPolicy` against the instance the chain actually holds.
+ */
+export function daoStackFrom(p: {
+  seedUtxo: TxInput;
+  admin: Credential;
+  settingsUtxo: UTxO;
+}): DaoStack {
+  return {
+    ...daoStackParts(p.seedUtxo, p.admin),
+    settingsUtxo: p.settingsUtxo,
+    thresholds: THRESHOLDS,
+  };
+}
+
+/**
+ * Deploy the DAO: the settings instance (launched, so thresholds and timings
+ * resolve at run time), the stake and proposal validators, and our vote fork.
+ */
+export async function launchDao(p: {
+  provider: YaciProvider;
+  payer: Account;
+  /** Submit the launch and record its check. */
+  accepted: (
+    label: string,
+    payer: Account,
+    parts: PartsInput,
+    utxos?: () => Promise<UTxO[]>,
+    seed?: { utxo: UTxO; what: string },
+  ) => Promise<string>;
+  /**
+   * The UTxOs the launch may spend, read fresh on every attempt. A deployment
+   * passes its reserving view here so the launch cannot spend the wallet seed
+   * its mint needs later.
+   */
+  utxos?: () => Promise<UTxO[]>;
+  /**
+   * The UTxO to launch from, when the caller has already picked one out of a
+   * reserving view (and wants the refusal to come from there). Defaults to the
+   * payer's first spendable UTxO.
+   */
+  seed?: UTxO;
+}): Promise<DaoStack> {
+  const { provider, payer, accepted, utxos, seed: chosen } = p;
+  // Read from the chain, not the wallet's cache: this is the deployment's first
+  // seed, and a stale cache is exactly how a build picks an already-spent UTxO.
+  const seed =
+    chosen ??
+    (utxos === undefined
+      ? spendableUtxos(await provider.fetchAddressUTxOs(payer.address))
+      : await utxos())[0];
+  if (seed === undefined) {
+    throw new Error(
+      `no UTxO is free to carry the DAO settings seed: ${payer.address} has nothing ` +
+        `spendable left, and a seed cannot be swapped for another one (it is a ` +
+        `parameter of the script it launches)`,
+    );
+  }
+  const parts = daoStackParts(seed.input, keyCred(payer));
+
   const daoSettings: DaoSettings = {
     thresholds: THRESHOLDS,
-    timings: TIMINGS,
-    stakeValidator: resolveScriptHash(stake.code, "V3"),
-    proposalValidator: proposalPolicy,
-    voteValidator: resolveScriptHash(vote.code, "V3"),
+    timings: parts.timings,
+    stakeValidator: resolveScriptHash(parts.stake.code, "V3"),
+    proposalValidator: parts.proposalPolicy,
+    voteValidator: resolveScriptHash(parts.vote.code, "V3"),
   };
   const hash = await accepted(
     "launch the DAO settings instance (thresholds, timings, sibling hashes)",
     payer,
     launchParts({
-      script: settings,
+      script: parts.settings,
       seedUtxo: seed,
       datum: {
         current: daoSettingsToData(daoSettings),
@@ -370,25 +529,12 @@ export async function launchDao(p: {
       minUtxoLovelace: SETTINGS_MIN_UTXO,
       networkId: NETWORK_ID,
     }),
+    utxos,
+    { utxo: seed, what: "DAO settings" },
   );
-  const settingsUtxo = await scriptOutputOf(provider, hash, settingsAddr);
+  const settingsUtxo = await scriptOutputOf(provider, hash, parts.settingsAddr);
 
-  return {
-    settings,
-    settingsAddr,
-    settingsPolicy,
-    settingsUtxo,
-    stake,
-    stakeAddr: stakeScriptAddress(stake, NETWORK_ID),
-    proposal,
-    proposalAddr: proposalScriptAddress(proposal, NETWORK_ID),
-    proposalPolicy,
-    vote,
-    voteAddr: voteScriptAddress(vote, NETWORK_ID),
-    thresholds: THRESHOLDS,
-    timings: TIMINGS,
-    stakeTokenUnit,
-  };
+  return { ...parts, settingsUtxo, thresholds: THRESHOLDS };
 }
 
 /** Create a stake position holding `quantity` of the DAO's staked token. */
@@ -400,7 +546,7 @@ async function createPosition(p: {
   label: string;
   accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
 }): Promise<UTxO> {
-  const seed = (await p.owner.wallet.getUtxos())[0];
+  const seed = spendableUtxos(await p.owner.wallet.getUtxos())[0];
   const hash = await p.accepted(
     p.label,
     p.owner,
@@ -436,16 +582,8 @@ export interface Poll {
   ): Promise<PartEntry[]>;
 }
 
-/**
- * Run one poll round: create (propose) -> accept draft -> vote -> end voting ->
- * tally, waiting out each phase, and return the tallied poll plus its closure.
- *
- * `results` is the poll's immutable commitment. Option 0 is the executable
- * winner, so a delegation poll passes `[delegation_effect, pool]`: the closure
- * names option 0, and the stake credential reads option 1 as the pool
- * (`treasury/stake.authorized_target`).
- */
-export async function runPollRound(p: {
+/** The parameters a poll round needs - shared by the two entry points below. */
+export interface PollRoundParams {
   provider: YaciProvider;
   dao: DaoStack;
   /** Pays and takes the change for every transaction; proposes and tallies. */
@@ -456,7 +594,71 @@ export async function runPollRound(p: {
   results: string[];
   label: string;
   accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
-}): Promise<Poll> {
+}
+
+/** A poll opened and voted on, still in its `Voting` stage. */
+export interface OpenPollRound {
+  /** The proposal NFT's name, under the proposal policy. */
+  proposalId: string;
+  /** The proposal UTxO, mid-`Voting` - the state a demo leaves behind. */
+  proposalUtxo: UTxO;
+  /** The `Draft` datum the poll was created with (later stages spread it). */
+  draftDatum: ProposalDatum;
+  /** The datum that UTxO carries (`Draft` -> `Voting`). */
+  votingDatum: ProposalDatum;
+  /** The cast vote UTxO, under the vote validator. */
+  voteUtxo: UTxO;
+  /** POSIX ms the voting phase ends; `Tally` is admitted from then on. */
+  votingEnd: number;
+  /** Which of the poll's `results` the vote chose. */
+  votedOption: number;
+  /** How much stake the voter staked. */
+  voterInStake: bigint;
+}
+
+/**
+ * How long a round's own transactions stay valid, from "now".
+ *
+ * A round's transactions take their validity upper bound from the *proposal's*
+ * phase lengths (`acceptDraftParts` ends at `start_time + draft_length`,
+ * `voteParts` at the end of voting, `tallyParts` at the end of tally), and the
+ * on-chain rules ask for no more than `upper <= <phase end>` - a shorter window
+ * is equally admissible. Shorter is also *necessary* once a phase is long: the
+ * ledger refuses a transaction whose validity bound is past its forecast
+ * horizon (`TimeTranslationPastHorizon`), and on a devnet that horizon is
+ * minutes away, so a days-long voting phase would make the very round that
+ * opens it unsubmittable.
+ *
+ * Five minutes is many blocks on a public network, and well inside every
+ * horizon we have seen (a Yaci devnet's epoch is ten minutes).
+ */
+const ROUND_VALIDITY_WINDOW_MS = 300_000;
+
+/**
+ * Narrow every `validity` upper bound in `parts` to `now + ROUND_VALIDITY_WINDOW_MS`.
+ * Lower bounds are left alone: those express a phase that must already have
+ * *ended*, and `runPollRound` waits them out on purpose.
+ */
+function withinHorizon(parts: PartsInput, nowMs: number): PartsInput {
+  const until = nowMs + ROUND_VALIDITY_WINDOW_MS;
+  return (parts as readonly PartEntry[]).map((part) => {
+    if (part === null || part === undefined || part === false) return part;
+    if (!("kind" in part) || part.kind !== "validity") return part;
+    const entry = part as { until?: number };
+    if (entry.until === undefined || entry.until <= until) return part;
+    return { ...part, until };
+  }) as PartsInput;
+}
+
+/**
+ * Open a poll and cast one vote: two stake positions -> propose -> accept draft
+ * -> vote. The proposal ends in its **`Voting`** stage, with the vote UTxO
+ * locked under the vote validator - the first five transactions of
+ * `runPollRound`, and exactly the state the demo wants a visitor to find.
+ */
+export async function openProposalRound(
+  p: PollRoundParams,
+): Promise<OpenPollRound> {
   const { provider, dao, proposer, voter, accepted } = p;
   const unit = dao.stakeTokenUnit;
 
@@ -529,16 +731,20 @@ export async function runPollRound(p: {
     ...draftDatum,
     status: { kind: "Voting" },
   };
+  const acceptFrom = await chainNowMs();
   const votingHash = await accepted(
     `${p.label}: accept draft (Draft -> Voting)`,
     proposer,
-    acceptDraftParts({
-      script: dao.proposal,
-      proposalUtxo,
-      datum: draftDatum,
-      validFrom: await chainNowMs(),
-      continuationDatum: votingDatum,
-    }),
+    withinHorizon(
+      acceptDraftParts({
+        script: dao.proposal,
+        proposalUtxo,
+        datum: draftDatum,
+        validFrom: acceptFrom,
+        continuationDatum: votingDatum,
+      }),
+      acceptFrom,
+    ),
   );
   const votingUtxo = await scriptOutputOf(
     provider,
@@ -557,26 +763,63 @@ export async function runPollRound(p: {
     votedOption,
     stake: voterInStake,
   };
+  const voteFrom = await chainNowMs();
   const voteHash = await accepted(
     `${p.label}: vote (option ${votedOption}, ${voterInStake} staked, execute >= ${dao.thresholds.execute})`,
     voter,
-    voteParts({
-      voteScript: dao.vote,
-      stakeScript: dao.stake,
-      stakeUtxo: voterStake,
-      stakeDatum: {
-        owner: keyCred(voter),
-        delegatee: null,
-        locks: [{ proposalId, unlockTime: votingEnd, stake: voterInStake }],
-      },
-      proposalUtxo: votingUtxo,
-      proposalDatum: votingDatum,
-      settingsUtxo: dao.settingsUtxo,
-      voteDatum,
-      validFrom: await chainNowMs(),
-    }),
+    withinHorizon(
+      voteParts({
+        voteScript: dao.vote,
+        stakeScript: dao.stake,
+        stakeUtxo: voterStake,
+        stakeDatum: {
+          owner: keyCred(voter),
+          delegatee: null,
+          locks: [{ proposalId, unlockTime: votingEnd, stake: voterInStake }],
+        },
+        proposalUtxo: votingUtxo,
+        proposalDatum: votingDatum,
+        settingsUtxo: dao.settingsUtxo,
+        voteDatum,
+        validFrom: voteFrom,
+      }),
+      voteFrom,
+    ),
   );
   const voteUtxo = await scriptOutputOf(provider, voteHash, dao.voteAddr);
+
+  return {
+    proposalId,
+    proposalUtxo: votingUtxo,
+    draftDatum,
+    votingDatum,
+    voteUtxo,
+    votingEnd,
+    votedOption,
+    voterInStake,
+  };
+}
+
+/**
+ * Run one poll round: create (propose) -> accept draft -> vote -> end voting ->
+ * tally, waiting out each phase, and return the tallied poll plus its closure.
+ *
+ * `results` is the poll's immutable commitment. Option 0 is the executable
+ * winner, so a delegation poll passes `[delegation_effect, pool]`: the closure
+ * names option 0, and the stake credential reads option 1 as the pool
+ * (`treasury/stake.authorized_target`).
+ */
+export async function runPollRound(p: PollRoundParams): Promise<Poll> {
+  const { provider, dao, proposer, voter, accepted } = p;
+  const {
+    draftDatum,
+    votingDatum,
+    proposalUtxo: votingUtxo,
+    voteUtxo,
+    votingEnd,
+    votedOption,
+    voterInStake,
+  } = await openProposalRound(p);
 
   // Voting -> Tally, then count the vote.
   await waitUntilChainTimeMs(votingEnd + PHASE_SLACK);
@@ -614,19 +857,23 @@ export async function runPollRound(p: {
       ),
     },
   };
+  const tallyFrom = await chainNowMs();
   const tallyHash = await accepted(
     `${p.label}: tally (${voterInStake} staked for option ${votedOption})`,
     proposer,
-    tallyParts({
-      script: dao.proposal,
-      proposalUtxo: tallyStageUtxo,
-      settingsUtxo: dao.settingsUtxo,
-      datum: tallyStageDatum,
-      validFrom: await chainNowMs(),
-      continuationDatum: countedDatum,
-      voteScript: dao.vote,
-      votes: [{ voteUtxo, ownerAddress: voter.address }],
-    }),
+    withinHorizon(
+      tallyParts({
+        script: dao.proposal,
+        proposalUtxo: tallyStageUtxo,
+        settingsUtxo: dao.settingsUtxo,
+        datum: tallyStageDatum,
+        validFrom: tallyFrom,
+        continuationDatum: countedDatum,
+        voteScript: dao.vote,
+        votes: [{ voteUtxo, ownerAddress: voter.address }],
+      }),
+      tallyFrom,
+    ),
   );
   const tallied = await scriptOutputOf(provider, tallyHash, dao.proposalAddr);
 

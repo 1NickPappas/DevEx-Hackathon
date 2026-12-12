@@ -190,6 +190,7 @@ import {
   newTxBuilder,
   scriptOutputOf,
   signAndSubmit,
+  spendableUtxos,
   STORE_URL,
   waitForTx,
   type YaciProvider,
@@ -377,7 +378,7 @@ async function registerStakeCredential(
       {
         payer: {
           changeAddress: payer.address,
-          utxos: await payer.wallet.getUtxos(),
+          utxos: spendableUtxos(await payer.wallet.getUtxos()),
         },
       },
     );
@@ -614,7 +615,7 @@ export async function runRegistry(): Promise<Report> {
   checks.scenario("why the registry has a fork of its own");
   console.log("\nTwo settings shapes (the bounds fork refuses a registry map):");
 
-  const forkSeed = (await admin.wallet.getUtxos())[0];
+  const forkSeed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const forkScript = use("treasury_settings.spend", [
     outputRefToData(forkSeed.input),
     credentialToData(keyCred(admin)),
@@ -673,7 +674,7 @@ export async function runRegistry(): Promise<Report> {
   // be shortened by a governed `Apply`), then the NFT name. All three handlers
   // are one program, so the same parameters go into each purpose's entry.
   checks.scenario("1. the registry instance");
-  const registrySeed = (await admin.wallet.getUtxos())[0];
+  const registrySeed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const registryParams = [
     outputRefToData(registrySeed.input),
     credentialToData(keyCred(admin)),
@@ -814,7 +815,7 @@ export async function runRegistry(): Promise<Report> {
 
   // ------------------------------ 3. the deployment floor is enforced at mint
   checks.scenario("3. the deployment floor is enforced at mint");
-  const floorSeed = (await admin.wallet.getUtxos())[0];
+  const floorSeed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const floorParams = [
     outputRefToData(floorSeed.input),
     credentialToData(keyCred(admin)),
@@ -1004,7 +1005,7 @@ export async function runRegistry(): Promise<Report> {
   // hold a forwarder whose own hash a registry does not map.) This instance
   // also has `apply_auth = key`, which is what makes the `Close` probe below
   // unambiguous: the fork's own code is the only thing that can refuse it.
-  const registry2Seed = (await admin.wallet.getUtxos())[0];
+  const registry2Seed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const registry2Params = [
     outputRefToData(registry2Seed.input),
     credentialToData(keyCred(admin)),
@@ -1444,7 +1445,7 @@ export async function runRegistry(): Promise<Report> {
 
   // 2. The DAO's own settings instance (the library's, carrying `DaoSettings`) -
   //    the same deployment `govern.ts` runs, separate from the treasury's.
-  const daoSeed = (await admin.wallet.getUtxos())[0];
+  const daoSeed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const daoSettingsScript = settingsScript({
     seedUtxo: daoSeed.input,
     proposeAuth: keyCred(admin),
@@ -1520,7 +1521,7 @@ export async function runRegistry(): Promise<Report> {
       daoCol.output.address,
     )
     .changeAddress(admin.address)
-    .selectUtxosFrom(await admin.wallet.getUtxos())
+    .selectUtxosFrom(spendableUtxos(await admin.wallet.getUtxos()))
     .complete();
   const daoHash = await signAndSubmit(admin, daoTx);
   await waitForTx(provider, daoHash);
@@ -1550,7 +1551,7 @@ export async function runRegistry(): Promise<Report> {
       `(withdraw account registered: ${daoEffectRegistered})`,
   );
 
-  const govSeed = (await admin.wallet.getUtxos())[0];
+  const govSeed = spendableUtxos(await admin.wallet.getUtxos())[0];
   const govParams = [
     outputRefToData(govSeed.input),
     credentialToData(scriptCred(daoEffectHash)),
@@ -1625,7 +1626,7 @@ export async function runRegistry(): Promise<Report> {
     );
 
   async function createPosition(who: Account, quantity: bigint): Promise<UTxO> {
-    const utxos = await who.wallet.getUtxos();
+    const utxos = spendableUtxos(await who.wallet.getUtxos());
     const hash = await accepted(
       `4.6 stake position (${short(who.keyHash)}, ${quantity} staked)`,
       who,

@@ -37,6 +37,7 @@ import {
   MeshWallet,
   type PartsInput,
   pubKeyAddress,
+  resolveTxHash,
   type SlotConfig,
   serializeAddressObj,
   TxBuilder,
@@ -431,8 +432,14 @@ export const DEVNET_MNEMONIC: string =
  * The devnet's own funded account: a **stable** wallet derived from the
  * devnet's standard mnemonic, so repeated deployments pay from (and return
  * change to) one address rather than brewing a new key each time. Topped up
- * from the faucet when its balance is short of `minLovelace`; off a devnet the
- * threshold defaults to `PREPROD_MIN_LOVELACE` and no faucet is called.
+ * from the faucet when its balance is short of `minLovelace`; off a devnet
+ * there is no faucet, and a balance below the threshold throws instead.
+ *
+ * `minLovelace` is the floor *this caller* needs, not a global one: it defaults
+ * to the devnet's 5000 ADA top-up threshold on a devnet and to
+ * `PREPROD_MIN_LOVELACE` off one, and a caller that knows its own requirement
+ * passes it - the demo boot, whose preset decides how many reference scripts
+ * (50 ADA each, parked) the run will publish.
  *
  * The flows' `fundedAccount` is the right shape for a throwaway test account;
  * this is the right shape for a long-running service.
@@ -483,23 +490,19 @@ export async function devnetFunder(
   };
 
   const available = await balance();
-  if (ON_DEVNET) {
-    if (available < min) {
-      await provider.addressTopup(address, "10000");
-      await waitForUtxoCount(provider, address, 1);
+  if (available < min) {
+    if (!ON_DEVNET) {
+      throw new Error(
+        `the MNEMONIC in ../.env derives ${address} on ${NETWORK_NAME}, and it holds ` +
+          `${available} lovelace. This run needs at least ${min} lovelace before it ` +
+          `starts (50 ADA per published reference script, plus a reserve and the ` +
+          `transactions that follow), and there is no faucet out here to top it up. ` +
+          `Send at least ${min} lovelace to the wallet that mnemonic describes (this ` +
+          `address) and retry.`,
+      );
     }
-  } else if (available < PREPROD_MIN_LOVELACE) {
-    // There is no faucet to call out here, and no address of ours to fund: the
-    // wallet has to be the user's own. The figure below is the floor for a
-    // deployment with no assets; `ensureLovelace` checks it exactly at deploy
-    // time (`(bounds + 1) x 50 ADA + 200 ADA`).
-    throw new Error(
-      `the MNEMONIC in ../.env derives ${address} on ${NETWORK_NAME}, and it holds ` +
-        `${available} lovelace. A deployment parks 50 ADA per published reference ` +
-        `script (four bounds with no assets) plus a 200 ADA reserve, so send at ` +
-        `least ${PREPROD_MIN_LOVELACE} lovelace to the wallet that mnemonic ` +
-        `describes (this address) and retry.`,
-    );
+    await provider.addressTopup(address, "10000");
+    await waitForUtxoCount(provider, address, 1);
   }
 
   const { pubKeyHash } = deserializeAddress(address);
@@ -552,16 +555,152 @@ async function waitForUtxoCount(
   throw new Error(`address ${address} never reached ${atLeast} UTxOs`);
 }
 
+/**
+ * How many times the chain's transaction route is asked for one transaction, and
+ * how long each attempt is given before it is abandoned.
+ *
+ * MeshJS's provider retries a failed `/txs/{hash}/utxos` **without bound**, so a
+ * transaction the route does not know hangs its caller for as long as the
+ * process lives. That is not hypothetical: on preprod the address route reported
+ * a UTxO for the flagship wallet whose transaction hash 404s (it was never in a
+ * block), and the reader that picked it issued one request per block for eight
+ * minutes without ever returning. A few bounded attempts turn that into an
+ * error naming the out-ref.
+ */
+export const TX_FETCH_ATTEMPTS = 3;
+export const TX_FETCH_TIMEOUT_MS = 5_000;
+
+/** How the transaction route is asked: a few attempts, each bounded. */
+export interface TxFetchPolicy {
+  attempts?: number;
+  timeoutMs?: number;
+}
+
+/**
+ * The chain does not have the output that was asked for: either it does not know
+ * the transaction at all, or the transaction has no output at that index. Both
+ * mean the UTxO cannot be read or spent - as opposed to a transport failure,
+ * which is nobody's fault and is surfaced as itself.
+ */
+export class PhantomUtxo extends Error {}
+
+/** `promise`, or a rejection after `ms`. */
+async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+  const late = Promise.withResolvers<T>();
+  const timer = setTimeout(() => late.reject(new Error(`no answer within ${ms} ms`)), ms);
+  try {
+    return await Promise.race([promise, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The outputs of `txHash` through the chain's **transaction** route, bounded.
+ *
+ * `what` names the output the caller is after, so the failure can name it: a
+ * caller that only knows it is missing a UTxO cannot say which one, and the one
+ * thing a reader of this error needs is the out-ref that is not real.
+ */
+export async function txOutputs(
+  provider: YaciProvider,
+  txHash: string,
+  what: string,
+  policy: TxFetchPolicy = {},
+): Promise<UTxO[]> {
+  const attempts = policy.attempts ?? TX_FETCH_ATTEMPTS;
+  const timeoutMs = policy.timeoutMs ?? TX_FETCH_TIMEOUT_MS;
+  let last: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await withDeadline(provider.fetchUTxOs(txHash), timeoutMs);
+    } catch (err) {
+      last = err;
+    }
+  }
+  throw new PhantomUtxo(
+    `the chain's transaction route does not know ${what}: ${attempts} attempt(s) of ` +
+      `${timeoutMs} ms each never answered for transaction ${txHash} ` +
+      `(${describeError(last)})`,
+  );
+}
+
+/**
+ * The UTxO at `input`, re-read through the **transaction** route.
+ *
+ * Yaci's address route reports a `dataHash` for an inline-datum output that is
+ * not the hash of the datum it reports in the same answer, and MeshJS refuses
+ * any UTxO whose `dataHash` and `plutusData` disagree - so a UTxO read by
+ * address cannot be spent. The transaction route reports no `dataHash` at all,
+ * which is why every UTxO about to become an input is re-read here - and why a
+ * reader that picked a UTxO off the address route has to come through here to
+ * get a datum it can decode.
+ */
+export async function utxoOf(
+  provider: YaciProvider,
+  input: TxInput,
+  policy: TxFetchPolicy = {},
+): Promise<UTxO> {
+  const outRef = `${input.txHash}#${input.outputIndex}`;
+  const outs = await txOutputs(provider, input.txHash, outRef, policy);
+  const found = outs.find((u) => u.input.outputIndex === input.outputIndex);
+  if (found === undefined) {
+    throw new PhantomUtxo(`no output ${outRef} in the chain's answer`);
+  }
+  return found;
+}
+
 export async function scriptOutputOf(
   provider: YaciProvider,
   txHash: string,
   scriptAddress: string,
+  policy: TxFetchPolicy = {},
 ): Promise<UTxO> {
-  const outs = await provider.fetchUTxOs(txHash);
+  const outs = await txOutputs(provider, txHash, `the output at ${scriptAddress}`, policy);
   const found = outs.find((u) => u.output.address === scriptAddress);
   if (!found)
     throw new Error(`no script output at ${scriptAddress} in ${txHash}`);
   return found;
+}
+
+/**
+ * The first UTxO among `candidates` that the chain's **transaction route**
+ * vouches for, or `undefined` when the address route reported none at all.
+ *
+ * The address route can report an output the chain has never had: measured on
+ * preprod, the flagship wallet's address answered with a UTxO whose transaction
+ * hash 404s, and whose `dataHash` does not match the datum reported beside it. A
+ * reader that takes the address route's first answer can therefore pick a UTxO
+ * it can neither read nor spend - and, before `txOutputs` was bounded, one that
+ * hung it forever. Phantoms are dropped, loudly, and the next candidate is
+ * tried; when every candidate is a phantom the reader says so rather than
+ * returning one, so the caller's own "not on-chain" message is reserved for the
+ * case where the address route genuinely lists nothing.
+ */
+export async function confirmedUtxo(
+  provider: YaciProvider,
+  address: string,
+  candidates: UTxO[],
+  options: { log?: (message: string) => void; policy?: TxFetchPolicy } = {},
+): Promise<UTxO | undefined> {
+  if (candidates.length === 0) return undefined;
+  let last: unknown;
+  for (const utxo of candidates) {
+    try {
+      return await utxoOf(provider, utxo.input, options.policy);
+    } catch (err) {
+      if (!(err instanceof PhantomUtxo)) throw err;
+      last = err;
+      options.log?.(
+        `  the address route reports ${utxo.input.txHash}#${utxo.input.outputIndex} at ` +
+          `${address}, but the chain does not have it: skipping it`,
+      );
+    }
+  }
+  throw new PhantomUtxo(
+    `none of the ${candidates.length} UTxO(s) the address route reports at ${address} ` +
+      `is real: ${describeError(last).split("\n")[0]}`,
+  );
 }
 
 export async function signAndSubmit(
@@ -569,6 +708,80 @@ export async function signAndSubmit(
   tx: string,
 ): Promise<string> {
   return account.wallet.submitTx(await account.wallet.signTx(tx, true));
+}
+
+/** How many times a transaction is rebuilt around an input set the chain has moved on. */
+export const SUBMIT_ATTEMPTS = 4;
+/** How long the index is given to catch up with a spend before a rebuild. */
+export const SUBMIT_SETTLE_MS = 5_000;
+
+/** Is `txHash` readable off the chain (its outputs are queryable)? */
+async function txLanded(provider: YaciProvider, txHash: string): Promise<boolean> {
+  try {
+    return (await provider.fetchUTxOs(txHash)).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Build, sign, submit and wait for one transaction, resolving the two meanings
+ * of the node's "All inputs are spent".
+ *
+ * The node answers that for two different things: *this* transaction was already
+ * included (a success - the hash it names is on-chain), or another transaction in
+ * the mempool spent one of the same inputs first (a stale build - rebuild and
+ * retry). The message cannot tell them apart, so the hash is computed from the
+ * signed transaction **before** it is submitted and the chain is asked which one
+ * it was. `BadInputsUTxO` is the same class of answer and is retried the same
+ * way: the store behind `fetchAddressUTxOs` settles a block or two behind the
+ * node, so a transaction built right after its predecessor can be handed inputs
+ * that predecessor spent - waiting is what makes the rebuild land.
+ *
+ * `build` is called again on every attempt and must read its UTxOs from the
+ * chain rather than from a wallet cache: the point of the retry is to build from
+ * an input set the store has caught up with. Nothing else is retried - a bound
+ * refusing, or a sizing failure, would fail the same way however long one waited.
+ */
+export async function landTx(
+  provider: YaciProvider,
+  label: string,
+  build: () => Promise<string>,
+  signers: Account[],
+  log: (message: string) => void = () => {},
+): Promise<string> {
+  for (let attempt = 1; ; attempt += 1) {
+    let hash: string | undefined;
+    try {
+      let signed = await build();
+      for (const account of signers) {
+        signed = await account.wallet.signTx(signed, true);
+      }
+      hash = resolveTxHash(signed);
+      await signers[0]!.wallet.submitTx(signed);
+      await waitForTx(provider, hash);
+      return hash;
+    } catch (err) {
+      const message = describeError(err);
+      const stale = /BadInputsUTxO|All inputs are spent/i.test(message);
+      if (!stale || attempt >= SUBMIT_ATTEMPTS) throw err;
+      if (hash !== undefined && (await txLanded(provider, hash))) {
+        log(
+          `${label}: the node called an input spent, but ${hash.slice(0, 16)}... ` +
+            "is on-chain; taking it as landed",
+        );
+        return hash;
+      }
+      log(
+        `${label}: an input is already spent and it is not this transaction's; ` +
+          `waiting ${SUBMIT_SETTLE_MS / 1000} s and rebuilding ` +
+          `(attempt ${attempt + 1} of ${SUBMIT_ATTEMPTS})`,
+      );
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, SUBMIT_SETTLE_MS);
+      await promise;
+    }
+  }
 }
 
 async function devnetTxBuilder(provider: YaciProvider): Promise<TxBuilder> {
@@ -584,6 +797,22 @@ async function devnetTxBuilder(provider: YaciProvider): Promise<TxBuilder> {
   });
 }
 
+/**
+ * The UTxOs a transaction may spend: everything the account holds **except the
+ * reference scripts it has published**, which are ordinary UTxOs at the payer's
+ * address carrying a `scriptRef`.
+ *
+ * A reference script is only worth anything while it stays unspent - it is what
+ * every reference-witness spend of that wallet reads - and spending one costs
+ * 50 ADA to publish again, plus every reference input that named it. Coin
+ * selection has no idea (they are plain lovelace outputs to it), so they must
+ * never reach it: every builder that takes a payer's UTxOs goes through here.
+ * `demo-check` asserts the same invariant against the chain.
+ */
+export function spendableUtxos(utxos: UTxO[]): UTxO[] {
+  return utxos.filter((utxo) => utxo.output.scriptRef === undefined);
+}
+
 /** Build `parts` on the devnet with `payer` paying and taking the change. */
 export async function buildWith(
   provider: YaciProvider,
@@ -595,7 +824,7 @@ export async function buildWith(
   const { tx } = await builder.build(parts, {
     payer: {
       changeAddress: payer.address,
-      utxos: utxos ?? (await payer.wallet.getUtxos()),
+      utxos: spendableUtxos(utxos ?? (await payer.wallet.getUtxos())),
     },
   });
   return tx;
