@@ -72,9 +72,9 @@ strategy: pages do not change shape, only their source does.
 | name, tagline, about | `ui/src/preprod/daos.json` (labels; the chain carries no display name) |
 | treasury address | the entry's `treasury` hash → `/assets/{treasury + 7472656173757279}/addresses`, because that hash is the treasury NFT's policy and `7472656173757279` is `"treasury"` (the NFT's name) |
 | balance | `/addresses/{treasury}/utxos`, summed |
-| bounds: caps, allow-listed assets, recipients | the treasury UTxO's inline `WalletDatum.spenders` — one `(ScriptHash, Data)` pair per bound, the `Data` being that bound's own configuration |
-| epoch spent so far | the same pairs: each cap bound's `Data` is `(period, spent)`, so the epoch number and what it has spent come from the wallet datum — not from a separate call |
-| operators: members, threshold, roles | the wallet **config instance**'s `current` = `WalletConfig { members, threshold }` — **needs one on-chain field that does not exist yet; see below** |
+| bounds: which scripts they are, and each one's own state | the treasury UTxO's inline `WalletDatum.spenders` — one `(ScriptHash, Data)` pair per bound, the `Data` being that bound's own accumulator. **A ceiling and an allow-list are not in there**: both are compiled *into* the bound script, so the chain never publishes them. Which hash is "the ADA epoch cap", and what the cap is, are the deployment's own words for its own parameters — so they come from the labels file, and the UI must not imply it read them |
+| epoch spent so far, and when the period ends | the same pairs: each cap bound's `Data` is `(period end, accumulator)`, so the spend-so-far comes from the wallet datum in the call above — no extra request. The ceiling it is measured against is a script parameter, not on chain |
+| operators: members, threshold, roles | the wallet **config instance**'s `current` = `WalletConfig { members, threshold }`, at the address the entry's `config` field names — a field added for exactly this, since a client cannot derive that instance (see below) |
 | fee terms, and a change queued behind the timelock | the entry's `settings` hash → `/addresses/{settings}/utxos` → `SettingsDatum { current, next, next_apply }` |
 | stake: delegated pool, rewards | the treasury is a **base** address, so its bech32 decodes to the stake credential → `/accounts/{stake_address}` |
 | proposals, with stage and tally | the entry's `proposal_policy` → `/assets/policy/{policy}` (one NFT per proposal) → each proposal's UTxO datum, `ProposalDatum { thresholds, timing_config, start_time, status, results }`, where `status` is `Draft { cosigning_stake } | Voting | Tally { votes }` |
@@ -83,26 +83,34 @@ strategy: pages do not change shape, only their source does.
 Every request above is a plain Blockfrost HTTP call, so Kupo is not needed for
 the demo; it stays an alternative for the two queries it serves better.
 
-## The one on-chain change this plan needs first
+Note the two things the chain deliberately does not publish — a **name**, and a
+**ceiling** — and that the plan's answer to both is the same file. Neither is an
+oversight in the contracts: a bound is a *script*, and a compiled parameter is
+not data. It does mean the chain alone cannot render "40,000 of 50,000", and that
+claim must never be made on screen without the labels file behind it.
 
-`IndexDatum` carries the treasury, proposal, vote and settings hashes. It does
-**not** carry the **wallet config instance's** hash — and the operators, which are
-the first thing the DAO page must show, are the `WalletConfig` in *that*
-instance's datum. The client cannot derive it: the instance is parameterized by
-the wallet hash *and* by the bounds effect pinned to the operator set.
+## The on-chain field this plan needed, and now has
 
-So, before the demo's DAOs are deployed, add `config: PolicyId` (and optionally
-`registry: PolicyId`) to `IndexDatum` and to the mint rule's checks. It is a
-small change — one field, the tests' fixtures, and the deploy passing one more
-hash — and the demo needs a redeploy regardless, so it costs nothing extra.
+`IndexDatum` carried the treasury, proposal, vote and settings hashes but
+**not** the wallet-config instance's — and the operators, which are the first
+thing the DAO page must show, are the `WalletConfig { members, threshold }` in
+*that* instance's datum. A client cannot derive it: the instance is parameterized
+by the wallet hash *and* by the bounds effect pinned to the operator set.
 
-The fallback if that change is not made: the labels file carries each
-preconfigured DAO's config address, which is enough for the demo's known DAOs and
-wrong for any DAO the directory discovers. Prefer the field.
+So the entry now carries `config: PolicyId`, and the mint rule refuses an entry
+whose config hash is empty — an entry always names an operator set. `aiken check`
+is 150 checks, 0 errors, and a deployment's mint with the six-field datum is
+accepted on the devnet.
 
-Note the redeploy is not optional in any case: the preprod DAO already deployed
-(`TREASURY_DAO_ID=dao-cd08cb04949a`, recorded in `.env`) predates the directory
-policy and therefore has **no entry**, so it cannot appear in the demo at all.
+What that costs is worth stating: adding the field changed the compiled script,
+so the index **address changed with it**. The old entries stayed at the old
+address, and nothing was migrated. That is exactly why the address is derived
+from `blueprint/plutus.json` at build time and never written down — it is a
+function of the code, so it has to track the code.
+
+The preprod DAO already deployed (`TREASURY_DAO_ID=dao-cd08cb04949a`, recorded in
+`.env`) predates the directory policy entirely and has **no entry**, so it cannot
+appear in the demo at all: the redeploy is not optional.
 
 ## Preconfiguration
 
@@ -127,28 +135,39 @@ out — not something the UI does.
 
 ```json
 {
-  "2f4cb3…/3a373ef5…": {
+  "3a373ef5…": {
     "name": "Project X",
     "tagline": "The treasury this repository deploys and proves.",
     "about": "…",
-    "kind": "real"
+    "operatorsLabel": "the liquidity committee",
+    "bounds": { "1d221150…": "ADA epoch cap" }
   }
 }
 ```
 
 It carries **display text only** — nothing a client could read from the chain.
-An entry with no label still renders, using its id; that is the honest behaviour
-and it is what makes the file a label layer rather than a directory. A small
-script writes it from the deployment record, so the two cannot disagree.
-
-This file is also where a preconfigured DAO's config address would go if the
-`IndexDatum` change is not made.
+Two entries need it for reasons that are worth being explicit about: the DAO's
+name (the chain has an id, not a name), and the **bounds' labels** (the chain
+stores a bound as a script hash with its own data; that a given hash is "the ADA
+epoch cap" is the deployment's own word for it). An entry with no label still
+renders, using its id, which is what makes this a label layer rather than a
+directory. The boot command writes it from the deployment it just made, so the
+two cannot disagree.
 
 ### The ADA it parks
 
 A deployment's reference scripts are permanent — every later transaction of that
 deployment treats them as part of what it ships — and each one parks
 `REF_SCRIPT_COIN = 50 ADA`.
+
+Permanent is a rule the code has to keep, not a fact the chain enforces. A published
+script is an ordinary UTxO carrying a `scriptRef`, so a builder handed every UTxO the
+payer holds will happily spend the very scripts a later spend needs as reference inputs.
+A boot that does that does not fail where it happens: it fails later, at the first
+reference-witness spend, and only on the runs whose coin selection picked them — which is
+how the demo's flagship came to hold 155 ADA and never rebalance. So a builder gets only
+UTxOs without a `scriptRef`, and `just demo-check` asserts that each demo DAO's scripts are
+still unspent, because nothing else in the suite notices when they are gone.
 
 | | Flagship | Second | Total |
 |---|---|---|---|
@@ -179,6 +198,55 @@ The key needs a little testnet ADA for fees **unless** the spend takes its fee
 from the treasury's own UTxO; which of the two it is must be settled when the
 first flow is built, since Mesh's coin selection will otherwise reach for UTxOs
 the signer does not have.
+
+## Booting it
+
+Two commands, and the same two for preprod — the only difference is which chain
+`.env` points at (`INDEXER_URL` blank means preprod; a URL means the devnet, and
+the devnet recipes flip that key for you).
+
+| Command | What it does |
+|---|---|
+| `just demo-boot` | boots the demo: **adopts** whatever of it is already on-chain and deploys only what is missing, leaves it in the state the table above describes, writes the labels file and the deployment record **as each deployment lands**, then reads discovery back off the chain |
+| `just demo-check` | proves discovery on its own — one query at the index address, one entry per DAO, each decoding to six fields with a non-empty config hash — and prints a paste-ready summary |
+| `just demo` | boot, then prove |
+
+There is no separate preprod recipe, and that is the point: `just demo-boot` with
+`INDEXER_URL` blank **is** the preprod path, because the only thing that differs is
+which chain the one env seam points at.
+
+The rule the rest of this plan rests on: **every flow is exercised locally first**,
+and preprod is a single final run of the same command against the other chain. A
+devnet boot is safe to repeat — it is a throwaway chain. A preprod boot is safe
+exactly once per deployment the funder can afford, which is why the command reads
+the balance first and refuses below its own floor rather than failing halfway
+through with a half-deployed DAO.
+
+### Resuming, and two networks in one `.env`
+
+A boot is **resumable**, because a deployment is the expensive part and a run can
+stop after it. It finds the DAO by the entry's own asset name (the wallet's seed
+transaction), derives the whole deployment from that seed, **verifies every
+derived address and hash against the chain**, and adopts the deployment instead
+of minting a second one. If a deployment is only half there, it names the
+instance or reference script that is missing and stops. The state steps are
+idempotent by reading the chain — a spend inside this cap period, a queued
+change, a live proposal — so a re-run lands only what is not already true. A run
+that stopped after the flagship (its record and labels are written as it lands)
+is finished by running the same command again: it adopts the flagship, deploys
+the second community, and lands only the steps that are not yet true.
+
+Each network's record and labels are kept **apart**, so a boot on one chain never
+destroys the other's:
+
+- the record is written under its network's prefix — `TREASURY_LOCAL_DEVNET_*`
+  for a devnet, `TREASURY_PREPROD_*` for preprod, with `SECOND_` before the
+  field name for the second community — and `just demo-check` reads the record
+  matching the network `INDEXER_URL` points at;
+- `ui/src/preprod/daos.json` carries every network's rows, each naming the
+  `network` it describes, and a boot rewrites only its own;
+- switching between the two is just `INDEXER_URL`: blank for preprod, a URL for
+  the devnet (`just demo-boot` fills in the devnet one for you).
 
 ## The flows
 
@@ -277,23 +345,51 @@ rotatable key and say so in the README.
 
 ## Build and hosting
 
-The demo is the repository's own UI, built with preprod values baked in:
+The demo is the repository's own UI, built with preprod values baked in. In order:
 
 ```bash
-just -f ui/Justfile build      # tsc + vite build -> ui/dist/, static
+INDEXER_URL= just demo-boot          # 1. deploy the DAOs, write the labels and the record
+just -f ui/Justfile build-preprod    # 2. tsc + vite build -> ui/dist/, static
+# 3. host ui/dist wherever static files go
 ```
 
-Build-time variables (baked, so they are visible):
+Step 1 before step 2, always: the build *imports* `ui/src/preprod/daos.json`, so the
+labels are whatever the last boot wrote. A bundle built before the boot it describes
+shows unlabelled DAOs — read from the chain, but nameless.
+
+Two build-time variables, and only two — both baked into the bundle, both
+therefore public:
 
 | Variable | Value |
 |---|---|
 | `VITE_BLOCKFROST_URL` | the demo's Demeter Blockfrost port |
-| `VITE_BLOCKFROST_KEY` | the demo's key (public by construction) |
-| `VITE_PREPROD_LABELS` | whether to read `ui/src/preprod/daos.json` |
+| `VITE_BLOCKFROST_KEY` | the demo's key (public by construction, see above) |
 
-Host wherever static files go (GitHub Pages, Netlify, Vercel); set the base path
-for a project page. Add a build recipe that takes the preprod values, so the
-deployed bundle cannot accidentally be the devnet one.
+Everything else the build derives on its own: the directory address comes from
+`blueprint/plutus.json`, so the bundle always matches the contracts it was built
+from, and `ui/src/preprod/daos.json` is read unconditionally.
+
+The one seam that does not line up by itself is the env file: the repository
+names that port `DEMETER_BLOCKFROST_URL`/`DEMETER_BLOCKFROST_KEY`, and Vite only
+exposes `VITE_`-prefixed variables. So `build-preprod` maps the one to the other
+and hands them to the build. It exists for the reason every other recipe in this
+repository exists: a deployed bundle must not be the devnet one by accident,
+because a human forgot to export two variables.
+
+Hosted on GitHub Pages from the repository itself - no second account, no manual
+upload:
+
+| | |
+|---|---|
+| the site | `https://1nickpappas.github.io/DevEx-Hackathon/` |
+| the workflow | `.github/workflows/demo-pages.yml` - builds on any push to `main` touching `ui/**` or `blueprint/**`, then deploys |
+| the two values | repository secrets `VITE_BLOCKFROST_URL` / `VITE_BLOCKFROST_KEY`, so they are not in the repository (they still end up in the bundle - see "A public key" above) |
+| the base path | `/<repo>/`, which is why `build-preprod` takes `--base` |
+
+The workflow re-runs when the *blueprint* changes, for a reason worth stating: the
+directory address the page queries is derived from `blueprint/plutus.json` at build
+time, so a stale blueprint deploys a page that reads an address no deployment ever
+used - a page that looks perfect and finds nothing.
 
 Keep the mock reachable: if preprod or the key fails, the pages fall back to the
 labelled mock and say which mode they are in. A demo that shows a blank screen
@@ -302,56 +398,77 @@ because a rate limit tripped is worse than one that says so.
 ## Implementation order
 
 Each step ends somewhere observable, so the demo can be handed over at any point.
+What is done is marked done, and the acceptance is what "done" meant.
 
-1. **The reader.** `ui/src/lib/chain.ts` (one cached Blockfrost fetch, and the
-   index address derived from the blueprint) and `ui/src/lib/dao-read.ts`
-   (`readDaos(): Promise<Dao[]>` producing the existing view model).
-   *Acceptance:* the landing page lists the locally deployed devnet DAOs with no
-   service running — the same test as the one-query proof above.
-2. **The provider.** Point the landing page and `/dao/:id` at the reader, with the
-   mock as the labelled fallback; retire `dao-directory.tsx`'s service fetch from
-   the deployed build.
-   *Acceptance:* with the service stopped, both pages show real devnet data.
-3. **The decoders.** `WalletDatum`, `SettingsDatum`, `ProposalDatum`,
-   `VoteDatum`, `WalletConfig` — small pure functions with unit tests.
-   *Acceptance:* a unit test decodes one real datum captured from devnet, and
-   another test refuses a wrong constructor.
-4. **The `IndexDatum` field** (`config`, optionally `registry`), its Aiken tests,
-   and the deploy passing it.
-   *Acceptance:* `aiken check` green; the deploy's entry carries the config hash;
-   the DAO page shows the operators by decoding that instance.
-5. **The preconfiguration.** A preprod deploy script that deploys the two DAOs,
-   leaves them in the state in the table above, and writes `daos.json`.
-   *Acceptance:* one query returns both entries with both labels, from a cold
-   browser, with no service.
-6. **Tier 2.** The builders, the evaluate-only refusals, the allowed submission,
-   and the verdict UI.
-   *Acceptance:* the three refusals each show the evaluator's refusal; the allowed
-   case submits and the epoch counter increments on reload.
-7. **The docs page and the host.** One MDX page for judges ("how to try this, and
-   what is real on this page"), the preprod build recipe, and the deployed URL.
-   *Acceptance:* the URL works from a fresh browser with no local setup.
+1. **The reader.** *(done)* `ui/src/lib/chain.ts` — one cached Blockfrost fetch,
+   no polling, and the index address derived from the blueprint at build time —
+   plus `ui/src/lib/dao-read.ts`, which produces the existing `Dao` view model.
+   *Acceptance:* with no service running, the landing page lists the deployed
+   devnet DAOs; confirmed in a browser, not only in a test.
+2. **The provider.** *(done, with one deliberate difference)* The landing page and
+   `/dao/:id` read the chain, and the mock is the labelled fallback. The service
+   fetch was **not** retired: it stays the local *write* seam, and when no service
+   answers while the chain does, the pages say nothing about it — a deployed demo
+   must not open on an error box about a service it deliberately does not have.
+   *Acceptance:* with the service stopped, both pages show real devnet data; met.
+3. **The decoders.** *(done)* `WalletDatum`, `WalletConfig`, `SettingsDatum`,
+   `TreasurySettings`, `ProposalDatum`, `VoteDatum`, the period-limit state —
+   pure, never-throwing, over datums captured from the live devnet.
+   *Acceptance:* 17 unit tests, an accept and a refusal for each, plus a devnet
+   test asserting `decoded + skipped === entry count`, so an entry that will not
+   decode can never be silently dropped. Met: 21 tests green.
+4. **The `IndexDatum` field.** *(done)* `config: PolicyId`, the mint refusing an
+   empty one, its Aiken tests, and the deploy passing it. `registry` was not
+   needed for any demo flow.
+   *Acceptance:* `aiken check` 150 checks, 0 errors; a deployment's mint with the
+   six-field datum accepted on the devnet; the DAO page decodes the operators from
+   exactly that instance. Met.
+5. **The preconfiguration.** *(done locally)* `just demo-boot` deploys the two
+   DAOs, leaves the state the table above describes, and writes `daos.json` from
+   the deployment that made it; `just demo-check` reads discovery back off the
+   chain in one query.
+   *Acceptance:* met on the devnet. The **preprod run is the last step and is
+   gated on the funder holding the figure the command itself computes** — it
+   refuses below it rather than half-deploying.
+6. **Tier 2.** *(done)* The builders and the verdict panel: each case is a real spend
+   built against the chain as it stands, posted to the node's own evaluator
+   (`/utils/txs/evaluate`), and shown with the ledger's answer - the scripts that
+   ran, or the one that refused, named by that bound's own label. A refusal is
+   never signed and never submitted. Where the demo's operator keys are configured
+   at build time, the in-bounds case is *submitted* and reports the landed tx and
+   the counter the chain now shows; without them it is evaluated, and the page says
+   which mode it is in.
+7. **The docs and the host.** *(half)* `just -f ui/Justfile build-preprod` exists
+   and is verified — the bundle carries the preprod URL — and the "Is this real?"
+   page is rewritten to match what the pages now actually do. Left: a
+   judge-facing "how to try this deployment" page, and the deployed URL.
+   *Acceptance for the remainder:* the URL works from a fresh browser with no
+   local setup.
 
 ## The script a judge follows
 
 The page should walk a judge through this, but the plan is:
 
-1. **Open the URL.** No wallet, no setup. The landing page lists two DAOs.
-   *Point at:* one query returned both — that is the directory policy doing it.
-2. **Open Project X.** The balance, the caps, this epoch's spend against each
-   cap, the operators and the threshold, the fee terms, the stake.
-   *Point at:* every number is read from the treasury's own UTxO. Change the
-   epoch and the page changes.
-3. **Read the proposals.** One is live and mid-vote, with a tally; one change is
-   queued behind the timelock.
-4. **Click "rebalance 40 ADA"** (inside the bounds). It goes through with no vote
-   — and the epoch's spend is higher when the page reloads.
-   *Point at:* the transaction hash on preprod.
-5. **Click "withdraw 200,000 ADA"**, then **"send to an unapproved address"**,
-   then **"sign with one of three"**. Each is refused, with the ledger's own
-   evaluator message on screen. Nothing was spent.
-   *Point at:* the bounds are the chain's, not the page's — the same transaction
-   built differently is accepted in step 4.
+1. **Open the URL.** No wallet, no setup. The landing page lists the deployed DAOs.
+   *Point at:* one query returned them all - that is the directory policy doing it.
+2. **Open Project X.** Balance, the six bounds with this period's spend against
+   each, the operators and the threshold, the fee terms, the stake state.
+   *Point at:* every number is read from the treasury's own UTxO. The ceiling beside
+   each bound is the deployment's parameter, which the chain does not carry - a bound
+   is a script, and a compiled limit is not data.
+3. **Read the proposals.** One live and mid-vote, its tally counted from the vote
+   UTxOs; one change queued behind the timelock.
+4. **Click "A rebalance inside the caps"** - the panel's first case. The ledger
+   accepts it: the wallet script and all six bounds ran, each with its own budget.
+   In the deployed bundle the demo's operator keys are configured, so this case is
+   also *submitted*, and the counter on the page is re-read from the chain after it.
+   *Point at:* the transaction hash, and the counter before -> after.
+5. **Click "A payment past the epoch cap"**, then **"A payment to an address the
+   deployment never listed"**, then **"A payment signed below the operator floor"**.
+   Each is refused, named by the script that refused it, with the node's own
+   evaluator message on screen. Nothing is signed and nothing is spent.
+   *Point at:* the bounds are the chain's, not the page's - the same builder that is
+   accepted in step 4 is refused here by changing one field.
 6. **Open the second community.** It appeared in the same single query; it has
    its own caps, its own operators, its own proposals.
 7. **Open the docs page** if the reviewer wants the words rather than the

@@ -53,7 +53,7 @@ targets with `just -f <dir>/Justfile --list`.
 
 The active network is set by a single variable — `CARDANO_NETWORK` — which every component
 reads at runtime. It lives in `.env`, a **gitignored** file: copy the committed template
-once, then edit it. This project ships targeting **preview**:
+once, then edit it. This project ships targeting **preprod** (what the demo runs on):
 
 ```bash
 cp .env.example .env
@@ -61,9 +61,33 @@ cp .env.example .env
 
 To target another network, edit that one line to `preview`, `preprod`, or `mainnet` and
 re-run your component's `just` task. Public networks also require a
-[Demeter](https://demeter.run) API key (`DEMETER_API_KEY`), set alongside it in
-`off-chain/.env.local` (see `off-chain/.env.example`). A component that provisions a local
+[Demeter](https://demeter.run) API key — `DEMETER_BLOCKFROST_KEY` in the same `.env`
+(`DEMETER_API_KEY` is the older name for that value; see `.env.example` and
+`off-chain/.env.example`). A component that provisions a local
 endpoint writes its connection keys into `.env` for you — never hand-wire them.
+
+## The demo
+
+The project ships a demo of the whole stack: a small set of DAOs deployed ahead of judging,
+and this UI reading them straight from the chain with no backend of ours.
+
+```bash
+just demo-boot                      # deploy the demo's DAOs to the local devnet
+INDEXER_URL= just demo-boot         # the same, against preprod
+just demo-check                     # prove they are discoverable in one query
+just -f ui/Justfile build-preprod    # the bundle to deploy, preprod values baked in
+```
+
+[`DEMO_PREPROD.md`](DEMO_PREPROD.md) is the plan: what every number on screen is read from,
+what has to be deployed first, what it costs, and what it deliberately leaves out.
+
+Two things to know before building for judging:
+
+- **The Blockfrost key is public by construction.** A static bundle cannot keep a secret, so
+  the demo gets its own port, rate-limited, to be rotated once judging ends. The plan argues
+  why the alternative — a proxy — was rejected.
+- **Creating a DAO needs the local service** (`just -f off-chain/Justfile serve`). The
+  deployed demo does not run one and says so, rather than showing a button that cannot work.
 
 ## Where to look
 

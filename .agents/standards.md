@@ -12,8 +12,8 @@ component's targets with `-f`. High-level guidance lives in [`../AGENTS.md`](../
 | `just test` | Build the blueprint, then run every component's tests in role order |
 | `just clean` | Remove build artifacts (and `blueprint/plutus.json`) |
 
-`build`, `test`, `clean` are the **only** aggregated targets. `dev` is per-component and is
-never aggregated.
+`build`, `test`, `clean` and the demo targets (`demo-boot`, `demo-check`, `demo`) are the
+aggregated ones. `dev` is per-component and is never aggregated.
 
 ## Per component
 
@@ -26,6 +26,7 @@ just -f <dir>/Justfile dev      # long-running mode (only where it exists)
 |---|---|---|---|
 | `on-chain/` — Aiken | `just build-on-chain` | `just test-on-chain` | — |
 | `off-chain/` — MeshJS | `just build-off-chain` | `just test-off-chain` | `just -f off-chain/Justfile dev` |
+| `ui/` — Vite + React | `just -f ui/Justfile build` (`build-preprod` for the deployed demo) | `just -f ui/Justfile test` (typecheck + vitest) | `just -f ui/Justfile dev` |
 | `devnet/` — Yaci DevKit | — | `just test-integration` | `just -f devnet/Justfile dev` |
 | `formal-methods/` — Lean-Blaster | — | `just verify` | — |
 
@@ -76,6 +77,58 @@ curl -s -X POST http://localhost:8787/api/daos -H 'content-type: application/jso
   (gitignored). CORS allows `http://localhost:5173`, the UI's dev server.
 
 **Never invoke the `yaci-devkit` CLI while a devnet is running** — not even `yaci-devkit --help` or `--version`: every invocation kills the running `yaci-cli` process, and the devnet with it (then the next `up` fails on a held port 10000 until the strays are cleared). To read its options, read the installed package under `$(npm root -g)/@bloxbean/yaci-devkit`; to restart the devnet, use `just -f devnet/Justfile dev` and wait for port 8080.
+
+## The demo: boot it, prove it, build it
+
+The demo a judge opens is this UI plus a small set of DAOs deployed ahead of the event.
+[`../DEMO_PREPROD.md`](../DEMO_PREPROD.md) is the plan; these are the commands.
+
+```bash
+just demo-boot                      # local devnet: deploy the DAOs, leave the demo's state,
+                                    # write ui/src/preprod/daos.json and the record in .env
+INDEXER_URL= just demo-boot         # the preprod path — the same command, the other chain
+just demo-check                     # prove it: ONE query at the index address, one entry per
+                                    # DAO, six fields each with a non-empty config hash
+just -f ui/Justfile build-preprod    # the deployed bundle: preprod values baked in from .env
+```
+
+A run is **resumable**. The boot reads the chain before it writes anything and adopts
+whatever part of the configuration is already there — a deployment is a pure function of
+the blueprint, so a rerun derives the same addresses and recognises them — and it writes
+the record as each piece lands rather than at the end, so an interrupted run leaves a
+usable one. A second `demo-boot`, or one following an interrupted run, therefore deploys
+only what is missing and re-parks no reference scripts; its summary is the proof:
+`steps landed: (none)`, `steps adopted: …`, `steps skipped: (none)`. Only the demo's own
+steps re-land, and only when the chain no longer shows them (an epoch boundary, say).
+A provider request that never answers hangs the run - the HTTP client has no timeout - so
+interrupt it and run the same command again; that is what the resume is for.
+
+`demo-boot` reads the funder's balance first and refuses below its own floor rather than
+half-deploying a DAO: a preprod run parks `(bounds + 1) × 50 ADA` of reference scripts per
+DAO, permanently, plus a reserve. `build-preprod` maps the repository's
+`DEMETER_BLOCKFROST_URL`/`_KEY` onto the `VITE_` names Vite needs, and refuses a bundle
+pointed at a chain on this machine.
+
+### The directory entry — the one seam between on-chain and any client
+
+The `treasury_index` validator takes **no parameters**: one script, one address, for every
+DAO in existence. A DAO writes a single entry UTxO there, so **one query to one address
+lists every DAO** — no indexer config, no backend, no wildcard, no server of ours.
+
+| # | Field | Meaning |
+|---|---|---|
+| 0 | `id` | the label, `<seed tx id>#<index>` (the deployment's; a client uses it as its id) |
+| 1 | `treasury` | the wallet script hash — also the treasury NFT's policy |
+| 2 | `proposal_policy` | under which each proposal mints its NFT |
+| 3 | `vote` | the vote validator's hash |
+| 4 | `settings` | the **fee-terms** (`treasury_settings`) instance |
+| 5 | `config` | the **wallet-config** instance — where the operators are |
+
+The address is a function of the compiled validator, so it **changes whenever the validator
+changes**: derive it from `blueprint/plutus.json` (what `useValidator(title, [])` resolves,
+and what `ui/scripts/bundle-blueprint.mjs` and `off-chain/scripts/lib/entry.ts` both do).
+Never write it down. A client that reads an entry it cannot decode must skip and say so, not
+crash — the address outlives the schema.
 
 ## Running the flows as tests
 
@@ -133,8 +186,9 @@ aiken uplc encode --hex artifacts/<module>.<val>.<handler>.uplc # flat hex (what
 ## Environment
 
 - `CARDANO_NETWORK` in `.env` selects the network (`preview` | `preprod` | `mainnet`);
-  the project ships targeting **preview**. `.env` is **gitignored** — create it once from
-  the committed template: `cp .env.example .env`.
-- Public networks also need `DEMETER_API_KEY` (Demeter's Blockfrost-compatible API).
+  the project ships targeting **preprod** (what the demo runs on). `.env` is **gitignored**
+  — create it once from the committed template: `cp .env.example .env`.
+- Public networks also need a Demeter key — `DEMETER_BLOCKFROST_KEY` (the Blockfrost port;
+  `DEMETER_API_KEY` is the older name for the same value).
 - A local devnet's `dev` writes `INDEXER_URL` / `YACI_ADMIN_URL`; consumers read them and fall
   back to the public provider when blank. **Never hand-write these keys** (see Golden rule 3).

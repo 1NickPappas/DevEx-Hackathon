@@ -153,10 +153,12 @@ Constraints to know before extending it:
 - **`fee_cap` must not sit below real fees**, or the wallet is unspendable (a 1-lovelace cap
   blocks every ~0.85 ADA spend). It is set to 5 ADA; that bound's rejection case declares
   `fee` in the body instead, since the ledger puts no upper bound on the fee.
-- **A strict recipient allow-list must authorise the payer's own addresses and MeshJS's
-  input-selection placeholder** (`FEE_ESTIMATION_CHANGE_ADDRESS`): `complete()` evaluates
-  the scripts against a skeleton transaction whose change output still sits at that fixed
-  placeholder, before rewriting it to the payer's real change address.
+- **A strict recipient allow-list must authorise the payer's own addresses** — its change, and
+  the addresses of the UTxOs it pays the fee from. It must **not** name MeshJS's input-selection
+  placeholder (`@cardano-sdk/input-selection`'s `stubMaxSizeAddress`): the selector only *sizes*
+  a provisional change output at it, and it is not a decodable bech32 address — `addressToData` →
+  `deserializeAddress` throws on its checksum — so naming it fails the build outright, before any
+  check could run. `payerAddresses` in `assemble.ts` is what the allow-list is built from.
 
 ## Specification (OpenSpec)
 
