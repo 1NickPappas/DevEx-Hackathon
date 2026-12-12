@@ -57,11 +57,13 @@ pub type Venue {
 /// The label every adapter position carries.
 ///
 /// The position's *value* already identifies it; this datum makes two
-/// positions at one venue distinguishable and lets a client read what it is
-/// without knowing the venue's own schema.
+/// positions at one venue distinguishable, and lets a client read what a
+/// position is - and which interactions it admits - without knowing the
+/// venue's own schema.
 pub type PositionDatum {
   venue: ScriptHash,
   position: PolicyId,
+  kind: VenueKind,
   opened_at: Int,
 }
 

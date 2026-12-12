@@ -16,8 +16,8 @@ use cardano/transaction.{
 }
 use contracts_library/upgradeability/delegate.{Delegated}
 use treasury/venue.{
-  Dex, Lending, PositionDatum, Venue, validate_funding, validate_position_spend,
-  venues_valid,
+  Dex, Lending, PositionDatum, Venue, VenueKind, validate_funding,
+  validate_position_spend, venues_valid,
 }
 
 const adapter =
@@ -94,7 +94,7 @@ fn position_output(value: Assets, held: ScriptHash, position: PolicyId) -> Outpu
 
 /// The position this venue hands back, labelled.
 fn returned_position() -> Output {
-  position_output(lp(100), pool, lp_policy)
+  position_output(lp(100), pool, lp_policy, Dex)
 }
 
 /// A wallet output: value coming home to the treasury.
@@ -329,6 +329,7 @@ test a_lending_receipt_returns_like_an_lp_token() {
             assets.from_asset(other_policy, "receipt", 1),
             other_pool,
             other_policy,
+            Lending,
           ),
         ],
       },
