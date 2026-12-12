@@ -110,6 +110,17 @@ registry: _install _blueprint
 venue-fetch:
     bash scripts/venue/fetch-venue.sh
 
+# The venue flow: deploy a real DeFi venue on the devnet and hold the treasury
+# to the two rules `treasury/venue.ak` adds. Builds the venue's scripts from our
+# parameters, deploys a treasury whose allow-list names the pool, boots the
+# venue's settings UTxO with the adapter as its treasury address, and publishes
+# the pool script as a reference script. It records the deployment in the
+# gitignored `off-chain/.venue/deployment.json`, so the next stage reuses it.
+# Needs a devnet running (`just -f devnet/Justfile dev`) and the venue built
+# (`just -f off-chain/Justfile venue-fetch`). See scripts/venue/sundae.ts.
+venue: _install _blueprint
+    npx tsx scripts/venue/sundae.ts
+
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
 # against a live poll. Stakes, proposes, accepts and casts two votes so the
 # tally sits at the `execute` threshold, cancels the second before the cutoff
