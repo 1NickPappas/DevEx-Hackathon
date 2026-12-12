@@ -1,0 +1,511 @@
+/**
+ * The venue flow's last stage: **the treasury redeems its position**.
+ *
+ * `venue-scoop` leaves the treasury's LP parked at the adapter's address
+ * (`treasury_liquidity_adapter.else`), labelled with the treasury's own
+ * `PositionDatum`. The adapter is a *forced forwarder*: it admits a spend only
+ * while (a) the treasury's registry maps the adapter's own hash to the
+ * delegate's hash and (b) that delegate's withdraw-0 runs in the same
+ * transaction. So the exit is not "spend the position" but "spend the position
+ * *through the adapter*, with the delegate registered and present".
+ *
+ * What this run does, in order:
+ *
+ *   1. **Opens the delegate's reward account**, in a transaction of its own
+ *      (a *legacy* registration certificate needs no script approval). The
+ *      ledger refuses a withdraw-0 whose account does not exist yet
+ *      (`ConwayWithdrawalsMissingAccounts`), and certificates are not applied
+ *      before that check - which is why the registration cannot ride the
+ *      redeem. Idempotent: a second run reports the account already exists.
+ *
+ *   2. **Redeems**: it finds the position UTxO at the adapter's address carrying
+ *      the venue's LP (`pool.hash`), builds the spend from the library's own
+ *      parts - `authorizationParts(scriptCred(venueDelegate.hash), { scriptCbor })`
+ *      (the delegate's `withdraw` ignores its redeemer, so the authorizer's
+ *      default unit is correct), `referenceInput({ utxo: registryUtxo })`,
+ *      `spend.plutus({ utxo: position, script: adapter, redeemer })` - and pays
+ *      the position home to the treasury's wallet. `forwardParts` is
+ *      deliberately NOT used: it builds the *counter* example's continuation
+ *      output at the forwarder, which the delegate's own rule forbids on a
+ *      redeem.
+ *
+ *      One consequence of that rule, and the reason the redeem is built with
+ *      explicit options rather than the plain `buildWith`: the delegate admits
+ *      only outputs at the treasury's wallet, back to the adapter, or at an
+ *      allow-listed venue - a key address is never legal - so a builder-made
+ *      *change* output at the payer's key address would be refused. The
+ *      leftover (the position's whole value, the LP included) is therefore sent
+ *      to the treasury's wallet with `sendAllTo`, and the collateral is a
+ *      lovelace-only UTxO given as a part with no return.
+ *
+ *   3. **Refuses the same spend without the delegate's withdraw-0** and
+ *      attributes the refusal to the adapter's forced-forward rule
+ *      (`validate_forward -> delegate_invoked`), evaluated locally - never
+ *      submitted.
+ *
+ *   4. **Reads the outcome back off the chain**: the position UTxO is gone, the
+ *      adapter holds no LP of that policy, and the treasury's wallet holds it.
+ *
+ * Re-running is safe: with no position at the adapter, it reports the position
+ * is already gone and stops. It records `redeem: { tx, spent, at }` in
+ * `off-chain/.venue/deployment.json`.
+ *
+ * Run: `just -f off-chain/Justfile venue-redeem` (needs a devnet running, the
+ * venue deployed, the delegate registered by `venue-register`, and a position
+ * from `venue-order` + `venue-scoop`).
+ */
+
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  authorizationParts,
+  SETTINGS_TOKEN_NAME,
+  type ScriptAuthorizer,
+} from "@contracts-library/meshjs";
+import {
+  applyParamsToScript,
+  certificate,
+  collateral,
+  customNetwork,
+  mConStr0,
+  mConStr1,
+  type PartsInput,
+  type PlutusScript,
+  referenceInput,
+  resolveScriptHash,
+  serializeRewardAddress,
+  spend,
+  TxBuilder,
+  type UTxO,
+} from "@meshsdk/core";
+
+import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+import { scriptCred } from "../lib/dao-round.js";
+import { outRefKey, validatorCode } from "../lib/deploy.js";
+import {
+  type Account,
+  chainNowMs,
+  devnetFunder,
+  devnetSlotConfig,
+  landTx,
+  makeProvider,
+  NETWORK_ID,
+  spendableUtxos,
+  utxoOf,
+  type YaciProvider,
+} from "../lib/devnet.js";
+import { attributeRefusal, firstLine } from "../lib/refusal.js";
+
+const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
+
+/** Lovelace a collateral input must put up (the fee is well under an ADA). */
+const COLLATERAL_LOVELACE = 5_000_000n;
+/** Lovelace the payer's one input must carry, to cover the exit's fee. */
+const PAYER_LOVELACE = 1_000_000n;
+
+interface OutRef {
+  txHash: string;
+  outputIndex: number;
+}
+
+interface Deployment {
+  adapter: { hash: string; address: string };
+  venueDelegate: { hash: string };
+  order: { hash: string; address: string };
+  pool: { hash: string; address: string; lpName?: string };
+  registry: {
+    policy: string;
+    address: string;
+    utxo: OutRef;
+  };
+  treasury: { walletAddress: string; walletHash: string };
+  redeem?: { tx: string; spent: string; at: string };
+}
+
+function readRecord(): Deployment {
+  if (!existsSync(RECORD)) {
+    throw new Error(`no deployment at ${RECORD} - run the venue stage first`);
+  }
+  return JSON.parse(readFileSync(RECORD, "utf8")) as Deployment;
+}
+
+/** `txHash#outputIndex`, the key the ledger names an input by. */
+const refKey = (ref: OutRef): string => `${ref.txHash.toLowerCase()}#${ref.outputIndex}`;
+
+/** The short form of a 28-byte hash, for logs. */
+const short = (hash: string): string => `${hash.slice(0, 12)}...`;
+
+/** A POSIX-ms timestamp as human-readable evidence. */
+const asDate = (ms: number) => new Date(ms).toISOString();
+
+/** The parameterised Plutus V3 script MeshJS expects. */
+function script(code: string): PlutusScript {
+  return { code, version: "V3" };
+}
+
+/** A parts builder on the devnet's own slot clock. */
+async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
+  const slots = await devnetSlotConfig();
+  return new TxBuilder({
+    network: customNetwork({
+      networkId: NETWORK_ID,
+      systemStart: slots.zeroTime,
+      slotLengthMs: slots.slotLength,
+      epochLength: slots.epochLength,
+    }),
+    provider,
+  });
+}
+
+/**
+ * Open a script's reward account. A withdraw-0 is only valid once its reward
+ * account exists (`ConwayWithdrawalsMissingAccounts`), and certificates are not
+ * applied before that check - so the registration is a transaction of its own.
+ * A *legacy* registration certificate needs no script approval.
+ *
+ * Returns whether this run registered it; a credential survives across runs on
+ * a devnet that is not reset, and the ledger rejects a second registration.
+ */
+async function registerStakeCredential(
+  provider: YaciProvider,
+  payer: Account,
+  scriptHash: string,
+): Promise<boolean> {
+  try {
+    const builder = await partsBuilder(provider);
+    const { tx } = await builder.build(
+      certificate.legacyStakeRegistration({
+        stake: serializeRewardAddress(scriptHash, true, NETWORK_ID),
+      }),
+      {
+        payer: {
+          changeAddress: payer.address,
+          utxos: spendableUtxos(await payer.wallet.getUtxos()),
+        },
+      },
+    );
+    await landTx(
+      provider,
+      "register the delegate's stake credential",
+      async () => tx,
+      [payer],
+      () => {},
+    );
+    return true;
+  } catch (err) {
+    if (String((err as Error)?.message ?? err).includes("StakeKeyRegistered")) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+// ------------------------------------------------------------------- the run
+
+export async function runVenueRedeem(): Promise<Report> {
+  const checks = new Checks();
+  const log = (line: string) => console.log(line);
+  try {
+    const provider = makeProvider();
+    const funder = await devnetFunder(provider);
+    const record = readRecord();
+
+    // ----- rebuild the two parameterised scripts, and check the hashes -----
+    const adapterScript = script(
+      applyParamsToScript(
+        validatorCode("treasury_liquidity_adapter.else"),
+        [record.registry.policy, SETTINGS_TOKEN_NAME],
+        "Mesh",
+      ),
+    );
+    const adapterHash = resolveScriptHash(adapterScript.code, "V3");
+    if (adapterHash !== record.adapter.hash) {
+      throw new Error(
+        `the rebuilt adapter hashes to ${adapterHash}, the record names ` +
+          `${record.adapter.hash}: re-run the venue deploy`,
+      );
+    }
+
+    const delegateScript = script(
+      applyParamsToScript(
+        validatorCode("treasury_venue_delegate.else"),
+        [
+          mConStr1([record.treasury.walletHash]),
+          record.registry.policy,
+          SETTINGS_TOKEN_NAME,
+          adapterHash,
+          [mConStr0([record.order.hash, record.pool.hash, mConStr0([])])],
+        ],
+        "Mesh",
+      ),
+    );
+    const delegateHash = resolveScriptHash(delegateScript.code, "V3");
+    if (delegateHash !== record.venueDelegate.hash) {
+      throw new Error(
+        `the rebuilt delegate hashes to ${delegateHash}, the record names ` +
+          `${record.venueDelegate.hash}: re-run the venue deploy`,
+      );
+    }
+
+    const poolPolicy = record.pool.hash;
+    const walletAddress = record.treasury.walletAddress;
+    console.log(
+      `Connecting to the Yaci devnet ...\n` +
+        `Redeeming the treasury's position through the adapter ${short(adapterHash)} ` +
+        `(delegate ${short(delegateHash)}, LP policy ${short(poolPolicy)})`,
+    );
+
+    // The registry UTxO: the launch one until a Propose/Apply moves it, so it
+    // is read from the chain every run. Its one-shot NFT tells it apart.
+    const nftUnit = `${record.registry.policy}${SETTINGS_TOKEN_NAME}`;
+    const atRegistry = await provider.fetchAddressUTxOs(record.registry.address);
+    const registryUtxo = atRegistry.find((utxo) =>
+      utxo.output.amount.some((asset) => asset.unit === nftUnit && asset.quantity === "1"),
+    );
+    if (registryUtxo === undefined) {
+      throw new Error(
+        `no registry UTxO carrying the NFT ${nftUnit} at ${record.registry.address} - re-run the venue deploy`,
+      );
+    }
+
+    // ----- the position the treasury holds at the adapter -------------------
+    checks.scenario("the position at the adapter");
+    const atAdapter = await provider.fetchAddressUTxOs(record.adapter.address);
+    const found = atAdapter.find((utxo) =>
+      utxo.output.amount.some(
+        (asset) => asset.unit.length > 56 && asset.unit.slice(0, 56) === poolPolicy,
+      ),
+    );
+
+    if (found === undefined) {
+      // Re-run: the redeem already happened, so there is nothing to do.
+      const already = record.redeem;
+      console.log(
+        `\nNo position carrying ${short(poolPolicy)} LP sits at the adapter - ` +
+          `already redeemed${already === undefined ? "" : ` (tx ${already.tx.slice(0, 16)}...)`}.`,
+      );
+      checks.pass(
+        "the position is already gone; nothing to redeem",
+        already === undefined
+          ? `no LP of policy ${poolPolicy} at ${record.adapter.address.slice(0, 24)}...`
+          : `redeemed in ${already.tx.slice(0, 16)}... at ${already.at}`,
+      );
+      return { flow: "venue-redeem", checks: checks.checks };
+    }
+
+    const lp = found.output.amount.find(
+      (asset) => asset.unit.length > 56 && asset.unit.slice(0, 56) === poolPolicy,
+    );
+    const spentAt = refKey(found.input);
+    // The address route reports a `dataHash` beside an inline datum, and MeshJS
+    // refuses a UTxO whose `dataHash` is not that datum's hash - so the input is
+    // re-read through the transaction route before it is named as a spend.
+    const position: UTxO = await utxoOf(provider, found.input);
+    checks.record(
+      "the treasury holds a labelled position at the adapter",
+      lp !== undefined && BigInt(lp.quantity) > 0n,
+      `${spentAt} carries ${lp?.quantity} LP of policy ${short(poolPolicy)} ` +
+        `(position value: ${position.output.amount.map((a) => `${a.quantity} ${a.unit.slice(0, 10)}`).join(", ")})`,
+    );
+
+    // The collateral must be a lovelace-only key UTxO, so the redeem can be
+    // built without a collateral return at a key address. The position carries
+    // two ADA; the exit's fee and the wallet output's own min-UTxO need more, so
+    // the payer also contributes one small UTxO - its leftover is swept to the
+    // treasury's wallet with the position (a key-address change output would be
+    // refused by the delegate).
+    const spendable = spendableUtxos(await provider.fetchAddressUTxOs(funder.address));
+    const coinOnly = (utxo: UTxO): bigint | undefined => {
+      const [only] = utxo.output.amount;
+      return utxo.output.amount.length === 1 && only?.unit === "lovelace"
+        ? BigInt(only.quantity)
+        : undefined;
+    };
+    const collateralUtxo = spendable.find(
+      (utxo) => (coinOnly(utxo) ?? 0n) >= COLLATERAL_LOVELACE,
+    );
+    const payerUtxo = spendable.find(
+      (utxo) => utxo !== collateralUtxo && (coinOnly(utxo) ?? 0n) >= PAYER_LOVELACE,
+    );
+    if (collateralUtxo === undefined || payerUtxo === undefined) {
+      throw new Error(
+        `the funder holds no lovelace-only UTxOs for the collateral (${COLLATERAL_LOVELACE}) ` +
+          `and the fee (${PAYER_LOVELACE})`,
+      );
+    }
+
+    // ----- the delegate's reward account, in its own transaction ------------
+    checks.scenario("the delegate's reward account");
+    const rewardAddress = serializeRewardAddress(delegateHash, true, NETWORK_ID);
+    const registered = await registerStakeCredential(provider, funder, delegateHash);
+    checks.pass(
+      "the delegate's reward account exists, so its withdraw-0 is accepted",
+      registered ? "registered by this run" : "already registered",
+    );
+    {
+      const account = await provider.fetchAccountInfo(rewardAddress);
+      checks.record(
+        "the ledger reports the delegate's reward account active",
+        account.active === true,
+        `accounts/${rewardAddress} -> active: ${account.active}`,
+      );
+    }
+
+    // ----- the redeem -------------------------------------------------------
+    /**
+     * The redeem's parts: the delegate's withdraw-0 (unless we are building the
+     * refusal twin), the registry as a reference input, the position spent
+     * through the adapter, and a collateral part. `sendAllTo` sends the
+     * position's whole value home to the treasury's wallet - the only legal
+     * destination for a position besides the adapter and an allow-listed venue.
+     */
+    async function buildRedeem(withDelegate: boolean): Promise<string> {
+      const authorizer: ScriptAuthorizer = { scriptCbor: delegateScript.code };
+      const parts: PartsInput = [
+        ...(withDelegate
+          ? authorizationParts(scriptCred(delegateHash), authorizer)
+          : []),
+        referenceInput({ utxo: registryUtxo }),
+        spend.plutus({
+          utxo: position,
+          script: adapterScript,
+          redeemer: { data: mConStr0([]) },
+        }),
+        collateral({ utxo: collateralUtxo }),
+      ];
+      const builder = await partsBuilder(provider);
+      const { tx } = await builder.build(parts, {
+        // Only the chosen key UTxO may be selected - the collateral is given as
+        // a part, and no other payer UTxO is offered, so no key-address change
+        // output can appear: `sendAllTo` sweeps everything to the treasury.
+        payer: { changeAddress: funder.address, utxos: [payerUtxo] },
+        topUpCollateral: false,
+        collateralReturn: false,
+        sendAllTo: walletAddress,
+      });
+      return tx;
+    }
+
+    checks.scenario("the redeem");
+    const redeemHash = await landTx(
+      provider,
+      "redeem the position through the adapter",
+      async () => buildRedeem(true),
+      [funder],
+      log,
+    );
+    checks.pass("the redeem is accepted", `tx ${redeemHash.slice(0, 16)}...`);
+
+    // The same spend without the delegate's withdraw-0: the forced-forward rule
+    // refuses it. The local evaluator runs the same UPLC the ledger would, so
+    // this is the adapter's own refusal, attributed to its hash, never submitted.
+    let refusal: unknown;
+    try {
+      await buildRedeem(false);
+      refusal = undefined;
+    } catch (err) {
+      refusal = err;
+    }
+    if (refusal === undefined) {
+      checks.fail(
+        "the same spend without the delegate's withdraw-0 is refused by the adapter",
+        "the transaction was ACCEPTED (the forced-forward rule did not fire)",
+      );
+    } else {
+      const attributed = attributeRefusal(refusal, {
+        purpose: "spend",
+        hash: adapterHash,
+      });
+      checks.record(
+        "the same spend without the delegate's withdraw-0 is refused by the adapter",
+        attributed.matched,
+        attributed.matched
+          ? "treasury_liquidity_adapter -> validate_forward -> delegate_invoked " +
+            "(the registered delegate does not run)\n" +
+            `evaluator:  ${attributed.message} [script ${attributed.script}]`
+          : `refused, but NOT by spend ${adapterHash}:\n${firstLine(refusal)}` +
+            `${attributed.script === undefined ? " (no script hash reported)" : ` [script ${attributed.script}]`}`,
+      );
+    }
+
+    // ----- what the chain says now ------------------------------------------
+    checks.scenario("what the chain says now");
+    const atAdapterAfter = await provider.fetchAddressUTxOs(record.adapter.address);
+    const stillThere = atAdapterAfter.some((utxo) => outRefKey(utxo) === spentAt);
+    const anyLpAtAdapter = atAdapterAfter.some((utxo) =>
+      utxo.output.amount.some(
+        (asset) => asset.unit.length > 56 && asset.unit.slice(0, 56) === poolPolicy,
+      ),
+    );
+    checks.record(
+      "the position UTxO is spent",
+      !stillThere,
+      `${spentAt} is ${stillThere ? "STILL unspent" : "no longer among the adapter's UTxOs"}`,
+    );
+    checks.record(
+      "the adapter holds no LP of that policy any more",
+      !anyLpAtAdapter,
+      anyLpAtAdapter
+        ? `an output at ${record.adapter.address.slice(0, 24)}... still carries ${short(poolPolicy)} LP`
+        : `no ${short(poolPolicy)} LP at the adapter`,
+    );
+
+    const atWallet = await provider.fetchAddressUTxOs(walletAddress);
+    const home = atWallet.find((utxo) =>
+      utxo.output.amount.some(
+        (asset) =>
+          asset.unit.length > 56 &&
+          asset.unit.slice(0, 56) === poolPolicy &&
+          asset.quantity === (lp?.quantity ?? "0"),
+      ),
+    );
+    const held = home?.output.amount.find(
+      (asset) => asset.unit.length > 56 && asset.unit.slice(0, 56) === poolPolicy,
+    );
+    checks.record(
+      "the treasury's wallet holds the LP the adapter no longer does",
+      held !== undefined && held.quantity === lp?.quantity,
+      home === undefined
+        ? `nothing at ${walletAddress.slice(0, 24)}... carries ${short(poolPolicy)} LP`
+        : `${held?.quantity} LP at ${walletAddress.slice(0, 24)}...`,
+    );
+
+    const at = await chainNowMs();
+    recordRedeem(redeemHash, spentAt, at);
+    checks.pass(
+      "the redemption is recorded",
+      `redeem = { tx: ${redeemHash.slice(0, 16)}..., spent: ${spentAt}, at: ${asDate(at)} }`,
+    );
+
+    return { flow: "venue-redeem", checks: checks.checks };
+  } catch (err) {
+    return { flow: "venue-redeem", checks: checks.checks, error: describeError(err) };
+  }
+}
+
+/** Record the redeem, without disturbing the rest of the deployment record. */
+function recordRedeem(tx: string, spent: string, atMs: number): void {
+  const raw = JSON.parse(readFileSync(RECORD, "utf8")) as Record<string, unknown>;
+  raw.redeem = { tx, spent, at: new Date(atMs).toISOString() };
+  writeFileSync(
+    RECORD,
+    `${JSON.stringify(raw, (_key, value) => (typeof value === "bigint" ? value.toString() : value), 2)}\n`,
+  );
+}
+
+/** CLI: run the flow, print every check, and exit non-zero on any failure. */
+async function main(): Promise<void> {
+  const report = await runVenueRedeem();
+  printReport(report);
+  const { passed, failed } = counts(report);
+  console.log(`\n${passed} checks passed, ${failed} failed.`);
+  if (failed > 0 || report.error !== undefined) process.exit(1);
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

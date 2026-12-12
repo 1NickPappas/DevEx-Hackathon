@@ -102,7 +102,7 @@ const TEST_TOKEN_UNIT = ALWAYS_TRUE.hash + TEST_TOKEN_NAME;
 const ADA_CAP = 60n * ADA;
 const TOKEN_CAP = 1_000;
 const FEE_RATE_BPS = 500;
-const APPLY_DELAY_SECS = 3_600;
+const APPLY_DELAY_SECS = 61;
 
 const VENUE_DIR = fileURLToPath(new URL("../../.venue/sundae/", import.meta.url));
 const RECORD_PATH = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
@@ -529,6 +529,23 @@ export async function runVenue(): Promise<Report> {
           order: { hash: orderHash, address: orderAddress },
           manage: { hash: manageHash },
           adapter: { hash: adapterHash, address: adapterAddress },
+          // The upgradeability registry the adapter resolves through. The
+          // register stage proposes against it, so it is recorded whole: the
+          // parameterised script (a script's hash alone cannot rebuild one),
+          // the address and launch UTxO, and the timelock its `Apply` waits
+          // out. `APPLY_DELAY_SECS` is above the on-chain floor (60_000 ms) and
+          // short enough to wait for inside a test.
+          registry: {
+            policy: treasury.registry.policy,
+            address: treasury.registry.address,
+            utxo: treasury.registry.utxo,
+            script: {
+              code: treasury.registry.script.code,
+              version: treasury.registry.script.version,
+            },
+            applyDelayMs: APPLY_DELAY_SECS * 1_000,
+            modules: treasury.registry.modules.size,
+          },
           treasury: {
             walletAddress: treasury.walletAddress,
             walletHash: treasury.walletHash,
