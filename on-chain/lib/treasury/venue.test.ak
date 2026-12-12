@@ -20,26 +20,19 @@ use treasury/venue.{
   validate_position_spend, venues_valid,
 }
 
-const adapter =
-  #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const adapter = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
-const pool =
-  #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const pool = #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-const lp_policy =
-  #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+const lp_policy = #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
-const wallet =
-  #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+const wallet = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 
-const other_pool =
-  #"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+const other_pool = #"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 
-const other_policy =
-  #"ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+const other_policy = #"ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
-const operator =
-  #"11111111111111111111111111111111111111111111111111111111"
+const operator = #"11111111111111111111111111111111111111111111111111111111"
 
 const tx_id =
   #"0000000000000000000000000000000000000000000000000000000000000000"
@@ -61,12 +54,7 @@ fn venue() -> Venue {
 }
 
 fn at_script(script: ByteArray, value: Assets, datum: Datum) -> Output {
-  Output {
-    address: from_script(script),
-    value,
-    datum,
-    reference_script: None,
-  }
+  Output { address: from_script(script), value, datum, reference_script: None }
 }
 
 fn at_key(key: ByteArray, value: Assets) -> Output {
@@ -84,11 +72,16 @@ fn pool_output(value: Assets) -> Output {
 }
 
 /// An adapter output carrying a position, labelled with `venue`.
-fn position_output(value: Assets, held: ScriptHash, position: PolicyId) -> Output {
+fn position_output(
+  value: Assets,
+  held: ScriptHash,
+  position: PolicyId,
+  kind: VenueKind,
+) -> Output {
   at_script(
     adapter,
     value,
-    InlineDatum(PositionDatum { venue: held, position, opened_at: 1_000 }),
+    InlineDatum(PositionDatum { venue: held, position, kind, opened_at: 1_000 }),
   )
 }
 
@@ -103,11 +96,7 @@ fn wallet_output(value: Assets) -> Output {
 }
 
 fn funding(outputs: List<Output>) -> Bool {
-  validate_funding(
-    Transaction { ..placeholder, outputs },
-    adapter,
-    [venue()],
-  )
+  validate_funding(Transaction { ..placeholder, outputs }, adapter, [venue()])
 }
 
 fn custody(outputs: List<Output>, items: Delegated) -> Bool {
@@ -122,10 +111,7 @@ fn custody(outputs: List<Output>, items: Delegated) -> Bool {
 
 fn adapter_input() -> Input {
   Input {
-    output_reference: OutputReference {
-      transaction_id: tx_id,
-      output_index: 0,
-    },
+    output_reference: OutputReference { transaction_id: tx_id, output_index: 0 },
     output: returned_position(),
   }
 }
@@ -169,6 +155,35 @@ test two_distinct_venues_are_valid() {
 
 // ------------------------------------------------------------- the funding rule
 
+/// A label may not claim a kind the allow-list does not: the venue is listed
+/// as a lending market, and the position insists it is a DEX pool. The rule
+/// returns false rather than failing, because the datum decodes and the label
+/// simply is not one this deployment recognises.
+test a_label_claiming_the_wrong_kind_rejects() {
+  !validate_funding(
+    Transaction {
+      ..placeholder,
+      outputs: [
+        pool_output(ada(40_000_000)),
+        at_script(
+          adapter,
+          lp(100),
+          InlineDatum(
+            PositionDatum {
+              venue: pool,
+              position: lp_policy,
+              kind: Dex,
+              opened_at: 1_000,
+            },
+          ),
+        ),
+      ],
+    },
+    adapter,
+    [Venue { script: pool, position_policy: lp_policy, kind: Lending }],
+  )
+}
+
 test funding_a_venue_with_the_position_returned_accepts() {
   funding([pool_output(ada(40_000_000)), returned_position()])
 }
@@ -177,10 +192,7 @@ test funding_a_venue_with_no_position_at_the_adapter_fails() fail {
   // `position_returned` fails the transaction outright: an adapter that exists
   // but received nothing is not "a position we cannot see", it is no position.
   validate_funding(
-    Transaction {
-      ..placeholder,
-      outputs: [pool_output(ada(40_000_000))],
-    },
+    Transaction { ..placeholder, outputs: [pool_output(ada(40_000_000))] },
     adapter,
     [venue()],
   )
@@ -190,7 +202,10 @@ test funding_a_venue_with_an_unlabelled_adapter_output_fails() fail {
   validate_funding(
     Transaction {
       ..placeholder,
-      outputs: [pool_output(ada(40_000_000)), at_script(adapter, lp(100), NoDatum)],
+      outputs: [
+        pool_output(ada(40_000_000)),
+        at_script(adapter, lp(100), NoDatum),
+      ],
     },
     adapter,
     [venue()],
@@ -207,17 +222,21 @@ test funding_a_venue_with_the_position_at_a_key_address_rejects() fail {
 test funding_a_venue_with_the_venue_asset_missing_rejects() {
   // The position is labelled, but the value carries none of the venue's
   // position asset: the label alone is not a position.
-  !funding([
-    pool_output(ada(40_000_000)),
-    position_output(ada(2_000_000), pool, lp_policy),
-  ])
+  !funding(
+    [
+      pool_output(ada(40_000_000)),
+      position_output(ada(2_000_000), pool, lp_policy, Dex),
+    ],
+  )
 }
 
 test funding_a_venue_with_a_label_naming_another_venue_rejects() {
-  !funding([
-    pool_output(ada(40_000_000)),
-    position_output(lp(100), other_pool, lp_policy),
-  ])
+  !funding(
+    [
+      pool_output(ada(40_000_000)),
+      position_output(lp(100), other_pool, lp_policy, Dex),
+    ],
+  )
 }
 
 test a_spend_that_touches_no_venue_accepts() {
@@ -271,10 +290,7 @@ test a_position_sent_to_an_unapproved_script_rejects() {
 }
 
 test an_adapter_output_that_lost_its_label_fails() fail {
-  custody(
-    [at_script(adapter, lp(100), NoDatum)],
-    spends_only(),
-  )
+  custody([at_script(adapter, lp(100), NoDatum)], spends_only())
 }
 
 test a_delegated_mint_rejects() {
@@ -282,20 +298,14 @@ test a_delegated_mint_rejects() {
   // forwarded policy must be refused rather than ignored.
   !custody(
     [wallet_output(lp(100))],
-    Delegated {
-      ..spends_only(),
-      mints: [adapter],
-    },
+    Delegated { ..spends_only(), mints: [adapter] },
   )
 }
 
 test a_delegated_withdrawal_rejects() {
   !custody(
     [wallet_output(lp(100))],
-    Delegated {
-      ..spends_only(),
-      withdrawals: [Script(adapter)],
-    },
+    Delegated { ..spends_only(), withdrawals: [Script(adapter)] },
   )
 }
 
@@ -304,11 +314,7 @@ test no_delegated_input_rejects() {
   // still refuses when that something is not a spend.
   !custody(
     [wallet_output(lp(100))],
-    Delegated {
-      ..spends_only(),
-      inputs: [],
-      mints: [adapter],
-    },
+    Delegated { ..spends_only(), inputs: [], mints: [adapter] },
   )
 }
 

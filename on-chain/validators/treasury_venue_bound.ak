@@ -30,7 +30,9 @@ validator treasury_venue_bound(
       wallet,
       wallet_token_name,
       withdrawal.Spender,
-      fn(d) { withdrawal.stateless_data_valid(d) && venues_valid(venues, adapter) },
+      fn(d) {
+        withdrawal.stateless_data_valid(d) && venues_valid(venues, adapter)
+      },
     )
   }
 

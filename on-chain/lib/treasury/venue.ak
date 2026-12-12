@@ -73,13 +73,16 @@ pub type PositionDatum {
 /// venue is listed twice (a duplicate would make the rule's attribution
 /// ambiguous).
 pub fn venues_valid(venues: List<Venue>, adapter: ScriptHash) -> Bool {
-  list.all(venues, fn(venue) {
-    and {
-      venue.position_policy != #"",
-      venue.script != adapter,
-      list.count(venues, fn(other) { other.script == venue.script }) == 1,
-    }
-  })
+  list.all(
+    venues,
+    fn(venue) {
+      and {
+        venue.position_policy != #"",
+        venue.script != adapter,
+        list.count(venues, fn(other) { other.script == venue.script }) == 1,
+      }
+    },
+  )
 }
 
 /// The funding rule, run as a wallet bound on every spend: funding an
@@ -93,12 +96,15 @@ pub fn validate_funding(
   adapter: ScriptHash,
   venues: List<Venue>,
 ) -> Bool {
-  list.all(venues, fn(venue) {
-    or {
-      !pays_venue(self.outputs, venue),
-      position_returned(self.outputs, adapter, venue, venues),
-    }
-  })
+  list.all(
+    venues,
+    fn(venue) {
+      or {
+        !pays_venue(self.outputs, venue),
+        position_returned(self.outputs, adapter, venue, venues),
+      }
+    },
+  )
 }
 
 /// The custody rule, run by the adapter's registered delegate: everything a
@@ -123,9 +129,10 @@ pub fn validate_position_spend(
     items.certificates == [],
     items.votes == [],
     items.inputs != [],
-    list.all(self.outputs, fn(output) {
-      destination_allowed(output, wallet, adapter, venues)
-    }),
+    list.all(
+      self.outputs,
+      fn(output) { destination_allowed(output, wallet, adapter, venues) },
+    ),
     list.all(
       position_outputs(self.outputs, adapter),
       fn(output) { position_label(output, venues) },
@@ -134,9 +141,10 @@ pub fn validate_position_spend(
 }
 
 fn pays_venue(outputs: List<Output>, venue: Venue) -> Bool {
-  list.any(outputs, fn(output) {
-    output.address.payment_credential == Script(venue.script)
-  })
+  list.any(
+    outputs,
+    fn(output) { output.address.payment_credential == Script(venue.script) },
+  )
 }
 
 fn position_returned(
@@ -154,19 +162,23 @@ fn position_returned(
 }
 
 fn position_outputs(outputs: List<Output>, adapter: ScriptHash) -> List<Output> {
-  list.filter(outputs, fn(output) {
-    output.address.payment_credential == Script(adapter)
-  })
+  list.filter(
+    outputs,
+    fn(output) { output.address.payment_credential == Script(adapter) },
+  )
 }
 
 /// Whether the output's value carries at least one asset minted under the
 /// venue's position policy. Structural: it reads the value, never the datum,
 /// so it cannot fail the transaction from inside a `list.any`.
 fn holds_position(value: Assets, venue: Venue) -> Bool {
-  list.any(flatten(value), fn(entry) {
-    let (policy, _name, amount) = entry
-    policy == venue.position_policy && amount > 0
-  })
+  list.any(
+    flatten(value),
+    fn(entry) {
+      let (policy, _name, amount) = entry
+      policy == venue.position_policy && amount > 0
+    },
+  )
 }
 
 /// Whether the output's label names an allow-listed venue, with that venue's
@@ -176,9 +188,16 @@ fn holds_position(value: Assets, venue: Venue) -> Bool {
 fn position_label(output: Output, venues: List<Venue>) -> Bool {
   expect InlineDatum(data) = output.datum
   expect position: PositionDatum = data
-  list.any(venues, fn(venue) {
-    venue.script == position.venue && venue.position_policy == position.position
-  })
+  list.any(
+    venues,
+    fn(venue) {
+      and {
+        venue.script == position.venue,
+        venue.position_policy == position.position,
+        venue.kind == position.kind,
+      }
+    },
+  )
 }
 
 /// A position may only leave the treasury for the treasury's own wallet, back
@@ -194,8 +213,7 @@ fn destination_allowed(
     True
   } else {
     when destination is {
-      Script(hash) ->
-        or {
+      Script(hash) -> or {
           hash == adapter,
           list.any(venues, fn(venue) { venue.script == hash }),
         }

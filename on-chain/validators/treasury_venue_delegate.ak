@@ -19,7 +19,7 @@
 
 use aiken/crypto.{ScriptHash}
 use cardano/address.{Credential}
-use cardano/assets.{PolicyId, AssetName}
+use cardano/assets.{AssetName, PolicyId}
 use cardano/certificate.{Certificate, RegisterCredential, UnregisterCredential}
 use cardano/transaction.{Transaction}
 use contracts_library/upgradeability/delegate.{delegated_to}
