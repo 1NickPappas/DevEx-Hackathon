@@ -98,6 +98,18 @@ govern: _install _blueprint
 registry: _install _blueprint
     npx tsx scripts/treasury/registry.ts
 
+# Fetch and build the **venue's own** contracts (SundaeSwap V3) at a pinned
+# revision, into the gitignored `off-chain/.venue/`. The treasury supplies
+# liquidity to a real DeFi venue, so that venue's validators have to exist on
+# the chain we test against - and nothing of SundaeSwap's exists on a Yaci
+# devnet, so the venue deploy publishes them there itself. The revision is
+# pinned in the script, their own test module is set aside (clause-guard era
+# code our Aiken refuses), and the build prints every script hash. Idempotent:
+# an already-built revision is reused. See scripts/venue/fetch-venue.sh.
+#   just -f off-chain/Justfile venue-fetch
+venue-fetch:
+    bash scripts/venue/fetch-venue.sh
+
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
 # against a live poll. Stakes, proposes, accepts and casts two votes so the
 # tally sits at the `execute` threshold, cancels the second before the cutoff

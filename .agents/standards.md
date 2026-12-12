@@ -38,6 +38,7 @@ just -f devnet/Justfile clean        # stop it and clear those .env keys
 just test-integration                # ephemeral devnet: smoke test, then teardown
 just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
 just -f off-chain/Justfile treasury-assemble  # publish the bounds as reference scripts, put all of them on ONE wallet, prove each on-chain
+just -f off-chain/Justfile venue-fetch        # fetch + build the venue's own contracts (SundaeSwap V3) at a pinned revision, into off-chain/.venue/
 just -f off-chain/Justfile serve     # the DAO-creation HTTP interface on http://localhost:8787 (long-running; needs a devnet)
 ```
 
