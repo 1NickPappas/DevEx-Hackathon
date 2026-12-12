@@ -382,7 +382,7 @@ upload:
 | | |
 |---|---|
 | the site | `https://1nickpappas.github.io/DevEx-Hackathon/` |
-| the workflow | `.github/workflows/demo-pages.yml` - builds on any push to `main` touching `ui/**` or `blueprint/**`, then deploys |
+| the workflow | `.github/workflows/demo-pages.yml` - compiles the contracts, builds the UI on any push to `main` touching `ui/**` or `on-chain/**`, then deploys |
 | the two values | repository secrets `VITE_BLOCKFROST_URL` / `VITE_BLOCKFROST_KEY`, so they are not in the repository (they still end up in the bundle - see "A public key" above) |
 | the base path | `/<repo>/`, which is why `build-preprod` takes `--base` |
 
