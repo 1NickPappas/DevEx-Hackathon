@@ -24,14 +24,44 @@
  *
  * OPEN: the spend that submits the order is still refused, by the *service-fee
  * rate cap* - `Reward[0] failed: Error evaluated`, with the published cap's own
- * hash. Its settings lookup (`get_settings_datum(tx, settings_policy,
- * settings_token_name)`) errors even though the settings UTxO is passed as a
- * reference input, carries the `settings` NFT, and its policy is exactly the one
- * the published cap was parameterised with (all five bounds rebuild to the
- * published hashes, checked byte for byte). The library's source is not on disk
- * to read, so the next step is to read `get_settings_datum` and find what it
- * wants beyond a reference input. Note the mirror's `datum` is the wallet's
- * *new* state (`walletDatumFor`), not the one its UTxO carries.
+ * hash.
+ *
+ * What has been **ruled out** by reading the chain and the scripts (all of it
+ * re-checkable from the record, nothing inferred):
+ *   - the settings read. The UTxO is a reference input; its datum is inline; it
+ *     decodes as the library's `SettingsDatum` (three fields, `next: None`); its
+ *     `current` decodes as our `TreasurySettings` (`apply_delay` 3_600_000, fee
+ *     `{VerificationKey cccc4c71..., 500 bps}`); and it carries the settings NFT
+ *     under the policy the published cap was parameterised with. That is
+ *     everything `contracts_library/settings/utils.get_settings_datum` wants -
+ *     whose source **is** on disk, under
+ *     `on-chain/build/packages/input-output-hk-contracts-library-aiken/`, as is
+ *     `smart_wallet/withdrawal.reference_withdraw`, which the cap's handler
+ *     calls around the fee rule.
+ *   - the arithmetic. The charge is 1 ADA against a 21 ADA movement, and the
+ *     governed rate is 500 bps: `1_000_000 * 10_000 <= 500 * 21_000_000`. The
+ *     fee carries no non-ADA assets, so the per-asset leg is vacuously true.
+ *   - the stateless rule. `reference_withdraw` is
+ *     `role_stateless_unchanged(...) && rule(self)`, and the stateless half reads
+ *     the `spenders` entry for the script's *own* hash off the wallet UTxO on
+ *     both sides (`own_data_from` fails the transaction if either side is
+ *     missing, or if its `WalletDatum` does not list that hash). The wallet
+ *     UTxO's own datum lists this cap with `Data 0`; the flow's continuation
+ *     datum does too (`next: () => 0`); and the wallet output carries the NFT
+ *     and the inline datum `wallet_datum` looks for.
+ *   - the rebuild. The guard below compares every rebuilt bound's hash with the
+ *     published one and it **passes**: the flow parameterises all five bounds
+ *     exactly as the deployment did.
+ * What is left is therefore something about *this* transaction rather than
+ * about the cap's inputs - and it is worth knowing that `boundsFor` rebuilds
+ * **five** bounds for this config while the deployed wallet is documented as
+ * carrying **six** (the record's config names no transaction-fee cap), so the
+ * invoked set and the datum's set are not obviously the same size. The next
+ * step is the evaluator's own trace rather than more reading: raise the fuel and
+ * see what the CEK machine was doing when the cap errored.
+ *
+ * Note the mirror's `datum` is the wallet's *new* state (`walletDatumFor`), not
+ * the one its UTxO carries.
  *
  * The wallet's spend uses the reference-script form (`walletSpendPartsWithReferences`):
  * a wallet invokes every spender on every spend, and the six bounds cannot fit
@@ -53,6 +83,7 @@ import {
   output,
   type PlutusScript,
   referenceInput,
+  resolveScriptHash,
   type UTxO,
 } from "@meshsdk/core";
 
@@ -301,13 +332,25 @@ export async function runVenueOrder(): Promise<Report> {
     log(
       `  config datum: ${record.treasury.configUtxo.output.plutusData === undefined ? "ABSENT" : String(record.treasury.configUtxo.output.plutusData).slice(0, 24)}`,
     );
-    // Every rebuilt bound hashes to the one the deployment published (checked
-    // while this stage was written): the config the record carries is the config
-    // the wallet was built with, so nothing here needs re-deploying.
+    // Every rebuilt bound must hash to the one the deployment published: the
+    // config the record carries is the config the wallet was built with, and a
+    // bound that rebuilds differently would be witnessed with a script the
+    // wallet's own datum does not name - a failure that would otherwise surface
+    // as an unexplained script error deep inside the wallet.
     const spenders = bounds.map((bound) => {
       const published = spenderRefs.find(({ spender }) => spender.tag === bound.tag);
       if (published?.utxo === undefined) {
         throw new Error(`the deployment published no script for the "${bound.tag}" bound`);
+      }
+      const rebuilt = resolveScriptHash(
+        bound.script.code,
+        bound.script.version as PlutusScript["version"],
+      );
+      if (rebuilt !== published.spender.scriptHash) {
+        throw new Error(
+          `the "${bound.tag}" bound rebuilds to ${rebuilt}, but the deployment published ` +
+            `${published.spender.scriptHash}: the order flow parameterises it differently`,
+        );
       }
       return {
         ...bound,
