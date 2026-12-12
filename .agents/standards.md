@@ -44,9 +44,15 @@ just test-integration                # ephemeral devnet: smoke test, then teardo
 just -f off-chain/Justfile dao-play  # deploy Settings + stake validator, create a stake position
 just -f off-chain/Justfile treasury-assemble  # publish the bounds as reference scripts, put all of them on ONE wallet, prove each on-chain
 just -f off-chain/Justfile venue-fetch # fetch + build the venue's own contracts (SundaeSwap V3) at a pinned revision, into off-chain/.venue/
+#   ... and build them ONLY through this target. Their own test module is
+#   clause-guard-era code that does not compile under our Aiken, so a raw
+#   `aiken build` inside off-chain/.venue/sundae reports "1 error, 13 warnings"
+#   (a PoolRedeemer/ManageRedeemer inference failure) on a tree that is fine -
+#   fetch-venue.sh is what sets that module aside.
 just -f off-chain/Justfile venue # the venue flow: deploy a real AMM and a treasury that may only fund it, boot the venue's settings, record it
 just -f off-chain/Justfile venue-boot # fetch + deploy + fund in one go, against the treasury that is already deployed
 just -f off-chain/Justfile venue-order # the treasury's own order flow: build, sign and submit a real liquidity order to that AMM
+just -f off-chain/Justfile e2e         # the whole app in one run (DAO -> proposal -> treasury -> venue order, stopping before the scoop) + .e2e/report.md of every tx
 just -f off-chain/Justfile serve     # the DAO-creation HTTP interface on http://localhost:8787 (long-running; needs a devnet)
 ```
 

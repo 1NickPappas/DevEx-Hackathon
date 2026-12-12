@@ -39,6 +39,16 @@ test: _install
 test-flow flow: _install _blueprint
     npx vitest run tests/treasury/{{flow}}.test.ts
 
+# The whole application in one run, on a devnet that is already up: DAO creation
+# and the treasury's bounds, a proposal that passes, the treasury funding a real
+# venue, and the treasury's own liquidity order. It stops before the scooper
+# (that stage is proven on its own by `venue-scoop`) and writes every
+# transaction hash it produced to .e2e/report.md + .e2e/report.json - the same
+# run against preprod is the report of record. Needs a devnet running
+# (`just -f devnet/Justfile dev`). See tests/e2e/full-flow.test.ts.
+e2e: _install _blueprint
+    npx vitest run tests/e2e/full-flow.test.ts
+
 # Deploy the DAO (Settings instance + stake validator) and create a
 # token-weighted stake position on the local Yaci devnet, via
 # @contracts-library/meshjs. Needs a devnet running (`just -f devnet/Justfile dev`).
@@ -130,22 +140,49 @@ venue-fund: _install _blueprint
     npx tsx scripts/venue/funding.ts
 
 # The venue flow's third stage: the treasury submits a liquidity order to the
-# venue's order script, and the same spend aimed at the pool is refused by the
-# recipient allow-list. Needs `venue` (the deployment) and `venue-fund` (the
-# treasury's second asset). See scripts/venue/order.ts.
+# venue's order script - accepted, once the treasury's allow-list names the order
+# script and the epoch caps' period window is respected - and the same spend
+# aimed at the pool is refused by the recipient allow-list. Needs `venue` (the
+# deployment) and `venue-fund` (the treasury's second asset).
+# See scripts/venue/order.ts.
 venue-order: _install _blueprint
     npx tsx scripts/venue/order.ts
 
+# The venue flow's fourth stage: the pool the treasury will supply liquidity to.
+# The treasury never creates a pool - funding an AMM's reserves is a pool
+# creator's business - so the fixture creates it with the funder's own ADA and
+# the fixture's asset, and the treasury's own flow only ever joins one. Needs
+# `venue` and `venue-fund`. See scripts/venue/pool.ts.
+venue-pool: _install _blueprint
+    npx tsx scripts/venue/pool.ts
+
+# The venue flow's fifth stage: the scoop. A permissionless scooper processes the
+# treasury's escrowed order against the pool, and the LP the venue issues lands
+# at the adapter - labelled - as the treasury's position. The pool's own rules
+# decide it, including the fee and the LP the deposit earns. Needs `venue`,
+# `venue-fund`, `venue-pool` and `venue-order`. See scripts/venue/scoop.ts.
+#
+# Known gap: the pool's own spend still refuses the scoop, in its order fold.
+# Every rule before it is satisfied - the redeemer (`PoolScoop` is constructor
+# 0), the deposit arithmetic, the escrow's `Datum::InlineDatum` (constructor 2
+# of `cardano/transaction/Datum`) and the pool output being `head(outputs)`.
+# What is left is MeshJS: the tx its evaluator sees carries only the output
+# still pending when the body was assembled, so the fold gets one output where
+# it wants the pool output *and* the escrow.
+venue-scoop: _install _blueprint
+    npx tsx scripts/venue/scoop.ts
+
 # Everything the venue leg needs, in order: the venue's contracts built from
 # source (`venue-fetch`; it skips when the pinned revision is already built),
-# the deployment (`venue`), and the treasury's second asset (`venue-fund`).
-# Safe to re-run: `venue` deploys fresh, `venue-fund` deposits into whatever
-# wallet the record names. `venue-order` is deliberately not here - the treasury
-# builds that spend, but the service-fee cap still refuses it (see
-# scripts/venue/order.ts for the open question).
+# the deployment (`venue`), the treasury's second asset (`venue-fund`), and the
+# pool (`venue-pool`). Safe to re-run: `venue` deploys fresh, `venue-fund`
+# deposits into whatever wallet the record names, and `venue-pool` adopts the
+# pool it already recorded. `venue-order` is deliberately not here: it is the
+# treasury's own spend, and the pool it joins has to exist first.
 venue-boot: venue-fetch
     @just -f Justfile venue
     @just -f Justfile venue-fund
+    @just -f Justfile venue-pool
 
 # The vote-cancel cutoff, on-chain - our `treasury_vote` fork's `Cancel` arm
 # against a live poll. Stakes, proposes, accepts and casts two votes so the

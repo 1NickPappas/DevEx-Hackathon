@@ -474,6 +474,33 @@ The page should walk a judge through this, but the plan is:
 7. **Open the docs page** if the reviewer wants the words rather than the
    buttons.
 
+## The whole flow in one run, and the report it leaves
+
+Everything above is per-flow. There is also one command that walks the whole
+application in order and writes down what it did:
+
+```bash
+just -f off-chain/Justfile e2e     # a local run needs the devnet up
+```
+
+It runs, as one sequential test, DAO creation (the Settings instance and the
+treasury, with every bound), a governance proposal that passes, the treasury
+funding a real venue, and the treasury's own liquidity order - and stops there,
+before the scooper. Each step's checks must pass, and every transaction it
+submits is recorded:
+
+- `off-chain/.e2e/report.md` - the network, the endpoint, the date, each step in
+  order with its check counts, and every transaction hash, linked to an explorer
+  when the network is not the local devnet.
+- `off-chain/.e2e/report.json` - the same, machine-readable.
+
+**Against preprod it is the same command.** The run takes its network from the
+repo's own `.env` seam, so a blank `INDEXER_URL` means preprod (Demeter) and a
+funded mnemonic is all it needs. That run *is* the report of record - the honest
+version of "create a DAO in the browser", as a CLI and a list of real
+transactions. It signs and spends real funds, so it is run deliberately, once,
+never by the demo page.
+
 ## Risks, and what this plan does not do
 
 - **A public key.** Covered above: separate port, rotate after judging.

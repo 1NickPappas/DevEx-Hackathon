@@ -7,124 +7,18 @@
 //// changed, so a rejection is attributable to that field and not to a
 //// malformed fixture.
 
-use aiken/crypto.{ScriptHash}
-use cardano/address.{Script, from_script, from_verification_key}
-use cardano/assets.{Assets, PolicyId}
-use cardano/transaction.{
-  Datum, InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
-  placeholder,
-}
+use cardano/address.{Script}
+use cardano/assets
+use cardano/transaction.{InlineDatum, NoDatum, Transaction, placeholder}
 use contracts_library/upgradeability/delegate.{Delegated}
+use treasury/fixtures.{
+  ada, adapter, at_key, at_script, custody, dex, funding, lp, lp_policy,
+  operator, other_policy, other_pool, pool, pool_output, position_output,
+  returned_position, spends_only, venue, wallet, wallet_output,
+}
 use treasury/venue.{
-  Dex, Lending, PositionDatum, Venue, VenueKind, validate_funding,
-  validate_position_spend, venues_valid,
-}
-
-const adapter = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-const pool = #"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-
-const lp_policy = #"cccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-
-const wallet = #"dddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-
-const other_pool = #"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-
-const other_policy = #"ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-
-const operator = #"11111111111111111111111111111111111111111111111111111111"
-
-const tx_id =
-  #"0000000000000000000000000000000000000000000000000000000000000000"
-
-fn ada(amount: Int) -> Assets {
-  assets.from_lovelace(amount)
-}
-
-fn lp(amount: Int) -> Assets {
-  assets.from_asset(lp_policy, "LP", amount)
-}
-
-fn dex(script: ByteArray, position_policy: PolicyId) -> Venue {
-  Venue { script, position_policy, kind: Dex }
-}
-
-fn venue() -> Venue {
-  dex(pool, lp_policy)
-}
-
-fn at_script(script: ByteArray, value: Assets, datum: Datum) -> Output {
-  Output { address: from_script(script), value, datum, reference_script: None }
-}
-
-fn at_key(key: ByteArray, value: Assets) -> Output {
-  Output {
-    address: from_verification_key(key),
-    value,
-    datum: NoDatum,
-    reference_script: None,
-  }
-}
-
-/// The venue's pool output: the treasury's value at the venue.
-fn pool_output(value: Assets) -> Output {
-  at_script(pool, value, NoDatum)
-}
-
-/// An adapter output carrying a position, labelled with `venue`.
-fn position_output(
-  value: Assets,
-  held: ScriptHash,
-  position: PolicyId,
-  kind: VenueKind,
-) -> Output {
-  at_script(
-    adapter,
-    value,
-    InlineDatum(PositionDatum { venue: held, position, kind, opened_at: 1_000 }),
-  )
-}
-
-/// The position this venue hands back, labelled.
-fn returned_position() -> Output {
-  position_output(lp(100), pool, lp_policy, Dex)
-}
-
-/// A wallet output: value coming home to the treasury.
-fn wallet_output(value: Assets) -> Output {
-  at_script(wallet, value, NoDatum)
-}
-
-fn funding(outputs: List<Output>) -> Bool {
-  validate_funding(Transaction { ..placeholder, outputs }, adapter, [venue()])
-}
-
-fn custody(outputs: List<Output>, items: Delegated) -> Bool {
-  validate_position_spend(
-    Transaction { ..placeholder, outputs },
-    Script(wallet),
-    adapter,
-    [venue()],
-    items,
-  )
-}
-
-fn adapter_input() -> Input {
-  Input {
-    output_reference: OutputReference { transaction_id: tx_id, output_index: 0 },
-    output: returned_position(),
-  }
-}
-
-/// A delegate that saw one adapter UTxO spent and nothing else.
-fn spends_only() -> Delegated {
-  Delegated {
-    inputs: [adapter_input()],
-    mints: [],
-    withdrawals: [],
-    certificates: [],
-    votes: [],
-  }
+  Dex, Lending, PositionDatum, Venue, validate_funding, validate_position_spend,
+  venues_valid,
 }
 
 // ------------------------------------------------------- the allow-list's shape

@@ -68,6 +68,7 @@ import {
   deserializeDatum,
   mConStr0,
   mConStr1,
+  mConStr2,
   output,
   type PlutusScript,
   pubKeyAddress,
@@ -210,7 +211,9 @@ function orderDatumData(p: {
     // Destination::Fixed { address, datum }
     mConStr0([
       scriptAddressData(p.adapterAddress),
-      mConStr1([
+      // `cardano/transaction/Datum` is [NoDatum, DatumHash, InlineDatum]:
+      // the third constructor, so index 2 - not 1, which is `DatumHash`.
+      mConStr2([
         positionDatumData(p.venueHash, p.positionPolicy, p.openedAt),
       ]), // Datum::InlineDatum
     ]),

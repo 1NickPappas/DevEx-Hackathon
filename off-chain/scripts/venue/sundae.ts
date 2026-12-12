@@ -114,7 +114,7 @@ const RECORD_PATH = fileURLToPath(new URL("../../.venue/deployment.json", import
  * build` produced. CIP-57's `compiledCode` is already CBOR-encoded, which is
  * what MeshJS's `applyParamsToScript` wants.
  */
-function venueValidator(suffix: string): string {
+export function venueValidator(suffix: string): string {
   const path = `${VENUE_DIR}plutus.json`;
   if (!existsSync(path)) {
     throw new Error(
@@ -143,12 +143,30 @@ function venueRevision(): string {
   return existsSync(path) ? readFileSync(path, "utf8").trim() : "unknown";
 }
 
-function script(code: string): PlutusScript {
+export function script(code: string): PlutusScript {
   return { code, version: "V3" };
 }
 
-function addressOf(code: string, stakeHash?: string): string {
-  return serializePlutusScript(script(code), stakeHash, NETWORK_ID).address;
+export function addressOf(code: string, stakeHash?: string, isScriptStake = false): string {
+  // `serializePlutusScript` defaults `isScriptStakeCredential` to false, i.e. a
+  // *key* stake credential. The venue's addresses that carry a stake half use
+  // its own `pool_stake` script, and its settings list that hash under
+  // `authorized_staking_keys` as a `Script` credential - so the address has to
+  // be built with the script flag, or the pool's own mint refuses the address
+  // it was published at (`expect ... == Some(Inline(a))`).
+  return serializePlutusScript(script(code), stakeHash, NETWORK_ID, isScriptStake).address;
+}
+
+/** One out-ref, as the ledger and the record both spell it. */
+type OutRef = { txHash: string; outputIndex: number };
+
+/**
+ * The ledger's canonical input order: transaction id first, then index. A
+ * string comparison of `hash#index` is *not* the same order once indices differ
+ * in digit count (`#10` sorts before `#2`), so both parts are compared here.
+ */
+export function sortsBefore(a: OutRef, b: OutRef): boolean {
+  return a.txHash === b.txHash ? a.outputIndex < b.outputIndex : a.txHash < b.txHash;
 }
 
 // --------------------------------------------------- the venue's own datums
@@ -184,6 +202,10 @@ function settingsDatumData(p: {
     [p.treasuryAllowance[0], p.treasuryAllowance[1]],
     // `authorized_scoopers: Option<List<VerificationKey>>` - None: scooping is permissionless.
     mConStr1([]),
+    // `Credential` here is the *inner* credential (`VerificationKey` or
+    // `Script`), not the `StakeCredential` wrapper: the venue's
+    // `authorized_staking_keys` is a `List<Credential>`, and the address's
+    // stake half is what wraps one in `Inline(..)`.
     p.authorizedStakingKeys.map((credential) => credentialToData(credential)),
     p.baseFee,
     p.simpleFee,
@@ -252,7 +274,7 @@ export async function runVenue(): Promise<Report> {
     const poolStakeHash = resolveScriptHash(poolStakeScript, "V3");
     // The pool's own output must carry this stake credential: the venue's
     // settings list is what a pool is allowed to delegate through.
-    const poolAddress = addressOf(poolScript, poolStakeHash);
+    const poolAddress = addressOf(poolScript, poolStakeHash, true);
 
     checks.pass("the venue's settings script is parameterised by the boot UTxO", `policy ${settingsPolicy}`);
     checks.pass("the pool script is bound to that settings instance", `pool ${poolHash} at ${poolAddress}`);
@@ -302,6 +324,30 @@ export async function runVenue(): Promise<Report> {
     const adapterHash = resolveScriptHash(adapterScript, "V3");
     checks.pass("the adapter resolves through the deployed registry", `adapter ${adapterHash} at ${adapterAddress}`);
 
+    // The adapter is a *forced forwarder*: it only runs when its **registered
+    // delegate**'s withdraw-0 also runs, so the delegate is where the position
+    // rules actually live. It is parameterised by the wallet whose value it
+    // guards, the registry it resolves the registration through, the adapter it
+    // guards, and the venues it approves - here exactly one: the venue's `order`
+    // script, because that is the script the treasury pays and so the one the
+    // allow-list names, with the pool's LP policy as its position asset.
+    const venueDelegateScript = applyParamsToScript(
+      validatorCode("treasury_venue_delegate.else"),
+      [
+        mConStr1([treasury.walletHash]),
+        treasury.registry.policy,
+        SETTINGS_TOKEN_NAME,
+        adapterHash,
+        [mConStr0([orderHash, poolHash, mConStr0([])])],
+      ],
+      "Mesh",
+    );
+    const venueDelegateHash = resolveScriptHash(venueDelegateScript, "V3");
+    checks.pass(
+      "the venue's delegate is built for this adapter",
+      `delegate ${venueDelegateHash} guarding ${adapterHash.slice(0, 12)}...`,
+    );
+
     // The pool's second asset is the fixture mint's unit, which the allow-list
     // above already names. The token itself is minted into the wallet by the
     // pool-creation stage, in the same transaction that funds the pool.
@@ -312,7 +358,14 @@ export async function runVenue(): Promise<Report> {
       settingsAdminKeyHash: funderKeyHash,
       metadataAdminAddress: funder.address,
       treasuryAdminKeyHash: funderKeyHash,
-      treasuryAddress: adapterAddress,
+      // The venue's `pool_stake` pays this address on *every* withdrawal it
+      // triggers, and requires the output it finds there to carry
+      // `InlineDatum(Void)`. So it cannot be the adapter: the adapter is also
+      // the order's destination, and `list.find` takes the first output at the
+      // address, which would be the escrow carrying the position datum. The
+      // funder's own base address is staking-capable, as the venue expects of a
+      // treasury, and inert to a null datum.
+      treasuryAddress: funder.address,
       treasuryAllowance: [1, 10],
       authorizedStakingKeys: [{ kind: "script", hash: poolStakeHash }],
       baseFee: 30,
@@ -387,24 +440,63 @@ export async function runVenue(): Promise<Report> {
     const reserved = new Set(
       [...treasury.refs, treasury.wallet.ref].map((ref) => outRefKey(ref.utxo)),
     );
-    const poolRefTx = await landTx(
-      provider,
-      "publish the pool script",
-      async () =>
-        buildWith(
-          provider,
-          funder,
-          poolRefParts,
-          spendableUtxos(await provider.fetchAddressUTxOs(funder.address)).filter(
-            (utxo) => !reserved.has(outRefKey(utxo)),
-          ),
-        ),
-      [funder],
-      log,
+    // The venue reads its settings out of `head(reference_inputs)`, and says so
+    // itself (`types/settings.ak`: "when storing reference scripts on-chain,
+    // there needs to be a small amount of 'farming' to select UTXOs that are
+    // higher than the settings datum input"). Every transaction that later
+    // needs both - the scoop - therefore needs this reference UTxO to sort
+    // *after* the settings one, and a fresh transaction's hash is a coin flip,
+    // so farming is a loop. Each losing attempt leaves its 60 ADA behind, which
+    // is the price of the venue's own shortcut.
+    // The settings UTxO's out-ref is fixed for this deploy - its NFT is minted
+    // against a one-shot boot UTxO, so it cannot be re-rolled - and that fixes
+    // the odds of any single attempt: a fresh transaction hash is uniform, so it
+    // sorts after the settings with probability `1 - settings/2^256`. Size the
+    // loop so the chance of exhausting it stays under 1%, because a flat count
+    // is not a budget: twelve attempts against a hash near `ff…` fail 88% of the
+    // time, which is what a drained funder and a flaky deploy look like.
+    const settingsTop =
+      Number(BigInt(`0x${settingsUtxo.input.txHash.slice(0, 13)}`)) / 2 ** 52;
+    const oddsPerAttempt = 1 - settingsTop;
+    const attempts = Math.min(
+      200,
+      Math.max(12, Math.ceil(Math.log(0.01) / Math.log(1 - oddsPerAttempt))),
     );
+    let poolRefTx = "";
+    let farmed = 0;
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      poolRefTx = await landTx(
+        provider,
+        "publish the pool script",
+        async () =>
+          buildWith(
+            provider,
+            funder,
+            poolRefParts,
+            spendableUtxos(await provider.fetchAddressUTxOs(funder.address)).filter(
+              (utxo) => !reserved.has(outRefKey(utxo)),
+            ),
+          ),
+        [funder],
+        log,
+      );
+      log(
+        `attempt ${attempt}: settings ${settingsUtxo.input.txHash.slice(0, 10)}… ref ${poolRefTx.slice(0, 10)}…`,
+      );
+      if (sortsBefore(settingsUtxo.input, { txHash: poolRefTx, outputIndex: 0 })) break;
+      farmed += 1;
+      log(`attempt ${attempt} sorts below the settings UTxO - farming another`);
+    }
+    const poolRef = { txHash: poolRefTx, outputIndex: 0 };
+    if (!sortsBefore(settingsUtxo.input, poolRef)) {
+      throw new Error(
+        "could not farm a pool reference UTxO that sorts after the settings UTxO; " +
+          "the venue reads `head(reference_inputs)`, so every scoop would fail",
+      );
+    }
     checks.pass(
-      "the pool script is published",
-      `ref ${poolHash} in ${poolRefTx.slice(0, 16)}...`,
+      "the pool script is published above the settings UTxO",
+      `ref ${poolHash} in ${poolRefTx.slice(0, 16)}...${farmed === 0 ? "" : ` (after ${farmed} discarded)`}`,
     );
 
     writeFileSync(
@@ -414,9 +506,26 @@ export async function runVenue(): Promise<Report> {
           revision: venueRevision(),
           bootUtxo: bootUtxo.input,
           bootAccount: { address: bootAccount.address },
-          settings: { policy: settingsPolicy, address: settingsAddress, tx: bootTx, utxo: settingsUtxo.input },
-          pool: { hash: poolHash, address: poolAddress, ref: { txHash: poolRefTx, outputIndex: 0 } },
+          settings: {
+            policy: settingsPolicy,
+            address: settingsAddress,
+            tx: bootTx,
+            utxo: settingsUtxo.input,
+            // The address the settings point the venue's treasury at, so the
+            // scoop can pay it what `pool_stake` demands.
+            treasuryAddress: funder.address,
+            // `pool_stake` also runs the settings' treasury-admin multisig on
+            // every withdrawal, and a local evaluator only sees the signers the
+            // body declares - so the scoop has to name this key.
+            treasuryAdminKeyHash: funderKeyHash,
+          },
+          pool: { hash: poolHash, address: poolAddress, ref: poolRef },
           poolStake: { hash: poolStakeHash },
+          // The venue's own logic: the adapter forwards to it, so a redeem
+          // invokes it as a withdraw-0. Its reward account is opened and the
+          // registry is pointed at it by the redeem stage, which is where both
+          // are needed.
+          venueDelegate: { hash: venueDelegateHash },
           order: { hash: orderHash, address: orderAddress },
           manage: { hash: manageHash },
           adapter: { hash: adapterHash, address: adapterAddress },
