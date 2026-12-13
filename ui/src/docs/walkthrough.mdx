@@ -11,8 +11,9 @@ transaction for you, and the site says which network it is acting on. That is
 fine here because the money is test-network money — worth nothing, and the right
 thing to experiment with.
 
-Five steps, about two minutes of clicking and tens of seconds of waiting per
-step. Test-network money only: see **What can go wrong** at the end.
+Five steps, a few minutes of clicking and a few minutes of waiting in total —
+the polls run sixty-second phases, and every transaction waits for its own
+block. Test-network money only: see **What can go wrong** at the end.
 
 ## Step 1 — Create a DAO (one click)
 
@@ -22,7 +23,9 @@ anything in: the service supplies a complete, working set of parameters.
 **What will happen:** the service builds and submits one transaction per instance
 and returns the treasury's own record.
 
-**How long:** tens of seconds — roughly one block per transaction.
+**How long:** a few minutes — one transaction per instance, each waiting for its
+own block (about twenty seconds on preprod, and the network takes five
+submissions a minute).
 
 **Look at afterwards:** the success card names the treasury's id, the transaction
 id and every address it deployed to, and a link opens the treasury's own page.
@@ -49,22 +52,33 @@ go.
 **What will happen:** the service opens the proposal, runs the vote, tallies it
 and closes the round — the whole poll, start to finish, in one request.
 
-**How long:** tens of seconds for the round's transactions.
+**How long:** a few minutes. The round is three phases — drafting, voting,
+tallying — of sixty seconds each, and each phase needs its own transaction in its
+own window.
 
 **Look at afterwards:** the panel reports the round's status and, when the poll
 decided one, the winner. The treasury's page lists the proposal once the round
 has closed.
 
+**What the round actually changes.** The poll's subject is the venue: the round's
+own result commits the pool's order-script hash, and that is what the vote is
+about. What it then *applies* is the change this deployment can apply without an
+administrator's key — the treasury's **service-fee rate**, through the governed,
+timelocked path. Pointing the wallet's venue allow-list at the pool is an
+administrator-authorised update instead, and the design intends that
+administrator to be the DAO itself; that link is the one piece still unwired.
+
 ## Step 4 — Stake the treasury's ADA
 
 Press **Stake & delegate**.
 
-**What will happen:** the service registers the treasury's own stake credential
-and delegates it to a stake pool, through the rules the treasury was deployed
-with. The treasury keeps its money; only the stake is delegated.
+**What will happen:** the service registers the treasury's own stake credential,
+runs the poll that authorises the delegation, and submits the certificate — all
+through the rules the treasury was deployed with. The treasury keeps its money;
+only the stake is delegated, to a stake pool the service picks.
 
-**How long:** about twenty seconds — one transaction for registration and
-delegation.
+**How long:** about four minutes — a registration, a three-phase poll (sixty
+seconds a phase), and the certificate.
 
 **Look at afterwards:** the panel names the treasury's stake address and the pool
 it was delegated to. The treasury's page shows its staking status change from

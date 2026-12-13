@@ -372,6 +372,20 @@ affordable and a real spend, rather than something a guard prevents
   local deployment service, which this deployment does not run, so it explains
   that rather than showing a dead form. See `images/ui-preprod.webp`.
 
+- **a second deployment, created through the service's own API on preprod** -
+the same `POST /api/daos` a judge's click makes, with an empty body. It is
+`dao-74d1019d4a25`, the wallet at `addr_test1zzwehjza6cce8uhnh3m3vxngjcta57c706pa5t3vl0ekrg60f4qvd2d56p0mgsr5qhzjt8vzw2qzrsvcwvktnylkzuyse2e65r`,
+and it took **4m52s**. It carries the demo defaults the walkthrough relies on -
+**1-of-1** operators (the funder's own key hash), a 50 ADA epoch cap, a 60 s
+apply delay and **60 s poll phases** - published its four reference scripts in
+one 11,548-byte transaction, minted the wallet with them (14,561 bytes), and
+registered the delegation effect's withdraw account. A body overrides any
+field, so "the defaults that work" and a hand-specified instance are one code
+path
+- **a deposit into it**, `POST /api/daos/dao-74d1019d4a25/fund {}`: tx
+`d140b58c80ac424776c0d9a568c049d5417a6efe69f3fadf0345f5a25a1145ed`, 5 ADA, in
+42 s, and the treasury read back at 10 ADA
+
 Not run, with the reason:
 
 - **a deployment of our own, this session.** The preprod DAOs that exist were

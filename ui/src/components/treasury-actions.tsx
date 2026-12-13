@@ -50,16 +50,17 @@ const stepShape: Record<
   propose: {
     label: "Propose — adopt a SundaeSwap pool",
     icon: Vote,
-    hint: "Put the worked-example proposal (a SundaeSwap venue) to the poll and run the whole round to completion.",
+    hint: "Put the worked-example proposal (a SundaeSwap venue) to the poll and run the whole round to completion. What the round applies is the treasury's service-fee rate, through its governed, timelocked path.",
     run: async (daoId) => {
       const result = await proposeDao(daoId, { kind: "venue", venue: "SundaeSwap" });
       if (!result.ok) return result.failure;
       return {
         txIds: result.txIds,
         note:
-          result.winner !== undefined
+          (result.winner !== undefined
             ? `the round closed as ${result.status}; the winner is ${result.winner}`
-            : `the round closed as ${result.status}`,
+            : `the round closed as ${result.status}`) +
+          "; the change it applied is the treasury's service-fee rate, through its governed, timelocked path",
       };
     },
   },
