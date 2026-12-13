@@ -17,6 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { AddressesCard, DeploymentCard } from "@/components/deployment-record";
+import { TreasuryActions } from "@/components/treasury-actions";
 import { asList, asNumber, asText, type CreatedDao } from "@/lib/deploy-service";
 
 /** The deployment parameter names, labelled. A name the service sends that is not here shows as itself. */
@@ -214,6 +215,8 @@ export function CreatedDaoDetail({ dao }: { dao: CreatedDao }) {
           <ArrowLeft className="size-4" />
           All DAOs
         </Link>
+
+        <TreasuryActions daoId={dao.id} />
 
         <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
           <section className="flex flex-col gap-4">

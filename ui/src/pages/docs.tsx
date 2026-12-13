@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Shell } from "@/components/shell";
 import { cn } from "@/lib/utils";
 
+import Walkthrough from "@/docs/walkthrough.mdx";
 import CreateADao from "@/docs/create-a-dao.mdx";
 import GettingASay from "@/docs/getting-a-say.mdx";
 import IsThisReal from "@/docs/is-this-real.mdx";
@@ -20,6 +21,7 @@ type DocPage = { slug: string; title: string; Content: ComponentType };
 
 /** The guide, in reading order. The order here is the order in the sidebar. */
 export const docs: DocPage[] = [
+  { slug: "walkthrough", title: "Walkthrough: your first DAO", Content: Walkthrough },
   { slug: "what-is-this", title: "What is this?", Content: WhatIsThis },
   { slug: "what-you-can-do", title: "What you can do here", Content: WhatYouCanDo },
   { slug: "create-a-dao", title: "Create a DAO", Content: CreateADao },
@@ -46,7 +48,7 @@ function DocsHeader() {
         </div>
         <h1 className="text-2xl font-semibold tracking-tight">New to all this? Start here.</h1>
         <p className="max-w-2xl text-sm text-muted-foreground">
-          Nine short pages, plain words, one idea at a time. No blockchain knowledge needed.
+          Ten short pages, plain words, one idea at a time. No blockchain knowledge needed.
         </p>
       </div>
     </header>

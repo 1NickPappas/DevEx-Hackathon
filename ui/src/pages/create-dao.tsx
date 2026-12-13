@@ -19,6 +19,7 @@ import {
   type CreatedDao,
   type DeployAsset,
   type DeployFailure,
+  type DeployParams,
 } from "@/lib/deploy-service";
 
 const lines = (value: string) =>
@@ -84,7 +85,8 @@ function CreateHeader({ serviceMissing }: { serviceMissing: boolean }) {
         ) : (
           <p className="max-w-3xl text-sm text-muted-foreground">
             One form per deployment. Every field here is a parameter the contracts actually take, so
-            this is the whole configuration surface — there is no hidden setting. Submitting asks the
+            this is the whole configuration surface — there is no hidden setting. Every field is
+            optional: one you leave empty uses the service's own working default. Submitting asks the
             deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and
             submit the whole stack to the network the service is pointed at, so it takes tens of seconds and produces a
             real transaction. This page shows nothing until the chain answers, and your browser wallet
@@ -203,23 +205,22 @@ function DeployFailureCard({ failure }: { failure: DeployFailure }) {
 
 export function CreateDao() {
   const { refresh, state } = useDaoDirectory();
-  const [threshold, setThreshold] = useState("3");
-  const [operators, setOperators] = useState(
-    ["4a7c…9f21", "b8e1…3d47", "1f95…c608", "e2d4…7a19", "6c30…f8b2"].join("\n"),
-  );
-  const [recipients, setRecipients] = useState(
-    ["SundaeSwap pool v3 — a41a…b77e", "FluidTokens lending — 167b…7e1b"].join("\n"),
-  );
-  const [adaCap, setAdaCap] = useState("50000");
-  const [assets, setAssets] = useState([
-    { asset: "USDCx", cap: "5000" },
-    { asset: "SNEK", cap: "20000" },
-  ]);
-  const [feeRate, setFeeRate] = useState("200");
-  const [beneficiary, setBeneficiary] = useState("d91c…5d9a");
-  const [applyDelay, setApplyDelay] = useState("60");
+  // Every field starts empty on purpose: a field left untouched is omitted from
+  // the request, so the service fills it with its own working demo default. The
+  // hints are plain-language format notes — never a placeholder hash, which would
+  // be submitted as if it were a real value.
+  const [threshold, setThreshold] = useState("");
+  const [operators, setOperators] = useState("");
+  const [recipients, setRecipients] = useState("");
+  const [adaCap, setAdaCap] = useState("");
+  const [assets, setAssets] = useState<{ asset: string; cap: string }[]>([]);
+  const [feeRate, setFeeRate] = useState("");
+  const [beneficiary, setBeneficiary] = useState("");
+  const [applyDelay, setApplyDelay] = useState("");
   const [delayUnit, setDelayUnit] = useState("seconds");
   const [deploy, setDeploy] = useState<DeployState>({ status: "idle" });
+  // Which control is running, so its own button — not the other one — says so.
+  const [pendingPath, setPendingPath] = useState<"demo" | "form" | null>(null);
   const [target, setTarget] = useState<string | undefined>(undefined);
 
   // What the service is pointed at, so the copy names the real chain instead of
@@ -236,37 +237,62 @@ export function CreateDao() {
 
   const operatorList = lines(operators);
   const recipientList = lines(recipients);
+  // A field the visitor left empty stays out of the request; the service's own
+  // default fills it, which is what makes the demo body `{}` valid too.
+  const edited = (value: string) => value.trim().length > 0;
+
   const thresholdNum = Number.parseInt(threshold, 10);
   const thresholdValid =
-    Number.isInteger(thresholdNum) && thresholdNum >= 1 && thresholdNum <= operatorList.length;
+    !edited(threshold) ||
+    (Number.isInteger(thresholdNum) &&
+      thresholdNum >= 1 &&
+      (!edited(operators) || thresholdNum <= operatorList.length));
 
   const adaCapNum = Number.parseInt(adaCap, 10);
   const feeBpsNum = Number.parseInt(feeRate, 10);
   const delayAmount = Number(applyDelay);
   const delayUnitSecs = delayUnit === "hours" ? 3_600 : delayUnit === "days" ? 86_400 : 1;
   const delaySecs = Math.round(delayAmount * delayUnitSecs);
-  const assetRows: DeployAsset[] = assets
-    .map((row) => ({ unit: row.asset.trim(), cap: Number.parseInt(row.cap, 10) }))
-    .filter((row) => row.unit.length > 0 || Number.isFinite(row.cap));
-  const numbersValid =
-    Number.isFinite(adaCapNum) &&
-    Number.isFinite(feeBpsNum) &&
-    Number.isFinite(delayAmount) &&
-    delayAmount > 0;
-  const canSubmit = thresholdValid && numbersValid && beneficiary.trim().length > 0;
+  const delayValid = !edited(applyDelay) || (Number.isFinite(delayAmount) && delayAmount > 0);
 
-  const submit = async () => {
+  // Only the asset rows the visitor filled in are sent, and each needs both halves.
+  const assetRows: DeployAsset[] = [];
+  let assetsValid = true;
+  for (const row of assets) {
+    const unit = row.asset.trim();
+    const cap = Number.parseInt(row.cap, 10);
+    if (unit.length === 0 && !edited(row.cap)) continue;
+    if (unit.length === 0 || !Number.isFinite(cap)) {
+      assetsValid = false;
+      break;
+    }
+    assetRows.push({ unit, cap });
+  }
+
+  const numbersValid =
+    (!edited(adaCap) || Number.isFinite(adaCapNum)) &&
+    (!edited(feeRate) || Number.isFinite(feeBpsNum)) &&
+    delayValid;
+  const canSubmit = thresholdValid && numbersValid && assetsValid;
+
+  /** Only the fields the visitor actually filled in — every other one is the service's default. */
+  const buildParams = (): Partial<DeployParams> => {
+    const params: Partial<DeployParams> = {};
+    if (edited(threshold)) params.threshold = thresholdNum;
+    if (operatorList.length > 0) params.operators = operatorList;
+    if (recipientList.length > 0) params.recipients = recipientList;
+    if (edited(adaCap)) params.adaCap = adaCapNum;
+    if (assetRows.length > 0) params.assets = assetRows;
+    if (edited(feeRate)) params.feeBps = feeBpsNum;
+    if (edited(beneficiary)) params.feeBeneficiary = beneficiary.trim();
+    if (edited(applyDelay)) params.applyDelaySecs = delaySecs;
+    return params;
+  };
+
+  const send = async (path: "demo" | "form", params: Partial<DeployParams>) => {
+    setPendingPath(path);
     setDeploy({ status: "pending" });
-    const result = await deployDao({
-      threshold: thresholdNum,
-      operators: operatorList,
-      recipients: recipientList,
-      adaCap: adaCapNum,
-      assets: assetRows,
-      feeBps: feeBpsNum,
-      feeBeneficiary: beneficiary.trim(),
-      applyDelaySecs: delaySecs,
-    });
+    const result = await deployDao(params);
     if (result.ok) {
       setDeploy({ status: "created", dao: result.dao });
       // The new treasury is now in the directory the DAOs pages read.
@@ -293,6 +319,44 @@ export function CreateDao() {
               </CardHeader>
             </Card>
           ) : null}
+          {serviceMissing ? null : (
+            <Card className="gap-4 border-primary/40 bg-primary/5">
+              <CardHeader className="gap-2">
+                <CardTitle className="text-base">Deploy with demo defaults</CardTitle>
+                <p className="text-xs text-muted-foreground">
+                  One click, no fields. The service fills every parameter with its own working demo
+                  values and returns the same record a hand-filled deployment returns.
+                </p>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    onClick={() => void send("demo", {})}
+                    disabled={deploy.status === "pending"}
+                  >
+                    {deploy.status === "pending" && pendingPath === "demo" ? (
+                      <Loader2 className="animate-spin" />
+                    ) : (
+                      <ArrowRight />
+                    )}
+                    {deploy.status === "pending" && pendingPath === "demo"
+                      ? "Deploying…"
+                      : "Deploy with demo defaults"}
+                  </Button>
+                  <p className="max-w-xl text-sm text-muted-foreground">
+                    A real deployment on {chainName} — one transaction per instance, tens of seconds,
+                    and nothing signed in this browser.
+                  </p>
+                </div>
+                {deploy.status === "created" && pendingPath === "demo" ? (
+                  <CreatedResult dao={deploy.dao} />
+                ) : null}
+                {deploy.status === "failed" && pendingPath === "demo" ? (
+                  <DeployFailureCard failure={deploy.failure} />
+                ) : null}
+              </CardContent>
+            </Card>
+          )}
           <Section
             title="Signature floor — M of N"
             why="Every spend needs at least M of the N configured operators. The operator set is a governed setting, so the DAO can rotate operators later."
@@ -306,6 +370,7 @@ export function CreateDao() {
                   value={threshold}
                   onChange={(e) => setThreshold(e.target.value)}
                   aria-invalid={!thresholdValid}
+                  placeholder="3"
                 />
               </div>
               <p className="pb-2 text-sm text-muted-foreground">
@@ -325,6 +390,7 @@ export function CreateDao() {
                 value={operators}
                 onChange={(e) => setOperators(e.target.value)}
                 rows={5}
+                placeholder="One payment key hash per line — leave empty for the demo default"
               />
             </div>
           </Section>
@@ -340,6 +406,7 @@ export function CreateDao() {
                 value={recipients}
                 onChange={(e) => setRecipients(e.target.value)}
                 rows={3}
+                placeholder="One script or key credential per line — leave empty for the demo default"
               />
               <p className="text-xs text-muted-foreground">
                 {recipientList.length}{" "}
@@ -359,6 +426,7 @@ export function CreateDao() {
                 inputMode="numeric"
                 value={adaCap}
                 onChange={(e) => setAdaCap(e.target.value)}
+                placeholder="50000000000 (lovelace)"
               />
             </div>
 
@@ -379,6 +447,7 @@ export function CreateDao() {
                             prev.map((r, j) => (j === i ? { ...r, asset: e.target.value } : r)),
                           )
                         }
+                        placeholder="policy id + asset name, hex"
                       />
                     </div>
                     <div className="flex w-40 flex-col gap-1.5">
@@ -392,6 +461,7 @@ export function CreateDao() {
                             prev.map((r, j) => (j === i ? { ...r, cap: e.target.value } : r)),
                           )
                         }
+                        placeholder="per-epoch cap, in this asset's units"
                       />
                     </div>
                     <Button
@@ -428,12 +498,13 @@ export function CreateDao() {
             <div className="flex flex-wrap items-end gap-4">
               <div className="flex w-40 flex-col gap-1.5">
                 <Label htmlFor="feeRate">Rate (bps)</Label>
-                <Input
-                  id="feeRate"
-                  inputMode="numeric"
-                  value={feeRate}
-                  onChange={(e) => setFeeRate(e.target.value)}
-                />
+              <Input
+                id="feeRate"
+                inputMode="numeric"
+                value={feeRate}
+                onChange={(e) => setFeeRate(e.target.value)}
+                placeholder="200"
+              />
               </div>
               <p className="pb-2 text-sm text-muted-foreground">
                 = <span className="tabular-nums text-foreground">
@@ -448,6 +519,7 @@ export function CreateDao() {
                 id="beneficiary"
                 value={beneficiary}
                 onChange={(e) => setBeneficiary(e.target.value)}
+                placeholder="a payment key hash or script hash"
               />
             </div>
           </Section>
@@ -464,6 +536,7 @@ export function CreateDao() {
                   inputMode="numeric"
                   value={applyDelay}
                   onChange={(e) => setApplyDelay(e.target.value)}
+                  placeholder="60"
                 />
               </div>
               <div className="flex w-40 flex-col gap-1.5">
@@ -488,20 +561,26 @@ export function CreateDao() {
           <div className="flex flex-col gap-4">
             {!numbersValid ? (
               <p className="text-sm text-rose-700">
-                Every numeric field — the caps, the fee rate and the delay — has to be a number before
-                this can be submitted.
+                Every field you filled in — a cap, the fee rate and the delay — has to be a number.
+              </p>
+            ) : null}
+            {!assetsValid ? (
+              <p className="text-sm text-rose-700">
+                An asset row needs both a unit and a per-epoch cap; a row you leave empty is ignored.
               </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-3">
               <Button
-                onClick={() => void submit()}
+                onClick={() => void send("form", buildParams())}
                 disabled={!canSubmit || deploy.status === "pending" || serviceMissing}
                 title={
                   serviceMissing ? "creating a DAO needs the local deployment service" : undefined
                 }
               >
-                {deploy.status === "pending" ? <Loader2 className="animate-spin" /> : null}
-                {deploy.status === "pending"
+                {deploy.status === "pending" && pendingPath === "form" ? (
+                  <Loader2 className="animate-spin" />
+                ) : null}
+                {deploy.status === "pending" && pendingPath === "form"
                   ? "Deploying…"
                   : serviceMissing
                     ? "Deploy — needs the local service"
@@ -516,8 +595,12 @@ export function CreateDao() {
                 </p>
               ) : null}
             </div>
-            {deploy.status === "created" ? <CreatedResult dao={deploy.dao} /> : null}
-            {deploy.status === "failed" ? <DeployFailureCard failure={deploy.failure} /> : null}
+            {deploy.status === "created" && pendingPath !== "demo" ? (
+              <CreatedResult dao={deploy.dao} />
+            ) : null}
+            {deploy.status === "failed" && pendingPath !== "demo" ? (
+              <DeployFailureCard failure={deploy.failure} />
+            ) : null}
           </div>
         </div>
 

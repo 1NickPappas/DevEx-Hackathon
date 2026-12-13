@@ -21,6 +21,7 @@ import { Progress } from "@/components/ui/progress";
 import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { DaoHeader } from "@/components/dao-header";
+import { TreasuryActions } from "@/components/treasury-actions";
 import { CHAIN_URL } from "@/lib/chain";
 import { useDaoDirectory } from "@/lib/dao-directory";
 import type { ChainDao } from "@/lib/dao-read";
@@ -922,6 +923,7 @@ function ChainDaoDetail({ dao }: { dao: ChainDao }) {
   return (
     <Shell header={<ChainHeader dao={dao} />}>
       <div className="flex flex-col gap-6">
+        <TreasuryActions daoId={dao.id} />
         <DaoBody dao={dao} boundsCard={<ChainTreasury dao={dao} />} controlRoom={false} />
         <LedgerVerdicts dao={dao} />
       </div>

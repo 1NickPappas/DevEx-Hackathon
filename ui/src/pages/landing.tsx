@@ -116,7 +116,7 @@ function LandingHeader() {
           <Link to="/docs" className="font-medium text-foreground underline underline-offset-4">
             Read the guide
           </Link>{" "}
-          — nine short pages, plain words.
+          — ten short pages, plain words.
         </p>
       </div>
     </header>

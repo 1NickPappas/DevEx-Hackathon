@@ -1,0 +1,99 @@
+# Walkthrough: a working treasury in five steps
+
+## What this is
+
+The shortest path from nothing to a treasury you can watch. You create a small
+treasury on a test network, put money in it, vote on something, stake it, and see
+the treasury's own page change as each step lands.
+
+You do not need a wallet. The deployment service holds the keys and signs every
+transaction for you, and the site says which network it is acting on. That is
+fine here because the money is test-network money — worth nothing, and the right
+thing to experiment with.
+
+Five steps, about two minutes of clicking and tens of seconds of waiting per
+step. Test-network money only: see **What can go wrong** at the end.
+
+## Step 1 — Create a DAO (one click)
+
+Open **Create a DAO** and press **Deploy with demo defaults**. You do not fill
+anything in: the service supplies a complete, working set of parameters.
+
+**What will happen:** the service builds and submits one transaction per instance
+and returns the treasury's own record.
+
+**How long:** tens of seconds — roughly one block per transaction.
+
+**Look at afterwards:** the success card names the treasury's id, the transaction
+id and every address it deployed to, and a link opens the treasury's own page.
+
+## Step 2 — Send money to its treasury
+
+On the treasury's page, press **Fund**.
+
+**What will happen:** the service builds a deposit into that treasury, carrying
+the datum the treasury's own validator requires, and submits it.
+
+**How long:** about twenty seconds — one block.
+
+**Look at afterwards:** the panel reports the transaction id (linked to a block
+explorer) and the amount deposited. The treasury's balance goes up once the
+transaction is included.
+
+## Step 3 — Propose something
+
+Press **Propose — adopt a SundaeSwap pool**. This is the worked example: the poll
+asks the treasury's members to adopt a SundaeSwap pool as a place its money may
+go.
+
+**What will happen:** the service opens the proposal, runs the vote, tallies it
+and closes the round — the whole poll, start to finish, in one request.
+
+**How long:** tens of seconds for the round's transactions.
+
+**Look at afterwards:** the panel reports the round's status and, when the poll
+decided one, the winner. The treasury's page lists the proposal once the round
+has closed.
+
+## Step 4 — Stake the treasury's ADA
+
+Press **Stake & delegate**.
+
+**What will happen:** the service registers the treasury's own stake credential
+and delegates it to a stake pool, through the rules the treasury was deployed
+with. The treasury keeps its money; only the stake is delegated.
+
+**How long:** about twenty seconds — one transaction for registration and
+delegation.
+
+**Look at afterwards:** the panel names the treasury's stake address and the pool
+it was delegated to. The treasury's page shows its staking status change from
+unspecified to delegated.
+
+## Step 5 — Watch the treasury change
+
+Open the treasury's own page again — the success card links to it, and the same
+DAO in the list leads there too.
+
+**What will happen:** the page re-reads the treasury's account on the network, so
+its balance, staking status and list of proposals now include the steps you ran.
+
+**How long:** the read takes a moment; allow about twenty seconds after a step for
+its transaction to be in a block.
+
+**Look at afterwards:** the balance after Step 2, the proposal after Step 3, the
+staking status after Step 4. Each number is the chain's, not this page's.
+
+## What can go wrong
+
+- **Test-network funds only.** Every transaction here spends preprod test ADA —
+  free, and worth nothing. Never run this walkthrough with real money.
+- **Each transaction takes about twenty seconds on preprod.** That is one block (a
+  local devnet is faster). The buttons wait for the service to answer and show
+  nothing until it does.
+- **The service holds the keys.** Nothing is signed in your browser, so no wallet
+  is needed — and you are trusting the service to sign honestly. That is
+  acceptable here exactly because the money is not real.
+- **A step may not be running yet.** If a button answers "this deployment does
+  not run that step yet", that route is not implemented on the service you are
+  pointed at, and the treasury is unchanged.
