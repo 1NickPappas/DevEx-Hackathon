@@ -38,7 +38,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { devnetReachable, INDEXER_URL } from "../helpers/devnet.js";
-import { counts, type Report } from "../../scripts/lib/checks.js";
+import {
+  counts,
+  type Report
+} from "../../src/flows/checks.js";
 import { runAssemble } from "../../scripts/treasury/assemble.js";
 import { runGovern } from "../../scripts/treasury/govern.js";
 import { runVenueFunding } from "../../scripts/venue/funding.js";

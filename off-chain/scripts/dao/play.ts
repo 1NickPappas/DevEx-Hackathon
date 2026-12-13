@@ -32,18 +32,23 @@ import {
 import { resolveScriptHash } from "@meshsdk/core";
 
 import {
+  makeProvider,
+  STORE_URL,
+  signAndSubmit
+} from "../lib/devnet.js";
+import {
   buildWith,
   fundedAccount,
-  makeProvider,
   NETWORK_ID,
   newTxBuilder,
-  STORE_URL,
   scriptOutputOf,
-  signAndSubmit,
   spendableUtxos,
-  waitForTx,
-} from "../lib/devnet.js";
-import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
+  waitForTx
+} from "../../src/flows/chain.js";
+import {
+  ALWAYS_TRUE,
+  mintTestToken
+} from "../../src/flows/fixtures.js";
 
 /** hex("stake") — the DAO's staked token name (minted by the fixture policy). */
 const STAKE_TOKEN_NAME = "7374616b65";
@@ -113,7 +118,7 @@ async function main(): Promise<void> {
   // 4. Launch the settings UTxO carrying the DaoSettings datum. Custom launch
   //    (not the library's buildLaunchTx) so the output carries enough ada for
   //    the large inline datum.
-  const adminCol = (await admin.wallet.getCollateral())[0];
+  const adminCol = (await admin.wallet.getCollateral!())[0];
   const launchTx = await newTxBuilder(provider)
     .mintPlutusScriptV3()
     .mint("1", settingsPolicy, SETTINGS_TOKEN_NAME)

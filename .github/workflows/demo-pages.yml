@@ -19,6 +19,9 @@ on:
     branches: [main]
     paths:
       - "ui/**"
+      # The wallet-driven walkthrough imports the flows and the bundled blueprint
+      # from `off-chain/src/`, so a change there changes the published bundle.
+      - "off-chain/src/**"
       - "on-chain/**"
       - ".github/workflows/demo-pages.yml"
   workflow_dispatch:

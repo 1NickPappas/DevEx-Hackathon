@@ -1,13 +1,20 @@
 /**
- * The three walkthrough steps a deployed treasury can take, as buttons.
+ * The three walkthrough steps a deployed treasury can take, driven by the
+ * **local deployment service**.
  *
- * Each one asks the deployment service to build and submit real transactions for
- * *this* treasury — funding it, running a poll round, registering and delegating
- * its stake credential — so nothing here is signed by the browser and no wallet
- * is needed. What is shown afterwards is only what the response confirmed: the
- * tx ids it returned, linked to preprod's explorer, or the service's own error.
- * A 404 is not a failure of the request: it says this deployment does not run
- * that step yet, and the panel says exactly that.
+ * This panel is a *local-devnet* driver, and it is opt-in: it renders nothing
+ * unless `VITE_DEPLOY_URL` was set explicitly at build time
+ * (`DEPLOY_CONFIGURED`). The published site sets nothing, so it never points at
+ * the visitor's own machine — it renders the wallet-driven panel
+ * (`wallet-actions.tsx`) instead, where every step is built and signed by the
+ * visitor's own wallet.
+ *
+ * Each button asks the service to build and submit real transactions for *this*
+ * treasury — funding it, running a poll round, registering and delegating its
+ * stake credential. What is shown afterwards is only what the response
+ * confirmed: the tx ids it returned, linked to preprod's explorer, or the
+ * service's own error. A 404 is not a failure of the request: it says this
+ * deployment does not run that step yet, and the panel says exactly that.
  */
 import { useEffect, useState } from "react";
 import { AlertTriangle, CircleCheck, Coins, ExternalLink, Landmark, Loader2, Vote } from "lucide-react";
@@ -15,7 +22,9 @@ import { AlertTriangle, CircleCheck, Coins, ExternalLink, Landmark, Loader2, Vot
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { PREPROD_EXPLORER } from "@/lib/chain";
 import {
+  DEPLOY_CONFIGURED,
   DEPLOY_URL,
   describeService,
   delegateDao,
@@ -23,9 +32,6 @@ import {
   proposeDao,
   type DeployFailure,
 } from "@/lib/deploy-service";
-
-/** Where a tx id the service returned can be looked at. */
-export const PREPROD_EXPLORER = "https://preprod.cardanoscan.io/transaction/";
 
 type Step = "fund" | "propose" | "delegate";
 
@@ -178,11 +184,16 @@ function StepOutcome({ outcome }: { outcome: Outcome }) {
 }
 
 /**
- * The walkthrough's three steps for one deployment. It reads the network from the
- * service (`GET /api/network`) so the copy names the chain, and says plainly that
- * these transactions spend testnet funds.
+ * The walkthrough's three steps for one deployment, driven by the local service.
+ * It reads the network from the service (`GET /api/network`) so the copy names
+ * the chain, and says plainly that these transactions spend testnet funds and
+ * that the service — not this browser — holds the keys.
+ *
+ * Renders nothing at all when `VITE_DEPLOY_URL` was not set: the published site
+ * has no service, so this panel is not part of it.
  */
 export function TreasuryActions({ daoId }: { daoId: string }) {
+  if (!DEPLOY_CONFIGURED) return null;
   const [outcomes, setOutcomes] = useState<Record<Step, Outcome>>(idleOutcomes);
   const [busy, setBusy] = useState<Step | null>(null);
   const [network, setNetwork] = useState<{ network: string; onDevnet: boolean } | undefined>(undefined);
@@ -227,14 +238,16 @@ export function TreasuryActions({ daoId }: { daoId: string }) {
             </Badge>
           ) : null}
           <Badge variant="outline" className="font-normal">
-            signed by the service — no wallet needed
+            local devnet only — the service holds the keys
           </Badge>
         </div>
         <p className="max-w-3xl text-sm text-muted-foreground">
-          Each button asks the deployment service at{" "}
+          Each button asks the local deployment service at{" "}
           <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and submit real
-          transactions for this treasury. These are the walkthrough's steps — fund it, propose
-          something, stake and delegate it — and each one spends testnet funds, not real money.
+          transactions for this treasury. This panel exists only in a build that opted into that
+          service (<span className="font-mono text-xs">VITE_DEPLOY_URL</span>), and it spends testnet
+          funds, not real money. On the published site the same steps are driven by the visitor's own
+          wallet instead.
         </p>
         {networkRead && network === undefined ? (
           <p className="max-w-3xl text-xs text-amber-900">

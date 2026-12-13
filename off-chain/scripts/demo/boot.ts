@@ -43,7 +43,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   type Asset,
-  type Data,
   MeshWallet,
   deserializeAddress,
   type PartsInput,
@@ -65,9 +64,21 @@ import {
   decodeTreasurySettings,
   decodeWalletSpenders,
   type SettingsDatumValue,
-  toMeshData,
-} from "../lib/chain-recover.js";
-import { fundStakeToken, openProposalRound, proposalTimings } from "../lib/dao-round.js";
+  toMeshData
+} from "../../src/flows/chain-recover.js";
+import {
+  fundStakeToken,
+  openProposalRound,
+  proposalTimings
+} from "../../src/flows/dao-round.js";
+import {
+  devnetFunder,
+  makeProvider,
+  NETWORK_NAME,
+  ON_DEVNET,
+  STORE_URL_DISPLAY,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
@@ -75,18 +86,12 @@ import {
   confirmedUtxo,
   describeError,
   devnetEpochMs,
-  devnetFunder,
   devnetSlotConfig,
   landTx,
-  makeProvider,
   NETWORK_ID,
-  NETWORK_NAME,
   newTxBuilder,
-  ON_DEVNET,
-  spendableUtxos,
-  STORE_URL_DISPLAY,
-  type YaciProvider,
-} from "../lib/devnet.js";
+  spendableUtxos
+} from "../../src/flows/chain.js";
 import {
   adoptTreasury,
   type Bound,
@@ -104,10 +109,17 @@ import {
   WALLET_TOKEN_NAME,
   walletDatumFor,
   walletStateOf,
-  type WalletState,
-} from "../lib/deploy.js";
-import { type DirectoryEntry, entriesAtIndex, indexAddress } from "../lib/entry.js";
-import { ALWAYS_TRUE, mintTestTokenParts } from "../lib/fixtures.js";
+  type WalletState
+} from "../../src/flows/deploy.js";
+import {
+  type DirectoryEntry,
+  entriesAtIndex,
+  indexAddress
+} from "../../src/flows/entry.js";
+import {
+  ALWAYS_TRUE,
+  mintTestTokenParts
+} from "../../src/flows/fixtures.js";
 import { ENV_PATH, recordPrefix, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
 import {
   payerAddresses,
@@ -655,7 +667,7 @@ async function main(): Promise<void> {
   // a resume on a nearly-swept wallet from being refused for money it will never
   // spend. `interval` is read once and handed to both, so the bounds the probe
   // rebuilds are the bounds the deployment will publish.
-  const interval = await devnetEpochMs();
+  const interval = await devnetEpochMs(provider);
   const adoptOptions = {
     provider,
     funder,
@@ -983,7 +995,7 @@ async function main(): Promise<void> {
     async () => {
       const state = await walletStateNow();
       if (state.ada === 0n) return false;
-      if (state.period >= (await chainNowMs())) return true;
+      if (state.period >= (await chainNowMs(provider))) return true;
       // A later cap period resets the accumulator, but a treasury already spent
       // down to its mint coin cannot fund another move: the demo's epoch still
       // reads partly spent, and re-running the move would only go negative.
@@ -1032,8 +1044,8 @@ async function main(): Promise<void> {
       const walletUtxo = await walletUtxoNow();
 
       const { validFrom, validUntil } = capPeriodWindow(
-        await devnetSlotConfig(),
-        await chainNowMs(),
+        await devnetSlotConfig(provider),
+        await chainNowMs(provider),
         flagship.interval,
       );
       const payout: Asset[] = [{ unit: "lovelace", quantity: REBALANCE.toString() }];
@@ -1128,7 +1140,7 @@ async function main(): Promise<void> {
                 { kind: "key", hash: flagshipDao.feeBeneficiary },
                 Math.max(0, terms.rateBps - 50),
               ),
-              validFrom: await chainNowMs(),
+              validFrom: await chainNowMs(provider),
               // The deployment set `propose_auth` to the funder's own key.
               proposeAuth: { kind: "key", hash: funder.keyHash },
               applyDelay: terms.applyDelayMs,

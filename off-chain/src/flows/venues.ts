@@ -26,7 +26,9 @@
 
 import { resolveScriptHash, type IFetcher, type UTxO } from "@meshsdk/core";
 
-import { scriptRefCode } from "../lib/chain-recover.js";
+import {
+  scriptRefCode
+} from "./chain-recover.js";
 
 /** One venue on one network, as the deployment config needs it. */
 export interface VenueProfile {
@@ -68,6 +70,19 @@ export const MINISWAP_V2_PREPROD: VenueProfile = {
  * "venue"` poll adopts.
  */
 export const VENUES: readonly VenueProfile[] = [MINISWAP_V2_PREPROD];
+
+/**
+ * The venue a *client* named: an id we know, or the repo's default.
+ *
+ * A UI label ("SundaeSwap") names the worked example rather than a profile id,
+ * so an unknown name is the default profile - the one a poll that named no venue
+ * adopts - rather than a refusal.
+ */
+export function venueProfileOf(name: unknown): VenueProfile {
+  const wanted = typeof name === "string" ? name.trim().toLowerCase() : "";
+  const named = VENUES.find((venue) => venue.id.toLowerCase() === wanted);
+  return named ?? VENUES[0]!;
+}
 
 /** The venue a deployment named, refused when it is not one we know. */
 export function venueProfile(id: string): VenueProfile {

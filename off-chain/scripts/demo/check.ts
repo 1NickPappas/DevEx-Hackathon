@@ -25,9 +25,13 @@ import {
   NETWORK_NAME,
   ON_DEVNET,
   STORE_URL_DISPLAY,
-  type YaciProvider,
+  type YaciProvider
 } from "../lib/devnet.js";
-import { entriesAtIndex, indexAddress, treasuryAddressOf } from "../lib/entry.js";
+import {
+  entriesAtIndex,
+  indexAddress,
+  treasuryAddressOf
+} from "../../src/flows/entry.js";
 import { readEnv, recordFor, recordPrefix } from "../lib/treasury-env.js";
 
 const HASH_28 = /^[0-9a-f]{56}$/;
@@ -178,7 +182,7 @@ async function main(): Promise<void> {
 
     // One extra read per DAO, sequential: the treasury's address, from the
     // entry's `treasury` hash (the NFT's policy) and the NFT's name.
-    const resolved = await treasuryAddressOf(datum.treasury);
+    const resolved = await treasuryAddressOf(provider, datum.treasury);
     record(
       resolved !== null && resolved === want.wallet,
       `${want.label}: the recorded treasury address is the one holding the NFT`,

@@ -70,22 +70,32 @@ import {
   smartWalletScript,
   walletConfigToData,
 } from "@contracts-library/meshjs";
-import { ALWAYS_TRUE } from "../lib/fixtures.js";
+import {
+  ALWAYS_TRUE
+} from "../../src/flows/fixtures.js";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  makeProvider,
+  type YaciProvider,
+  devnetFunder
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
   fundedAccount,
   landTx,
-  makeProvider,
   NETWORK_ID,
   newTxBuilder,
   scriptOutputOf,
-  spendableUtxos,
-  type YaciProvider,
-  devnetFunder,
-} from "../lib/devnet.js";
+  spendableUtxos
+} from "../../src/flows/chain.js";
 import {
   DEPLOY_SEED_COUNT,
   DEPLOY_SEED_MIN_LOVELACE,
@@ -93,9 +103,14 @@ import {
   outRefKey,
   validatorCode,
   WALLET_TOKEN_NAME,
-  type DaoConfig,
-} from "../lib/deploy.js";
-import { daoStackParts, keyCred, scriptCred, useValidator } from "../lib/dao-round.js";
+  type DaoConfig
+} from "../../src/flows/deploy.js";
+import {
+  daoStackParts,
+  keyCred,
+  scriptCred,
+  useValidator
+} from "../../src/flows/dao-round.js";
 
 // ------------------------------------------------------------------ constants
 
@@ -562,7 +577,7 @@ export async function runVenue(): Promise<Report> {
     checks.scenario("the registry entry the deployment carries from its first block");
     const seeds = await plannedSeeds(provider, funder, log);
     const plan = plannedCustody({ funder, config, seeds, venues });
-    const treasury = await deployTreasury(config, { funder, registry: plan.registry, log });
+    const treasury = await deployTreasury(config, { provider, funder, registry: plan.registry, log });
     if (
       treasury.walletHash !== plan.walletHash ||
       treasury.registry.policy !== plan.registryPolicy

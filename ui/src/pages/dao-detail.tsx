@@ -22,6 +22,7 @@ import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { DaoHeader } from "@/components/dao-header";
 import { TreasuryActions } from "@/components/treasury-actions";
+import { WalletActions } from "@/components/wallet-actions";
 import { CHAIN_URL } from "@/lib/chain";
 import { useDaoDirectory } from "@/lib/dao-directory";
 import type { ChainDao } from "@/lib/dao-read";
@@ -29,7 +30,7 @@ import { preferredCip30Wallet, truncateAddress } from "@/lib/devnet";
 import { demoKeysConfigured, submitRebalance, type SubmitOutcome } from "@/lib/submit";
 import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
 import { signWithCip30Wallet, walletMessage } from "@/lib/wallet-sign";
-import { DEPLOY_URL } from "@/lib/deploy-service";
+import { DEPLOY_CONFIGURED, DEPLOY_URL } from "@/lib/deploy-service";
 import type { SpendCase } from "@/lib/spend";
 import { runCase, signAndAsk, type CaseOutcome } from "@/lib/spend-context";
 import { CreatedDaoDetail } from "@/pages/created-dao";
@@ -375,8 +376,9 @@ function NotFound({ note, directoryRead }: { note?: ReactNode; directoryRead: bo
       <div className="flex max-w-xl flex-col gap-4">
         <p className="text-sm text-muted-foreground">
           No DAO answers to this id: not one this site ships
-          {directoryRead ? ", not one the chain's directory holds" : ""}, and not one the
-          deployment service reports. Pick one from the list, or create a new configuration.
+          {directoryRead ? ", not one the chain's directory holds" : ""}
+          {DEPLOY_CONFIGURED ? ", and not one the deployment service reports" : ""}. Pick one from
+          the list, or create a new configuration.
         </p>
         {note}
         <Link to="/" className="flex items-center gap-1.5 text-sm font-medium hover:underline">
@@ -923,6 +925,10 @@ function ChainDaoDetail({ dao }: { dao: ChainDao }) {
   return (
     <Shell header={<ChainHeader dao={dao} />}>
       <div className="flex flex-col gap-6">
+        {/* The published path: every step built and signed by the visitor's own
+            wallet. The service-backed panel below renders only in a build that
+            opted into the local service. */}
+        {dao.address.length > 0 ? <WalletActions handle={{ address: dao.address }} /> : null}
         <TreasuryActions daoId={dao.id} />
         <DaoBody dao={dao} boundsCard={<ChainTreasury dao={dao} />} controlRoom={false} />
         <LedgerVerdicts dao={dao} />
@@ -973,10 +979,16 @@ export function DaoDetail() {
       <DirectoryLookup
         id={id}
         where={
-          <>
-            in the chain's directory at <span className="font-mono text-xs">{CHAIN_URL}</span>, and in
-            the deployment service's at <span className="font-mono text-xs">{DEPLOY_URL}</span>
-          </>
+          DEPLOY_CONFIGURED ? (
+            <>
+              in the chain's directory at <span className="font-mono text-xs">{CHAIN_URL}</span>, and
+              in the deployment service's at <span className="font-mono text-xs">{DEPLOY_URL}</span>
+            </>
+          ) : (
+            <>
+              in the chain's directory at <span className="font-mono text-xs">{CHAIN_URL}</span>
+            </>
+          )
         }
       />
     );
@@ -994,6 +1006,17 @@ export function DaoDetail() {
   if (directory.state.status === "ready") {
     const created = directory.state.daos.find((d) => d.id === id);
     if (created) return <CreatedDaoDetail dao={created} />;
+    return (
+      <NotFound
+        directoryRead={directory.chain.status === "ready"}
+        note={<p className="text-sm text-amber-900">{chainNote}</p>}
+      />
+    );
+  }
+
+  // No service is part of this build: the only sources are the chain's directory
+  // and the mock, and the note says which of those failed to hold this id.
+  if (directory.state.status === "not-configured") {
     return (
       <NotFound
         directoryRead={directory.chain.status === "ready"}

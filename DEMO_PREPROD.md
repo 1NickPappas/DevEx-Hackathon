@@ -449,16 +449,18 @@ What is done is marked done, and the acceptance is what "done" meant.
 
 Two paths, and the first is the one to hand a judge.
 
-**The walkthrough** (`Docs -> Walkthrough`, and the panel on any treasury this
-deployment created): five steps, no wallet, the deployment service signing every
-transaction. Create a treasury with the demo defaults (1-of-1 operators, a 60 s
-apply delay, 60 s poll phases), fund it, put the venue proposal to a poll that
-closes and applies a governed change, register and delegate the treasury's own
-stake credential, then watch the treasury's page change as each lands. It is
-real preprod: every step is a transaction on a public testnet, and the page
-links each one. Measured on this deployment: creation **4m52s**, a deposit
-**42s**, a poll round and the delegation **minutes each** (three 60-second
-phases plus a transaction per step).
+**The walkthrough** (`Docs -> Walkthrough`, and the panel on any treasury): the
+visitor connects their own wallet, and every step is built and signed **in the
+browser** - nothing of ours runs, and nothing of ours pays. Create a treasury
+with the demo defaults (1-of-1 operators, a 60 s apply delay, 60 s poll phases),
+fund it, put the venue proposal to a poll that closes and applies a governed
+change, register and delegate the treasury's own stake credential, then watch
+the treasury's page change as each lands. It is real preprod: every step is a
+transaction on a public testnet, paid by the visitor's wallet, and the page
+links each one. What a visitor needs is testnet ADA - a creation parks
+reference-script UTxOs (**~450 tADA**, mostly recoverable), a deposit is a few
+tADA, and a poll or a delegation costs fees. The deployment service is a
+**local-devnet-only** tool: the published build never points at one.
 
 **The guardrail panel**, below - the money shot, because it puts the ledger's own
 refusals on screen. The plan for it:

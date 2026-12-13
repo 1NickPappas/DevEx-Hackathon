@@ -36,12 +36,12 @@ import {
 
 import { scriptByHash, scriptRefCode } from "./chain-recover.js";
 import {
-  buildWith,
-  landTx,
   type Account,
+  buildWith,
+  type ChainProvider,
+  landTx,
   spendableUtxos,
-  type YaciProvider,
-} from "./devnet.js";
+} from "./chain.js";
 import { WALLET_TOKEN_NAME } from "./deploy.js";
 
 /**
@@ -114,6 +114,7 @@ function meshJsData(value: unknown): Data {
  * store's hash-to-code route when it does not (Blockfrost).
  */
 async function walletScriptOf(
+  provider: ChainProvider,
   utxos: readonly UTxO[],
   walletScriptHash: string,
 ): Promise<PlutusScript> {
@@ -127,7 +128,7 @@ async function walletScriptOf(
       // *hash* here): ask the store for the code by hash instead.
     }
   }
-  return await scriptByHash(walletScriptHash);
+  return await scriptByHash(provider, walletScriptHash);
 }
 
 /** What a deposit spends and what it pays back, before anything is built. */
@@ -149,14 +150,14 @@ export interface DepositPlan {
  * returns the parts. Nothing is built or submitted.
  */
 export async function depositParts(
-  provider: YaciProvider,
+  provider: ChainProvider,
   walletAddress: string,
   amount: bigint,
 ): Promise<DepositPlan> {
   const { scriptHash: walletScriptHash } = deserializeAddress(walletAddress);
   const walletUtxos = await provider.fetchAddressUTxOs(walletAddress);
   const walletUtxo = walletStateUtxo(walletUtxos, walletScriptHash);
-  const walletScript = await walletScriptOf(walletUtxos, walletScriptHash);
+  const walletScript = await walletScriptOf(provider, walletUtxos, walletScriptHash);
 
   // The wallet's own value plus the deposit: same address, same datum -
   // repeated as the chain holds it, so nothing depends on the deployment's
@@ -198,7 +199,7 @@ export async function depositParts(
  * signed by `payer`, and wait for the chain to show it. Returns the tx hash.
  */
 export async function depositInto(p: {
-  provider: YaciProvider;
+  provider: ChainProvider;
   payer: Account;
   walletAddress: string;
   amount: bigint;

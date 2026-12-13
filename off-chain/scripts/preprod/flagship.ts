@@ -17,7 +17,11 @@
 import { feeCapScript } from "@contracts-library/meshjs";
 import { stringToHex } from "@meshsdk/core";
 
-import type { Bound, BoundContext, DaoConfig } from "../lib/deploy.js";
+import {
+  type Bound,
+  type BoundContext,
+  type DaoConfig
+} from "../../src/flows/deploy.js";
 
 export const ADA = 1_000_000n;
 

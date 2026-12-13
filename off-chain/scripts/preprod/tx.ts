@@ -36,16 +36,18 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { deserializeAddress } from "@meshsdk/core";
 import {
-  describeError,
   devnetFunder,
   makeProvider,
   NETWORK_NAME,
-  newTxBuilder,
   ON_DEVNET,
-  signAndSubmit,
-  spendableUtxos,
-  waitForTx,
+  signAndSubmit
 } from "../lib/devnet.js";
+import {
+  describeError,
+  newTxBuilder,
+  spendableUtxos,
+  waitForTx
+} from "../../src/flows/chain.js";
 
 /** Lovelace moved: 1 ADA by default. A real spend on the wallet's own money. */
 function amountFromArgv(argv: readonly string[]): bigint {

@@ -87,8 +87,8 @@ import {
   counts,
   describeError,
   printReport,
-  type Report,
-} from "../lib/checks.js";
+  type Report
+} from "../../src/flows/checks.js";
 import {
   delegationCertificate,
   delegationEffect,
@@ -100,26 +100,28 @@ import {
   runPollRound,
   stakeRegistrationPart,
   treasuryStakeScript,
-  zeroWithdrawal,
-} from "../lib/dao-round.js";
+  zeroWithdrawal
+} from "../../src/flows/dao-round.js";
 import {
   attributeRefusal,
   firstLine,
-  type RefusalExpectation,
-} from "../lib/refusal.js";
+  type RefusalExpectation
+} from "../../src/flows/refusal.js";
+import {
+  makeProvider,
+  signAndSubmit,
+  STORE_URL,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
   fundedAccount,
-  makeProvider,
   NETWORK_ID,
   scriptOutputOf,
-  signAndSubmit,
   spendableUtxos,
-  STORE_URL,
-  waitForTx,
-  type YaciProvider,
-} from "../lib/devnet.js";
+  waitForTx
+} from "../../src/flows/chain.js";
 
 /** The wallet's identifying NFT name - the same one `assemble.ts` mints. */
 const WALLET_TOKEN_NAME = stringToHex("treasury");

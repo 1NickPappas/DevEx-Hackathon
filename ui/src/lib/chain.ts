@@ -32,9 +32,27 @@ export const CHAIN_URL: string = (CONFIGURED_URL ?? "http://localhost:8080/api/v
   "",
 );
 
-/** The Blockfrost `project_id`, when reads go to a keyed port (preprod). */
+/**
+ * The Blockfrost `project_id`, when reads go to a keyed port (preprod). Exported
+ * because the write path (`chain-context.ts`) has to hand the same key to a
+ * MeshJS provider, and the two must never drift.
+ */
 const RAW_KEY: unknown = import.meta.env.VITE_BLOCKFROST_KEY;
-const CHAIN_KEY: string = typeof RAW_KEY === "string" ? RAW_KEY : "";
+export const CHAIN_KEY: string = typeof RAW_KEY === "string" ? RAW_KEY : "";
+
+/**
+ * Whether the write path's chain is a local throwaway devnet: no Blockfrost port
+ * is configured, so `CHAIN_URL` is the devnet's own indexer. The flows pick a
+ * different default stake pool and a shorter confirmation budget there, so
+ * `chain-context.ts` states this on the provider rather than letting it assume a
+ * public network.
+ */
+export const CHAIN_IS_DEVNET: boolean =
+  typeof import.meta.env.VITE_BLOCKFROST_URL !== "string" ||
+  import.meta.env.VITE_BLOCKFROST_URL.length === 0;
+
+/** Where a tx id can be looked at on the chain these reads come from. */
+export const PREPROD_EXPLORER = "https://preprod.cardanoscan.io/transaction/";
 
 /** One Blockfrost UTxO, as `/addresses/{address}/utxos` returns it. */
 export type ChainUtxo = {

@@ -85,10 +85,8 @@ import {
   applyParamsToScript,
   certificate,
   customNetwork,
-  type Data,
   deserializeDatum,
   guard,
-  mConStr0,
   mint,
   type PartEntry,
   type PartsInput,
@@ -109,26 +107,34 @@ import {
   counts,
   describeError,
   printReport,
-  type Report,
-} from "../lib/checks.js";
-import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
-import { attributeRefusal, firstLine } from "../lib/refusal.js";
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  ALWAYS_TRUE,
+  mintTestToken
+} from "../../src/flows/fixtures.js";
+import {
+  attributeRefusal,
+  firstLine
+} from "../../src/flows/refusal.js";
+import {
+  makeProvider,
+  signAndSubmit,
+  STORE_URL,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
   chainNowMs,
   devnetSlotConfig,
   fundedAccount,
-  makeProvider,
   NETWORK_ID,
   newTxBuilder,
   scriptOutputOf,
-  signAndSubmit,
   spendableUtxos,
-  STORE_URL,
-  waitForTx,
-  type YaciProvider,
-} from "../lib/devnet.js";
+  waitForTx
+} from "../../src/flows/chain.js";
 
 // ------------------------------------------------------------------ constants
 
@@ -215,13 +221,13 @@ const sleep = (ms: number): Promise<void> => {
 };
 
 /** Poll until the devnet's chain time reaches `targetMs`. */
-async function waitUntilChainTimeMs(
+async function waitUntilChainTimeMs(provider: YaciProvider,
   targetMs: number,
   timeoutMs = 120_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if ((await chainNowMs()) >= targetMs) return;
+    if ((await chainNowMs(provider)) >= targetMs) return;
     await sleep(1_000);
   }
   throw new Error(`devnet did not reach time ${targetMs} within ${timeoutMs}ms`);
@@ -234,7 +240,7 @@ const asDate = (ms: number) => new Date(ms).toISOString();
 
 /** The low-level parts builder the devnet harness builds with. */
 async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
-  const slots = await devnetSlotConfig();
+  const slots = await devnetSlotConfig(provider);
   return new TxBuilder({
     network: customNetwork({
       networkId: NETWORK_ID,
@@ -454,7 +460,7 @@ export async function runCancel(): Promise<Report> {
       proposalValidator: proposalPolicy,
       voteValidator: votePolicy,
     };
-    const adminCol = (await admin.wallet.getCollateral())[0];
+    const adminCol = (await admin.wallet.getCollateral!())[0];
     const daoTx = await newTxBuilder(provider)
       .mintPlutusScriptV3()
       .mint("1", daoPolicy, SETTINGS_TOKEN_NAME)
@@ -546,7 +552,7 @@ export async function runCancel(): Promise<Report> {
     // 7. Create the poll. `start_time` is the create transaction's validity
     //    upper bound, which the ledger reports as a slot start - hence
     //    CREATE_WINDOW_MS being a whole number of slots.
-    const opValidFrom = await chainNowMs();
+    const opValidFrom = await chainNowMs(provider);
     const startTime = opValidFrom + CREATE_WINDOW_MS;
     const proposalTokenName = nftNameFromRef(ownerStake.input);
     const ownerInStake = stakeBalance(ownerStake);
@@ -595,7 +601,7 @@ export async function runCancel(): Promise<Report> {
         script: proposal,
         proposalUtxo,
         datum: draftDatum,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         continuationDatum: votingDatum,
       }),
     );
@@ -639,7 +645,7 @@ export async function runCancel(): Promise<Report> {
         proposalDatum: votingDatum,
         settingsUtxo: daoUtxo,
         voteDatum,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
       }),
     );
     const voteUtxo = await scriptOutputOf(provider, voteHash, voteAddr);
@@ -680,7 +686,7 @@ export async function runCancel(): Promise<Report> {
         proposalDatum: votingDatum,
         settingsUtxo: daoUtxo,
         voteDatum: earlyVoteDatum,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
       }),
     );
     const earlyVoteUtxo = await scriptOutputOf(
@@ -746,7 +752,7 @@ export async function runCancel(): Promise<Report> {
     //     used to forbid entirely. It spends the vote and burns its NFT, and it
     //     carries the poll as a reference input, so the guard can read the
     //     poll's timing and find `upper < voting_end - cancel_cutoff`.
-    const twinFrom = await chainNowMs();
+    const twinFrom = await chainNowMs(provider);
     await accepted(
       `cancel before the cutoff (upper ${asDate(twinUntil)}, ` +
         `${TWIN_MARGIN} ms before the cutoff opens)`,
@@ -774,8 +780,8 @@ export async function runCancel(): Promise<Report> {
     // 12. Inside the cutoff: the same shape, but a validity range that reaches
     //     `voting_end` - so the only rule left to refuse the cancel is the
     //     fork's own cutoff. Refused, and the refusal names our vote script.
-    await waitUntilChainTimeMs(votingEnd + PHASE_SLACK);
-    const insideFrom = await chainNowMs();
+    await waitUntilChainTimeMs(provider, votingEnd + PHASE_SLACK);
+    const insideFrom = await chainNowMs(provider);
     await refused(
       "the last-second cancel, inside the cutoff",
       "treasury_vote.Cancel -> upper < voting_end - cancel_cutoff",
@@ -811,7 +817,7 @@ export async function runCancel(): Promise<Report> {
         script: proposal,
         proposalUtxo: votingUtxo,
         datum: votingDatum,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         continuationDatum: tallyStageDatum,
       }),
     );
@@ -833,7 +839,7 @@ export async function runCancel(): Promise<Report> {
         proposalUtxo: tallyStageUtxo,
         settingsUtxo: daoUtxo,
         datum: tallyStageDatum,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         continuationDatum: countedDatum,
         voteScript: voteFork,
         votes: [{ voteUtxo, ownerAddress: voter.address }],
@@ -865,7 +871,7 @@ export async function runCancel(): Promise<Report> {
     //     declaration when the tally's strict winner is above `execute` and the
     //     effect is actually invoked - so an accepted close IS the poll closing
     //     with the tally the flow counted.
-    await waitUntilChainTimeMs(tallyEnd + PHASE_SLACK);
+    await waitUntilChainTimeMs(provider, tallyEnd + PHASE_SLACK);
     const closeHash = await accepted(
       "close poll (EndProposal{winner} + the effect's withdraw-0)",
       owner,
@@ -873,7 +879,7 @@ export async function runCancel(): Promise<Report> {
         script: proposal,
         proposalUtxo: talliedUtxo,
         datum: countedDatum,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         winnerEffect: { script: effect },
       }),
     );

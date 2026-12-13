@@ -8,6 +8,8 @@ interface ImportMetaEnv {
   readonly VITE_DEVNET_MNEMONIC?: string;
   // The deployment service (`src/lib/deploy-service.ts`) — the local service that
   // builds and submits a treasury. Its `just` recipe starts it on port 8787.
+  // Opt-in and local-devnet-only: unset, no request is made to it at all and the
+  // site runs the wallet-driven path instead.
   readonly VITE_DEPLOY_URL?: string;
 }
 

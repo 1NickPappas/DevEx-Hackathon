@@ -2,7 +2,9 @@ import { deserializeDatum, mConStr0, resolveDataHash, serializeData } from "@mes
 import { settingsDatumToData } from "@contracts-library/meshjs";
 import { describe, expect, it } from "vitest";
 
-import { toMeshData } from "../../scripts/lib/chain-recover.js";
+import {
+  toMeshData
+} from "../../src/flows/chain-recover.js";
 
 /**
  * `toMeshData` exists because MeshJS has two `Data` schemas and only one of them

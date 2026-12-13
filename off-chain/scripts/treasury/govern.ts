@@ -95,30 +95,38 @@ import { Crypto, deserializeTx } from "@meshsdk/core-cst";
 
 import { bundledBlueprint, findValidator } from "../../src/contract.js";
 import {
+  makeProvider,
+  signAndSubmit,
+  STORE_URL,
+  type YaciProvider
+} from "../lib/devnet.js";
+import {
   type Account,
   buildWith,
   chainNowMs,
   devnetSlotConfig,
   fundedAccount,
-  makeProvider,
   NETWORK_ID,
   newTxBuilder,
   scriptOutputOf,
-  signAndSubmit,
   spendableUtxos,
-  STORE_URL,
-  waitForTx,
-  type YaciProvider,
-} from "../lib/devnet.js";
+  waitForTx
+} from "../../src/flows/chain.js";
 import {
   Checks,
   counts,
   describeError,
   printReport,
-  type Report,
-} from "../lib/checks.js";
-import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
-import { attributeRefusal, firstLine } from "../lib/refusal.js";
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  ALWAYS_TRUE,
+  mintTestToken
+} from "../../src/flows/fixtures.js";
+import {
+  attributeRefusal,
+  firstLine
+} from "../../src/flows/refusal.js";
 
 // ------------------------------------------------------------------ constants
 
@@ -239,13 +247,13 @@ const sleep = (ms: number): Promise<void> => {
 };
 
 /** Poll until the devnet's chain time reaches `targetMs`. */
-async function waitUntilChainTimeMs(
+async function waitUntilChainTimeMs(provider: YaciProvider,
   targetMs: number,
   timeoutMs = 120_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if ((await chainNowMs()) >= targetMs) return;
+    if ((await chainNowMs(provider)) >= targetMs) return;
     await sleep(1_000);
   }
   throw new Error(`devnet did not reach time ${targetMs} within ${timeoutMs}ms`);
@@ -258,7 +266,7 @@ const asDate = (ms: number) => new Date(ms).toISOString();
 
 /** The low-level parts builder the devnet harness builds with. */
 async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
-  const slots = await devnetSlotConfig();
+  const slots = await devnetSlotConfig(provider);
   return new TxBuilder({
     network: customNetwork({
       networkId: NETWORK_ID,
@@ -529,7 +537,7 @@ export async function runGovern(): Promise<Report> {
     proposalValidator: proposalPolicy,
     voteValidator: votePolicy,
   };
-  const adminCol = (await admin.wallet.getCollateral())[0];
+  const adminCol = (await admin.wallet.getCollateral!())[0];
   const daoTx = await newTxBuilder(provider)
     .mintPlutusScriptV3()
     .mint("1", daoPolicy, SETTINGS_TOKEN_NAME)
@@ -682,7 +690,7 @@ export async function runGovern(): Promise<Report> {
         settingsUtxo: termsUtxo,
         datum: termsDatum,
         newValue: votedTerms,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         proposeAuth: { kind: "script", hash: effectHash },
         authorizer: {
           scriptCbor: effect.code,
@@ -706,7 +714,7 @@ export async function runGovern(): Promise<Report> {
         settingsUtxo: termsUtxo,
         datum: termsDatum,
         newValue: votedTerms,
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         proposeAuth: { kind: "script", hash: stakePolicy },
         authorizer: { scriptCbor: ALWAYS_TRUE.cbor, redeemer: mConStr0([]) },
         applyDelay: APPLY_DELAY,
@@ -731,7 +739,7 @@ export async function runGovern(): Promise<Report> {
         settingsUtxo: termsUtxo,
         datum: termsDatum,
         newValue: termsData(APPLY_DELAY, keyCred(admin), CEILING_FEE_BPS),
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         proposeAuth: keyCred(admin),
         applyDelay: APPLY_DELAY,
       }),
@@ -779,7 +787,7 @@ export async function runGovern(): Promise<Report> {
   // Create the poll. `start_time` is the create transaction's validity upper
   // bound, which the ledger reports as a slot start - hence CREATE_WINDOW_MS
   // being a whole number of slots.
-  const opValidFrom = await chainNowMs();
+  const opValidFrom = await chainNowMs(provider);
   const startTime = opValidFrom + CREATE_WINDOW_MS;
   const proposalTokenName = nftNameFromRef(ownerStake.input);
   const ownerInStake = stakeBalance(ownerStake);
@@ -827,7 +835,7 @@ export async function runGovern(): Promise<Report> {
       script: proposal,
       proposalUtxo,
       datum: draftDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
       continuationDatum: votingDatum,
     }),
   );
@@ -864,13 +872,13 @@ export async function runGovern(): Promise<Report> {
       proposalDatum: votingDatum,
       settingsUtxo: daoUtxo,
       voteDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
     }),
   );
   const voteUtxo = await scriptOutputOf(provider, voteHash, voteAddr);
 
   // Voting -> Tally, then count the vote.
-  await waitUntilChainTimeMs(votingEnd + PHASE_SLACK);
+  await waitUntilChainTimeMs(provider, votingEnd + PHASE_SLACK);
   const tallyStageDatum: ProposalDatum = {
     ...draftDatum,
     status: { kind: "Tally", votes: [0n] },
@@ -882,7 +890,7 @@ export async function runGovern(): Promise<Report> {
       script: proposal,
       proposalUtxo: votingUtxo,
       datum: votingDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
       continuationDatum: tallyStageDatum,
     }),
   );
@@ -904,7 +912,7 @@ export async function runGovern(): Promise<Report> {
       proposalUtxo: tallyStageUtxo,
       settingsUtxo: daoUtxo,
       datum: tallyStageDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
       continuationDatum: countedDatum,
       voteScript: voteFork,
       votes: [{ voteUtxo, ownerAddress: voter.address }],
@@ -913,7 +921,7 @@ export async function runGovern(): Promise<Report> {
   const talliedUtxo = await scriptOutputOf(provider, tallyHash, proposalAddr);
 
   const tallyEnd = votingEnd + TIMINGS.tallyLength;
-  await waitUntilChainTimeMs(tallyEnd + PHASE_SLACK);
+  await waitUntilChainTimeMs(provider, tallyEnd + PHASE_SLACK);
 
   // ------------------------------------------- close the poll + settings Propose
   //
@@ -936,7 +944,7 @@ export async function runGovern(): Promise<Report> {
     // No offset: the window must CONTAIN the inclusion slot. `tallyEnd + slack`
     // has already been waited out, and the slack exceeds a slot, so the lower
     // bound's slot start still clears the tally deadline for `EndProposal`.
-    const validFrom = await chainNowMs();
+    const validFrom = await chainNowMs(provider);
     const end = endProposalParts({
       script: proposal,
       proposalUtxo: talliedUtxo,
@@ -1034,7 +1042,7 @@ export async function runGovern(): Promise<Report> {
       script: termsScript,
       settingsUtxo: termsUtxo,
       datum: pendingDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
       applyAuth: keyCred(admin),
     });
     console.log("  i applyParts would build the apply (unexpected)");
@@ -1070,7 +1078,7 @@ export async function runGovern(): Promise<Report> {
           }),
         },
       }),
-      validity({ from: await chainNowMs() }),
+      validity({ from: await chainNowMs(provider) }),
     ],
     admin,
   );
@@ -1079,7 +1087,7 @@ export async function runGovern(): Promise<Report> {
     `\nThe queued change opens at ${asDate(onChain.nextApply ?? 0)}; waiting out the timelock on chain ...`,
   );
   const waitStarted = Date.now();
-  await waitUntilChainTimeMs((onChain.nextApply ?? 0) + 1_000, 300_000);
+  await waitUntilChainTimeMs(provider, (onChain.nextApply ?? 0) + 1_000, 300_000);
   const waitedMs = Date.now() - waitStarted;
 
   // 12. The `Apply` after the delay - the counterpart of the gate above. Now
@@ -1097,7 +1105,7 @@ export async function runGovern(): Promise<Report> {
       script: termsScript,
       settingsUtxo: termsUtxo,
       datum: pendingDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
       applyAuth,
       authorizer: applyAuthorizer,
     }),
@@ -1126,7 +1134,7 @@ export async function runGovern(): Promise<Report> {
       `${signers.map(short).join(", ") || "(none parsed)"}; ` +
       `signed by owner: ${signedByOwner}; admin among signers: ${signedByAdmin}`,
   );
-  const applyHash = await owner.wallet.submitTx(applySigned);
+  const applyHash = await owner.wallet.submitTx!(applySigned);
   await waitForTx(provider, applyHash);
 
   const appliedUtxo = await scriptOutputOf(provider, applyHash, termsAddr);

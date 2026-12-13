@@ -11,13 +11,17 @@
 # one real balance, while everything else stays mock. It never signs or sends.
 # The MeshJS bundle is imported lazily, so the mock pages do not download it.
 #
-# /dao/new is the second exception: submitting the form asks the local deployment
-# service (VITE_DEPLOY_URL, default http://localhost:8787 — started by the
-# off-chain component) to build and submit the whole stack to the devnet, and a
-# created treasury is labelled real everywhere it appears. That service is not
-# part of the browser: when it is not running, /dao/new says so and shows nothing
-# in its place. Point the UI at another service with
-# `VITE_DEPLOY_URL=http://127.0.0.1:9 npm run dev` to see the unreachable state.
+# /dao/new is the second exception, and the site's write path: the deployment is
+# built and signed **in the browser, by the visitor's own wallet** (CIP-30), which
+# also pays every fee. The flows come from `off-chain/src/flows/` — one
+# implementation, two drivers — and the blueprint from `off-chain/src/contract.ts`.
+# A created treasury is labelled real everywhere it appears.
+#
+# A local deployment service (VITE_DEPLOY_URL, port 8787, started by the
+# off-chain component) is a *second* driver of the same flows, and it is opt-in
+# and local-devnet-only: unless VITE_DEPLOY_URL is set explicitly at build time,
+# the site makes no request to any service, and every service-backed control is
+# hidden. The published site is the wallet-driven one.
 #
 # The DAO pages are the third exception, and the deployed site's only read path:
 # they read the chain directly through a Blockfrost port (VITE_BLOCKFROST_URL +

@@ -52,23 +52,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   lovelaceSpendingPeriodLimitScript,
-  proposeParts,
-  SETTINGS_TOKEN_NAME,
 } from "@contracts-library/meshjs";
 import {
   deserializeAddress,
-  deserializePoolId,
   MeshWallet,
   output,
   type PartsInput,
   pubKeyAddress,
   resolveScriptHash,
   serializeAddressObj,
-  serializePoolId,
-  validity,
 } from "@meshsdk/core";
 
-import { decodeSettingsDatum, toMeshData } from "./lib/chain-recover.js";
+import {
+  decodeSettingsDatum
+} from "../src/flows/chain-recover.js";
 import {
   adoptTreasury,
   type DaoConfig,
@@ -77,42 +74,39 @@ import {
   classifyFailure,
   demoDaoConfig,
   deployTreasury,
-  KEY_DEPOSIT,
   mergeDaoConfig,
   parseDaoConfig,
-  treasurySettingsData,
-  WALLET_TOKEN_NAME,
-} from "./lib/deploy.js";
+  WALLET_TOKEN_NAME
+} from "../src/flows/deploy.js";
 import {
-  delegationCertificate,
-  delegationEffect,
-  fundStakeToken,
-  registerScriptCredential,
-  rewardAddressOf,
-  runPollRound,
-  stakeRegistrationPart,
-  useValidator,
-} from "./lib/dao-round.js";
+  fundStakeToken
+} from "../src/flows/dao-round.js";
 import {
-  type Account,
-  buildWith,
-  devnetEpochMs,
   devnetFunder,
-  describeError,
-  fundedAccount,
-  landTx,
   makeProvider,
-  NETWORK_ID,
   NETWORK_NAME,
   ON_DEVNET,
   STORE_URL,
   STORE_URL_DISPLAY,
-  spendableUtxos,
-  type YaciProvider,
+  type YaciProvider
 } from "./lib/devnet.js";
-import { depositInto } from "./lib/deposit.js";
+import {
+  type Account,
+  buildWith,
+  devnetEpochMs,
+  describeError,
+  fundedAccount,
+  landTx,
+  NETWORK_ID,
+  spendableUtxos
+} from "../src/flows/chain.js";
+import {
+  depositInto
+} from "../src/flows/deposit.js";
 import { treasuryKeys, writeEnv } from "./lib/treasury-env.js";
-import { VENUES, type VenueProfile } from "./venue/venues.js";
+import { venueProfileOf } from "../src/flows/venues.js";
+import { termsPollRound } from "../src/flows/poll.js";
+import { defaultPoolHex, delegationRound, poolHexOf } from "../src/flows/delegate.js";
 
 /** The port the interface is fixed at (the devnet owns 8080/1337/10000/3001). */
 const PORT = Number(process.env.DEPLOY_PORT ?? process.env.PORT ?? 8787);
@@ -326,7 +320,7 @@ async function adopt(record: DaoRecord): Promise<DeployedTreasury> {
   const deployed = await adoptTreasury(record.params, {
     provider: PROVIDER,
     funder: await funderAccount(),
-    interval: await devnetEpochMs(),
+    interval: await devnetEpochMs(PROVIDER),
     log: (message) => console.log(`[${record.id}]${message.replace(/^\s+/, " ")}`),
   });
   if (deployed === null || deployed.addresses.wallet !== record.addresses.wallet) {
@@ -408,74 +402,6 @@ async function stakeForPoll(): Promise<{ proposer: Account; voter: Account }> {
   return accounts;
 }
 
-/** The pool a delegation goes to when the body names none. */
-async function defaultPoolHex(): Promise<string> {
-  // On a devnet the block producer is the registered pool: its cold key hash is
-  // the latest block's slot leader. Off one, the pool list is read and the first
-  // registered, ticker-carrying pool that has not announced a retirement wins -
-  // a certificate naming an unregistered pool is refused by the ledger.
-  if (ON_DEVNET) return (await PROVIDER.fetchLatestBlock()).slotLeader;
-  const list = await getJson<unknown>(`${STORE_URL}pools?count=20`);
-  if (!Array.isArray(list)) throw new Error("the pool list is not a list");
-  for (const id of list.slice(0, 12) as string[]) {
-    const meta = await getJson<{ ticker?: string | null }>(
-      `${STORE_URL}pools/${id}/metadata`,
-    ).catch(() => ({}) as { ticker?: string | null });
-    if ((meta.ticker ?? "") === "") continue;
-    const hex = deserializePoolId(id);
-    const pool = await getJson<{ retirement?: unknown[] }>(`${STORE_URL}pools/${id}`);
-    if ((pool.retirement ?? []).length === 0) return hex;
-  }
-  throw new Error("no registered, ticker-carrying pool without a retirement was found");
-}
-
-/** `GET url` as JSON; a 404 is an answer (an absent pool), not a failure. */
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`${url} answered HTTP ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
-
-/** The pool the certificate names, as a 28-byte cold key hash. */
-function poolHexOf(poolId: string): string {
-  const hex = poolId.startsWith("pool1") ? deserializePoolId(poolId) : poolId.toLowerCase();
-  if (!/^[0-9a-f]{56}$/.test(hex)) {
-    throw new BadRequest(
-      "poolId must be a pool1... id or a 56-hex cold key hash",
-      `got ${JSON.stringify(poolId)}`,
-    );
-  }
-  return hex;
-}
-
-/** The reward account a treasury's stake credential addresses, as the chain has it. */
-interface AccountRead {
-  registered: boolean;
-  poolId: string | null;
-}
-
-/** `GET /accounts/{stake address}`, retried while the port answers with nothing. */
-async function readAccount(stakeAddress: string): Promise<AccountRead> {
-  const body = await getJson<{ registered?: boolean; pool_id?: string | null }>(
-    `${STORE_URL}accounts/${stakeAddress}`,
-  );
-  return { registered: body.registered === true, poolId: body.pool_id ?? null };
-}
-
-/** Poll the account route until the credential reports `pool`, or the deadline. */
-async function waitForPool(stakeAddress: string, pools: string[]): Promise<AccountRead> {
-  const deadline = Date.now() + 180_000;
-  let read = await readAccount(stakeAddress);
-  while (!pools.includes(read.poolId ?? "") && Date.now() < deadline) {
-    const { promise, resolve } = Promise.withResolvers<void>();
-    setTimeout(resolve, 5_000);
-    await promise;
-    read = await readAccount(stakeAddress);
-  }
-  return read;
-}
 
 /** `POST /api/daos/:id/fund`: the deposit path, in the datum the treasury needs. */
 async function routeFund(
@@ -567,35 +493,8 @@ async function routePropose(
   // poll adopts, on the instance whose `propose_auth` the closure satisfies.
   // Its own `proposes_expected` then binds the closing transaction to exactly
   // that value, so a poll cannot close by queueing something else.
-  const nextRateBps = record.params.feeBps === 0 ? 100 : Math.max(0, record.params.feeBps - 50);
-  const newTerms = treasurySettingsData(
-    deployed.settings.applyDelayMs,
-    { kind: "key", hash: record.params.feeBeneficiary },
-    nextRateBps,
-  );
-  const effect = useValidator("treasury_bounds_effect.withdraw", [
-    deployed.dao.proposalPolicy,
-    SETTINGS_TOKEN_NAME,
-    newTerms,
-  ]);
-  const effectHash = resolveScriptHash(effect.code, effect.version);
-  // A withdraw-0 script only runs once its reward account exists. The effect is
-  // built here, so nothing registered it at deployment.
-  await registerScriptCredential(PROVIDER, await funderAccount(), effectHash);
-
+  const funder = await funderAccount();
   const { proposer, voter } = await stakeForPoll();
-  const poll = await runPollRound({
-    provider: PROVIDER,
-    dao: deployed.dao,
-    proposer,
-    voter,
-    // Option 0 is the executable winner; option 1 is the commitment the poll is
-    // about (the venue's order script, or the new cap's bound script).
-    results: [effectHash, subject],
-    label: `${kind} poll`,
-    accepted,
-    ...(CREATE_WINDOW_MS === undefined ? {} : { createWindowMs: CREATE_WINDOW_MS }),
-  });
   const termsDatum = decodeSettingsDatum(deployed.settings.utxo.output.plutusData);
   if (termsDatum === null) {
     throw new BadRequest(
@@ -603,44 +502,31 @@ async function routePropose(
       `nothing to propose against at ${deployed.settings.address}`,
     );
   }
-  await accepted(
-    `close the ${kind} poll (winner = the bounds effect ${effectHash.slice(0, 12)}...) ` +
-      `and Propose a ${record.params.feeBps} -> ${nextRateBps} bps fee rate`,
-    await funderAccount(),
-    await poll.closure(effect, (from) => [
-      proposeParts({
-        script: deployed.settings.script,
-        settingsUtxo: deployed.settings.utxo,
-        datum: {
-          current: toMeshData(termsDatum.current),
-          next: null,
-          nextApply: null,
-        },
-        newValue: newTerms,
-        validFrom: from,
-        // The instance pins `propose_auth = the funder's own key`, so the
-        // signature this transaction already carries is what authorises it.
-        proposeAuth: { kind: "key", hash: record.params.feeBeneficiary },
-        applyDelay: deployed.settings.applyDelayMs,
-        // The library's default window (30 s) is a block and a half on a public
-        // network - a rebuild cannot help a transaction whose own range expired.
-        ttlMs: ON_DEVNET ? 30_000 : 300_000,
-      }),
-    ]),
-  );
-  return { txIds, status: "closed", winner: effectHash };
+  const winner = await termsPollRound({
+    provider: PROVIDER,
+    dao: deployed.dao,
+    settings: {
+      script: deployed.settings.script,
+      address: deployed.settings.address,
+      utxo: deployed.settings.utxo,
+      applyDelayMs: deployed.settings.applyDelayMs,
+    },
+    settingsDatum: termsDatum,
+    terms: { beneficiary: record.params.feeBeneficiary, rateBps: record.params.feeBps },
+    nextRateBps: record.params.feeBps === 0 ? 100 : Math.max(0, record.params.feeBps - 50),
+    subject,
+    label: `${kind} poll`,
+    proposer,
+    voter,
+    registrar: funder,
+    closer: funder,
+    accepted,
+    ...(CREATE_WINDOW_MS === undefined ? {} : { createWindowMs: CREATE_WINDOW_MS }),
+    ttlMs: ON_DEVNET ? 30_000 : 300_000,
+  });
+  return { txIds, status: "closed", winner };
 }
 
-/** The venue a `kind: "venue"` poll adopts: the named one, or the repo's default. */
-function venueProfileOf(name: unknown): VenueProfile {
-  const wanted = typeof name === "string" ? name.trim().toLowerCase() : "";
-  const named = VENUES.find((venue) => venue.id.toLowerCase() === wanted);
-  if (named !== undefined) return named;
-  // The UI's own label ("SundaeSwap") names the worked example rather than a
-  // profile id; the default profile is the repo's, and a deployment on this
-  // chain uses its order address.
-  return VENUES[0]!;
-}
 
 /** The bound script a `kind: "cap"` poll commits as the new ADA epoch cap. */
 function capBoundHash(
@@ -702,70 +588,26 @@ async function routeDelegate(
   if (requestedPool !== undefined && typeof requestedPool !== "string") {
     throw new BadRequest("poolId must be a string", `got ${JSON.stringify(requestedPool)}`);
   }
-  const poolHex = requestedPool === undefined ? await defaultPoolHex() : poolHexOf(requestedPool);
-  const poolId = serializePoolId(poolHex);
-
-  // 1. Registration is the credential's own `publish` rule, and the deployment
-  //    already paid its deposit. It is therefore only *verified* here: Blockfrost
-  //    answers `registered`, while Yaci Store answers every reward address alike
-  //    (a 200 with zeros for one that never was), so the ledger's own refusal -
-  //    the same one `registerScriptCredential` tolerates - is the only other
-  //    signal there is.
-  const before = await readAccount(deployed.stakeAddress);
-  if (!before.registered) {
-    try {
-      await accepted(
-        `register the treasury's stake credential (RegisterCredential, ${KEY_DEPOSIT} lovelace)`,
-        funder,
-        [stakeRegistrationPart({ stake: deployed.stakeCredential, deposit: KEY_DEPOSIT })],
-      );
-    } catch (err) {
-      if (!/StakeKeyRegistered/.test(describeError(err))) throw err;
-      console.log(`[${record.id}] the stake credential is already registered`);
-    }
-  }
-
-  // 2. The delegation effect's withdraw-0 is what the poll's closure runs, and a
-  //    withdraw-0 script only runs once its credential is registered. The
-  //    deployment registers it; the account route is what says whether it still
-  //    is (the ledger refuses a second registration of the same credential).
-  if (!(await readAccount(rewardAddressOf(deployed.delegationEffectHash))).registered) {
-    await registerScriptCredential(PROVIDER, funder, deployed.delegationEffectHash);
-  }
-
-  // 3. The poll: option 0 is the fixed delegation effect, option 1 the pool the
-  //    credential reads back off the poll.
-  const effect = delegationEffect(deployed.dao.proposalPolicy);
+  const poolHex =
+    requestedPool === undefined ? await defaultPoolHex(PROVIDER) : poolHexOf(requestedPool);
   const { proposer, voter } = await stakeForPoll();
-  const poll = await runPollRound({
+  const delegated = await delegationRound({
     provider: PROVIDER,
-    dao: deployed.dao,
+    ref: {
+      address: deployed.addresses.wallet,
+      stakeCredential: deployed.stakeCredential,
+      stakeAddress: deployed.stakeAddress,
+      delegationEffectHash: deployed.delegationEffectHash,
+      dao: deployed.dao,
+    },
+    poolHex,
+    payer: funder,
     proposer,
     voter,
-    results: [deployed.delegationEffectHash, poolHex],
-    label: "delegation poll",
     accepted,
     ...(CREATE_WINDOW_MS === undefined ? {} : { createWindowMs: CREATE_WINDOW_MS }),
   });
-  await accepted(
-    `close the poll with the delegation certificate (pool ${poolId})`,
-    funder,
-    await poll.closure(effect, (from) => [
-      delegationCertificate({ stake: deployed.stakeCredential, pool: poolHex }),
-      validity({ from }),
-    ]),
-  );
-
-  // 4. The acceptance read: the account route, not this run's own word.
-  const after = await waitForPool(deployed.stakeAddress, [poolId, poolHex]);
-  if (![poolId, poolHex].includes(after.poolId ?? "")) {
-    throw new BadRequest(
-      `the delegation to ${poolId} did not land`,
-      `GET accounts/${deployed.stakeAddress} -> pool_id ${after.poolId ?? "(none)"}, ` +
-        `registered ${after.registered}`,
-    );
-  }
-  return { txIds, stakeAddress: deployed.stakeAddress, poolId };
+  return { txIds, stakeAddress: delegated.stakeAddress, poolId: delegated.poolId };
 }
 
 // ------------------------------------------------------------------ transport

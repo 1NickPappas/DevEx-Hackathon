@@ -31,14 +31,9 @@ import {
   type UTxO,
 } from "@meshsdk/core";
 
+import { bundledBlueprint, type Blueprint } from "../contract.js";
+import { type ChainProvider, describeError, NETWORK_ID, storeUrlOf } from "./chain.js";
 import { useValidator } from "./dao-round.js";
-import {
-  describeError,
-  makeProvider,
-  NETWORK_ID,
-  STORE_URL,
-  type YaciProvider,
-} from "./devnet.js";
 
 /** The entry's minting policy, as the blueprint titles it. Zero parameters. */
 export const INDEX_VALIDATOR = "treasury_index.treasury_index.mint";
@@ -67,23 +62,28 @@ export interface IndexDatum {
 }
 
 /** The `treasury_index` policy, parameterised with nothing. */
-export function indexScript(): PlutusScript {
-  return useValidator(INDEX_VALIDATOR, []);
+export function indexScript(
+  blueprint: Blueprint | null = bundledBlueprint,
+): PlutusScript {
+  return useValidator(INDEX_VALIDATOR, [], blueprint);
 }
 
 /** The policy id every entry is minted under, identical for every deployment. */
-export function indexPolicy(): string {
-  return resolveScriptHash(indexScript().code, "V3");
+export function indexPolicy(blueprint: Blueprint | null = bundledBlueprint): string {
+  return resolveScriptHash(indexScript(blueprint).code, "V3");
 }
 
 /** The one address every entry lives at. */
-export function indexAddress(): string {
-  return serializePlutusScript(indexScript(), undefined, NETWORK_ID).address;
+export function indexAddress(blueprint: Blueprint | null = bundledBlueprint): string {
+  return serializePlutusScript(indexScript(blueprint), undefined, NETWORK_ID).address;
 }
 
 /** The full unit (policy + asset name) of one entry. */
-export function indexUnit(name: string): string {
-  return indexPolicy() + name;
+export function indexUnit(
+  name: string,
+  blueprint: Blueprint | null = bundledBlueprint,
+): string {
+  return indexPolicy(blueprint) + name;
 }
 
 /** A datum node's byte-string payload, or null when it is not one. */
@@ -159,10 +159,11 @@ export interface DirectoryEntry {
  * discovery costs, on a devnet or on preprod.
  */
 export async function entriesAtIndex(
-  provider: YaciProvider = makeProvider(),
+  provider: ChainProvider,
+  blueprint: Blueprint | null = bundledBlueprint,
 ): Promise<DirectoryEntry[]> {
-  const policy = indexPolicy();
-  const utxos = await provider.fetchAddressUTxOs(indexAddress());
+  const policy = indexPolicy(blueprint);
+  const utxos = await provider.fetchAddressUTxOs(indexAddress(blueprint));
   const entries: DirectoryEntry[] = [];
   for (const utxo of utxos) {
     const unit = utxo.output.amount
@@ -192,11 +193,12 @@ export async function entriesAtIndex(
  * that was only ever for display.
  */
 export async function treasuryAddressOf(
+  provider: ChainProvider,
   treasuryHash: string,
 ): Promise<string | null> {
   try {
     const res = await fetch(
-      `${STORE_URL}assets/${treasuryHash}${TREASURY_TOKEN_NAME}/addresses`,
+      `${storeUrlOf(provider)}assets/${treasuryHash}${TREASURY_TOKEN_NAME}/addresses`,
     );
     if (!res.ok) return null;
     const list: unknown = await res.json();

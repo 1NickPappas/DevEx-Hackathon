@@ -2,42 +2,73 @@
 
 ## What this is
 
-The shortest path from nothing to a treasury you can watch. You create a small
-treasury on a test network, put money in it, vote on something, stake it, and see
-the treasury's own page change as each step lands.
+The shortest path from nothing to a treasury you can watch. **You** create it on a
+test network with your own browser wallet, put money in it, vote on something,
+stake it, and see the treasury's own page change as each step lands.
 
-You do not need a wallet. The deployment service holds the keys and signs every
-transaction for you, and the site says which network it is acting on. That is
-fine here because the money is test-network money — worth nothing, and the right
-thing to experiment with.
+Everything here is built and signed **in your browser, by your wallet**. This site
+runs no server of ours: nothing is signed for you, and no key but yours is
+involved. That is also the cost — **your wallet pays every transaction and every
+fee**, with test-network money, which is free and worth nothing. Never run this
+walkthrough with real money.
 
-Five steps, a few minutes of clicking and a few minutes of waiting in total —
-the polls run sixty-second phases, and every transaction waits for its own
-block. Test-network money only: see **What can go wrong** at the end.
+## Before you start
 
-## Step 1 — Create a DAO (one click)
+Connect a browser wallet that speaks CIP-30 — Lace is the one this site is built
+around — from the button in the top bar. Each step below then opens your wallet's
+own popup and asks you to approve one or more transactions. The wallet is the only
+thing that signs, and it decides which chain it is on.
 
-Open **Create a DAO** and press **Deploy with demo defaults**. You do not fill
-anything in: the service supplies a complete, working set of parameters.
+**Your wallet pays.** Every fee comes from your wallet's own balance. Creating a
+treasury additionally **parks about 450 test ADA** in five reference-script
+outputs (one per spending bound) plus a reserve the transactions spend and get
+back. Most of the parked ADA is recoverable later, when those outputs are spent —
+but your wallet must hold it before you begin, because it is your wallet that
+funds them.
 
-**What will happen:** the service builds and submits one transaction per instance
-and returns the treasury's own record.
+**This is slow, and the slowness is the chain.** Every transaction waits for its
+own block, and on preprod a block is about twenty seconds while the index that
+reports it can lag another twenty behind that. So every duration below is given
+for **both** chains, and the two differ by an order of magnitude: what a local
+devnet does in minutes, preprod does in tens of minutes, and the whole walkthrough
+is closer to an hour there.
 
-**How long:** a few minutes — one transaction per instance, each waiting for its
-own block (about twenty seconds on preprod, and the network takes five
-submissions a minute).
+**Nothing times out while you wait.** A step is allowed to run for as long as it
+needs; the panel streams the flow's own progress lines and shows how long the step
+has been running, and the button stays disabled until the chain answers.
 
-**Look at afterwards:** the success card names the treasury's id, the transaction
-id and every address it deployed to, and a link opens the treasury's own page.
+## Step 1 — Create a DAO
+
+Open **Create a DAO** and press **Deploy with demo defaults**. You fill nothing in:
+the demo supplies a complete, working set of parameters (a 1-of-1 operator set
+from your own wallet, sixty-second poll phases, and a sixty-second apply delay).
+
+**What will happen:** your wallet is asked to approve about **ten to twelve
+transactions**, one after another, each built on the last.
+
+**How long:** on preprod this is the longest step — **tens of minutes**, one block
+after another, with each transaction needing its own confirmation in your wallet.
+A local devnet does the same deployment in a couple of minutes.
+
+**What it costs:** about 450 test ADA parked in reference-script UTxOs, most of it
+recoverable, and one fee per transaction, paid by your wallet.
+
+**Look at afterwards:** the success card lists every transaction the flow
+confirmed and every address it deployed to, and the new treasury appears in the
+DAOs list (it wrote its own directory entry). Open it there to carry on with the
+next steps.
 
 ## Step 2 — Send money to its treasury
 
-On the treasury's page, press **Fund**.
+On the treasury's page, press **Fund**. A deposit is open, so this step works on
+any treasury; the two steps after it need one your own wallet deployed.
 
-**What will happen:** the service builds a deposit into that treasury, carrying
-the datum the treasury's own validator requires, and submits it.
+**What will happen:** the page builds a deposit into that treasury, carrying the
+datum the treasury's own validator requires, and your wallet approves **one
+transaction**.
 
-**How long:** about twenty seconds — one block.
+**How long:** on a local devnet, about twenty seconds. On preprod, **minutes** —
+one wallet confirmation, one block, plus the index's own lag behind it.
 
 **Look at afterwards:** the panel reports the transaction id (linked to a block
 explorer) and the amount deposited. The treasury's balance goes up once the
@@ -49,16 +80,17 @@ Press **Propose — adopt a SundaeSwap pool**. This is the worked example: the p
 asks the treasury's members to adopt a SundaeSwap pool as a place its money may
 go.
 
-**What will happen:** the service opens the proposal, runs the vote, tallies it
-and closes the round — the whole poll, start to finish, in one request.
+**What will happen:** the page opens the proposal, runs the vote, tallies it and
+closes the round — the whole poll, start to finish. That is **about eight
+transactions**, each approved separately in your wallet.
 
-**How long:** a few minutes. The round is three phases — drafting, voting,
-tallying — of sixty seconds each, and each phase needs its own transaction in its
-own window.
+**How long:** on a local devnet, a few minutes. On preprod, **ten to twenty
+minutes**: the round is three phases — drafting, voting, tallying — of sixty
+seconds each, and every transaction inside each phase waits for its own block.
+That waiting is the round, not a stall.
 
-**Look at afterwards:** the panel reports the round's status and, when the poll
-decided one, the winner. The treasury's page lists the proposal once the round
-has closed.
+**Look at afterwards:** the panel reports the round's status and the winner. The
+treasury's page lists the proposal once the round has closed.
 
 **What the round actually changes.** The poll's subject is the venue: the round's
 own result commits the pool's order-script hash, and that is what the vote is
@@ -72,13 +104,15 @@ administrator to be the DAO itself; that link is the one piece still unwired.
 
 Press **Stake & delegate**.
 
-**What will happen:** the service registers the treasury's own stake credential,
-runs the poll that authorises the delegation, and submits the certificate — all
-through the rules the treasury was deployed with. The treasury keeps its money;
-only the stake is delegated, to a stake pool the service picks.
+**What will happen:** the page registers the treasury's own stake credential, runs
+the poll that authorises the delegation, and submits the certificate — all through
+the rules the treasury was deployed with. That is **about eight transactions**,
+each approved separately in your wallet. The treasury keeps its money; only the
+stake is delegated.
 
-**How long:** about four minutes — a registration, a three-phase poll (sixty
-seconds a phase), and the certificate.
+**How long:** on a local devnet, a few minutes. On preprod, **ten to twenty
+minutes** — a registration, a three-phase poll of sixty seconds a phase, and the
+certificate, block by block.
 
 **Look at afterwards:** the panel names the treasury's stake address and the pool
 it was delegated to. The treasury's page shows its staking status change from
@@ -86,14 +120,14 @@ unspecified to delegated.
 
 ## Step 5 — Watch the treasury change
 
-Open the treasury's own page again — the success card links to it, and the same
-DAO in the list leads there too.
+Open the treasury's own page again — the DAOs list leads there, and the treasury
+you created is at the top of it.
 
 **What will happen:** the page re-reads the treasury's account on the network, so
 its balance, staking status and list of proposals now include the steps you ran.
 
-**How long:** the read takes a moment; allow about twenty seconds after a step for
-its transaction to be in a block.
+**How long:** the read takes a moment. Wait until the step's own transaction is in
+a block first — on preprod that is a minute or two after the flow reports it.
 
 **Look at afterwards:** the balance after Step 2, the proposal after Step 3, the
 staking status after Step 4. Each number is the chain's, not this page's.
@@ -102,12 +136,19 @@ staking status after Step 4. Each number is the chain's, not this page's.
 
 - **Test-network funds only.** Every transaction here spends preprod test ADA —
   free, and worth nothing. Never run this walkthrough with real money.
-- **Each transaction takes about twenty seconds on preprod.** That is one block (a
-  local devnet is faster). The buttons wait for the service to answer and show
-  nothing until it does.
-- **The service holds the keys.** Nothing is signed in your browser, so no wallet
-  is needed — and you are trusting the service to sign honestly. That is
-  acceptable here exactly because the money is not real.
-- **A step may not be running yet.** If a button answers "this deployment does
-  not run that step yet", that route is not implemented on the service you are
-  pointed at, and the treasury is unchanged.
+- **Your wallet signs every transaction, and it can say no.** Closing the popup or
+  rejecting a transaction is a normal answer, not a failure: the step stops, the
+  page says the signature was declined, and nothing is shown as done. Your wallet
+  and the treasury are unchanged, and you can press the button again.
+- **A step is slow, not stuck.** Ten to twenty minutes of a round is the three
+  phases and the blocks they wait for. The panel shows the flow's progress and the
+  elapsed time, and never gives up on its own.
+- **A step may not be wired yet.** If a button answers "this build cannot run that
+  step", the flow it needs is not in this bundle, and the treasury is unchanged.
+- **Only the wallet that deployed a treasury can drive it.** A round and a
+  delegation rebuild the treasury's configuration from the chain, and the one
+  piece the chain does not carry — its settings seed — lives in the history of the
+  wallet that deployed it. So Steps 3 and 4 run on the treasury you created in
+  Step 1, with the same wallet; on a treasury someone else deployed (the demo DAOs
+  in the list, for instance) the page names those steps and says why, rather than
+  offering a button that cannot work. Reading any treasury works everywhere.

@@ -20,7 +20,9 @@
   "type": "module",
   "private": "true",
   "dependencies": {
+    "@contracts-library/meshjs": "0.2.0",
     "@meshsdk/core": "2.0.1",
+    "@meshsdk/core-cst": "2.0.1",
     "@radix-ui/react-progress": "^1.2.4",
     "@radix-ui/react-separator": "^1.2.3",
     "@radix-ui/react-slot": "^1.5.3",

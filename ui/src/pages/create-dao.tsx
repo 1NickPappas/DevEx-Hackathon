@@ -1,6 +1,17 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertTriangle, ArrowLeft, ArrowRight, CircleCheck, Loader2, Plus, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CircleCheck,
+  ExternalLink,
+  Loader2,
+  PlugZap,
+  Plus,
+  Trash2,
+  Wallet,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,10 +21,22 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { Textarea } from "@/components/ui/textarea";
-import { AddressesCard, DeploymentCard } from "@/components/deployment-record";
+import { FlowProgress } from "@/components/flow-progress";
+import { addressLabels, AddressesCard, DeploymentCard } from "@/components/deployment-record";
+import { PREPROD_EXPLORER } from "@/lib/chain";
 import { useDaoDirectory } from "@/lib/dao-directory";
+import { rememberTreasury } from "@/lib/created-treasuries";
+import { preferredCip30Wallet } from "@/lib/devnet";
+import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
+import { classifyStepError, type StepFailure } from "@/lib/wallet-step";
+import {
+  contextFor,
+  deploy as deployWithWallet,
+  type DeploymentAddresses,
+} from "@/lib/wallet-flows";
 import {
   deployDao,
+  DEPLOY_CONFIGURED,
   DEPLOY_URL,
   describeService,
   type CreatedDao,
@@ -48,11 +71,13 @@ function Section({
   );
 }
 
-function CreateHeader({ serviceMissing }: { serviceMissing: boolean }) {
+function CreateHeader() {
   // Its own read rather than a prop: this component is rendered on its own, and
-  // the badge must name the real chain even then.
+  // the badge must name the real chain even then. The read is made only when a
+  // service is actually part of this build.
   const [target, setTarget] = useState<string | undefined>(undefined);
   useEffect(() => {
+    if (!DEPLOY_CONFIGURED) return;
     void describeService().then((service) => setTarget(service?.network));
   }, []);
   const chainName = target ?? "the service's network";
@@ -70,29 +95,25 @@ function CreateHeader({ serviceMissing }: { serviceMissing: boolean }) {
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-2xl font-semibold tracking-tight">Create a DAO</h1>
           <Badge variant="outline" className="font-normal">
-            {serviceMissing
-              ? "needs the local deployment service — nothing is signed by this browser"
-              : `deploys to ${chainName} — nothing is signed by this browser`}
+            built and signed in your browser, by your own wallet
           </Badge>
         </div>
-        {serviceMissing ? (
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          The deployment is built and signed <span className="font-medium text-foreground">in this
+          browser, by your own wallet</span> — nothing of ours has to be running. It is about{" "}
+          <span className="font-medium text-foreground">ten to twelve transactions</span>, each
+          confirmed in your wallet, and it parks roughly{" "}
+          <span className="font-medium text-foreground">450 test ADA</span> in reference-script
+          outputs (most of it recoverable). Your wallet pays every transaction and every fee.
+        </p>
+        {DEPLOY_CONFIGURED ? (
           <p className="max-w-3xl text-sm text-muted-foreground">
-            This site does not run a deployment service, so nothing can be deployed from here. The
-            form below is the whole configuration surface a deployment takes, and the treasuries on
-            the DAOs page are read from the chain. `just demo-boot` deploys them on a local devnet;
-            run the service locally to submit from this page.
+            A local devnet service is also reachable on this machine (
+            <span className="font-mono text-xs">{DEPLOY_URL}</span>). It can drive the same
+            deployment, and the form below submits through it to{" "}
+            {chainName} — for local development only.
           </p>
-        ) : (
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            One form per deployment. Every field here is a parameter the contracts actually take, so
-            this is the whole configuration surface — there is no hidden setting. Every field is
-            optional: one you leave empty uses the service's own working default. Submitting asks the
-            deployment service at <span className="font-mono text-xs">{DEPLOY_URL}</span> to build and
-            submit the whole stack to the network the service is pointed at, so it takes tens of seconds and produces a
-            real transaction. This page shows nothing until the chain answers, and your browser wallet
-            is never asked to sign.
-          </p>
-        )}
+        ) : null}
       </div>
     </header>
   );
@@ -203,6 +224,213 @@ function DeployFailureCard({ failure }: { failure: DeployFailure }) {
   );
 }
 
+type WalletDeployState =
+  | { status: "idle" }
+  | { status: "pending"; startedAt: number; lines: string[] }
+  | { status: "created"; addresses: DeploymentAddresses; txIds: string[] }
+  | { status: "failed"; outcome: StepFailure };
+
+/** The tx ids a wallet deployment confirmed, linked to the explorer. */
+function WalletTxLinks({ txIds }: { txIds: string[] }) {
+  return (
+    <ul className="flex flex-col gap-1">
+      {txIds.map((tx) => (
+        <li key={tx} className="font-mono text-xs break-all">
+          <a
+            href={`${PREPROD_EXPLORER}${tx}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 hover:underline"
+          >
+            tx {tx.length > 16 ? `${tx.slice(0, 10)}…${tx.slice(-6)}` : tx}
+            <ExternalLink className="size-3" />
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The published site's create path: the demo deployment, built and signed **by
+ * the visitor's own wallet**. It states the cost before the click — the count of
+ * confirmations and the ADA it parks — and shows a success only when the flow
+ * returned the transactions it submitted. A declined signature is its own state.
+ */
+function WalletDeployCard() {
+  const { state, connectCip30 } = useWallet();
+  const wallets = useCip30Wallets();
+  const { refreshChain } = useDaoDirectory();
+  const [outcome, setOutcome] = useState<WalletDeployState>({ status: "idle" });
+  // A clock for the elapsed-time line, running only while the deployment is in
+  // flight. The flow is allowed to run for tens of minutes; nothing bounds it.
+  const running = outcome.status === "pending";
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const tick = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [running]);
+
+  const wallet = preferredCip30Wallet(wallets);
+  const walletKey =
+    state.status === "connected" && state.read.via === "cip30" ? state.read.walletKey : undefined;
+
+  const run = async () => {
+    if (walletKey === undefined) return;
+    const startedAt = Date.now();
+    setNow(startedAt);
+    setOutcome({ status: "pending", startedAt, lines: [] });
+    try {
+      const ctx = await contextFor(walletKey, (line) => {
+        setOutcome((prev) =>
+          prev.status === "pending" ? { ...prev, lines: [...prev.lines, line] } : prev,
+        );
+      });
+      const result = await deployWithWallet(ctx, {});
+      setOutcome({ status: "created", ...result });
+      // The later steps rebuild this treasury from the chain, and only the wallet
+      // that deployed it can — so this session records which treasury is whose,
+      // and the panel on its page is live from here.
+      rememberTreasury({
+        address: result.addresses.wallet,
+        walletKey,
+        txIds: result.txIds,
+      });
+      // The deployment wrote the DAO's directory entry, so the chain's list is
+      // re-read and the new treasury appears in it.
+      void refreshChain();
+    } catch (err) {
+      setOutcome({ status: "failed", outcome: classifyStepError(err) });
+    }
+  };
+
+  return (
+    <Card className="gap-4 border-primary/40 bg-primary/5">
+      <CardHeader className="gap-2">
+        <CardTitle className="text-base">Deploy with demo defaults</CardTitle>
+        <p className="text-xs text-muted-foreground">
+          One click, no fields. The demo supplies every parameter — a 1-of-1 operator set from your
+          own wallet, sixty-second poll phases, and a sixty-second apply delay — and the flow returns
+          the addresses and transaction ids it deployed.
+        </p>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        <div className="flex flex-col gap-1 rounded-lg border bg-background/60 p-3 text-xs">
+          <span className="font-medium">Before you click</span>
+          <span className="text-muted-foreground">
+            About <span className="font-medium text-foreground">ten to twelve transactions</span>,
+            each confirmed in your wallet's own popup and each waiting for its own block —{" "}
+            <span className="font-medium text-foreground">tens of minutes on preprod</span> (a
+            couple of minutes on a local devnet). It parks roughly{" "}
+            <span className="font-medium text-foreground">450 test ADA</span> in reference-script
+            outputs — most of it recoverable later — and{" "}
+            <span className="font-medium text-foreground">your wallet pays every fee</span>. The
+            deployment is not timed out; the panel below shows its progress while you wait.
+          </span>
+        </div>
+
+        {walletKey === undefined ? (
+          wallet !== undefined ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                variant="outline"
+                onClick={() => void connectCip30(wallet.key, wallet.name)}
+              >
+                <PlugZap />
+                Connect {wallet.name} to deploy
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                The deployment is signed by your wallet, so one has to be connected first.
+              </span>
+            </div>
+          ) : (
+            <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <Wallet className="size-4" />
+              No CIP-30 wallet was detected in this browser, so there is nothing to deploy with.
+            </p>
+          )
+        ) : (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => void run()} disabled={outcome.status === "pending"}>
+              {outcome.status === "pending" ? <Loader2 className="animate-spin" /> : <Wallet />}
+              {outcome.status === "pending" ? "Deploying…" : "Deploy with demo defaults"}
+            </Button>
+            <span className="max-w-xl text-xs text-muted-foreground">
+              Each transaction opens your wallet's popup. Leave the page open until it finishes.
+            </span>
+          </div>
+        )}
+
+        {outcome.status === "pending" ? (
+          <FlowProgress startedAt={outcome.startedAt} lines={outcome.lines} now={now} />
+        ) : null}
+
+        {outcome.status === "created" ? (
+          <div className="flex flex-col gap-3 rounded-lg border border-emerald-200 bg-emerald-50/40 p-3">
+            <Badge variant="accepted" className="w-fit gap-1 font-normal">
+              <CircleCheck className="size-3" />
+              deployed — every transaction signed by your wallet
+            </Badge>
+            <p className="text-sm text-emerald-900">
+              The flow confirmed the transactions below. The treasury also wrote its directory entry,
+              so it appears in the DAOs list once the chain has it.
+            </p>
+            <WalletTxLinks txIds={outcome.txIds} />
+            <Button variant="outline" size="sm" className="w-fit" asChild>
+              <Link to="/">
+                Open the DAOs list
+                <ArrowRight />
+              </Link>
+            </Button>
+            <ul className="flex flex-col divide-y rounded-lg border bg-background/60 text-xs">
+              {Object.entries(outcome.addresses).map(([key, value]) => (
+                <li key={key} className="flex flex-col gap-0.5 px-3 py-2">
+                  <span className="text-muted-foreground">{addressLabels[key] ?? key}</span>
+                  <span className="font-mono break-all">
+                    {typeof value === "string" ? value : JSON.stringify(value)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+
+        {outcome.status === "failed" ? (
+          outcome.outcome.status === "declined" ? (
+            <div className="flex flex-col gap-1 rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-amber-900">
+                <AlertTriangle className="size-3.5 shrink-0" />
+                Your wallet declined to sign — nothing was deployed.
+              </span>
+              <span className="text-amber-900">
+                That is a normal answer, not a failure: no transaction was submitted. Press the
+                button again to retry.
+              </span>
+              <span className="font-mono break-all text-muted-foreground">
+                {outcome.outcome.message}
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1 rounded-md border border-rose-200 bg-rose-50/50 p-3 text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-rose-800">
+                <AlertTriangle className="size-3.5 shrink-0" />
+                {outcome.outcome.status === "unavailable"
+                  ? "The chain could not be reached — nothing was deployed."
+                  : "The chain refused a transaction — nothing was deployed."}
+              </span>
+              <span className="font-mono break-all text-rose-900">{outcome.outcome.message}</span>
+              <span className="text-muted-foreground">
+                Nothing is shown in its place: no tx id, no address, no stand-in.
+              </span>
+            </div>
+          )
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function CreateDao() {
   const { refresh, state } = useDaoDirectory();
   // Every field starts empty on purpose: a field left untouched is omitted from
@@ -225,15 +453,18 @@ export function CreateDao() {
 
   // What the service is pointed at, so the copy names the real chain instead of
   // assuming the local devnet. Undefined while it answers-or-not; nothing here
-  // blocks on it.
+  // blocks on it — and the request is made only when a service is part of this
+  // build, so the published site never calls one.
   useEffect(() => {
+    if (!DEPLOY_CONFIGURED) return;
     void describeService().then((service) => setTarget(service?.network));
   }, []);
 
   const chainName = target ?? "the service's network";
-  // No service answered: this page cannot deploy, and it says so rather than
-  // showing a form whose only outcome is a failure card.
-  const serviceMissing = state.status === "unreachable";
+  // The service-backed controls cannot deploy: either no service is part of this
+  // build (the published site), or one is and it did not answer. Either way they
+  // say so rather than showing a form whose only outcome is a failure card.
+  const serviceMissing = !DEPLOY_CONFIGURED || state.status === "unreachable";
 
   const operatorList = lines(operators);
   const recipientList = lines(recipients);
@@ -303,18 +534,20 @@ export function CreateDao() {
   };
 
   return (
-    <Shell header={<CreateHeader serviceMissing={serviceMissing} />}>
+    <Shell header={<CreateHeader />}>
       <div className="grid max-w-[1100px] gap-6 lg:grid-cols-[1fr_300px]">
         <div className="flex flex-col gap-5">
-          {serviceMissing ? (
+          {/* The published path: the demo deployment, signed by the visitor's own
+              wallet. Always present — it needs nothing of ours running. */}
+          <WalletDeployCard />
+          {DEPLOY_CONFIGURED && serviceMissing ? (
             <Card className="gap-3">
               <CardHeader>
-                <CardTitle className="text-base">This page cannot deploy here</CardTitle>
+                <CardTitle className="text-base">The local deployment service did not answer</CardTitle>
                 <p className="text-xs text-muted-foreground">
-                  Creating a DAO needs the local deployment service, and this deployment does not run
-                  one. The form below is the configuration surface the contracts take; `just
-                  demo-boot` deploys these DAOs on a local devnet, and running the service locally
-                  makes this page submit.
+                  This build opted into the local service (<span className="font-mono">VITE_DEPLOY_URL</span>)
+                  but it is not reachable right now, so the service-backed controls below are
+                  disabled. The wallet-driven deployment above does not need it.
                 </p>
               </CardHeader>
             </Card>
@@ -322,10 +555,16 @@ export function CreateDao() {
           {serviceMissing ? null : (
             <Card className="gap-4 border-primary/40 bg-primary/5">
               <CardHeader className="gap-2">
-                <CardTitle className="text-base">Deploy with demo defaults</CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle className="text-base">Deploy with demo defaults (local service)</CardTitle>
+                  <Badge variant="outline" className="font-normal">
+                    local devnet only — the service holds the keys
+                  </Badge>
+                </div>
                 <p className="text-xs text-muted-foreground">
-                  One click, no fields. The service fills every parameter with its own working demo
-                  values and returns the same record a hand-filled deployment returns.
+                  One click, no fields. The local service fills every parameter with its own working
+                  demo values and returns the same record a hand-filled deployment returns. This card
+                  exists only in a build that opted into the service.
                 </p>
               </CardHeader>
               <CardContent className="flex flex-col gap-3">
@@ -344,8 +583,9 @@ export function CreateDao() {
                       : "Deploy with demo defaults"}
                   </Button>
                   <p className="max-w-xl text-sm text-muted-foreground">
-                    A real deployment on {chainName} — one transaction per instance, tens of seconds,
-                    and nothing signed in this browser.
+                    A real deployment on {chainName} through the local service — about ten to twelve
+                    transactions, each waiting for its own block (a few minutes on preprod, faster on
+                    a local devnet). Nothing is signed in this browser on this path.
                   </p>
                 </div>
                 {deploy.status === "created" && pendingPath === "demo" ? (
@@ -574,7 +814,9 @@ export function CreateDao() {
                 onClick={() => void send("form", buildParams())}
                 disabled={!canSubmit || deploy.status === "pending" || serviceMissing}
                 title={
-                  serviceMissing ? "creating a DAO needs the local deployment service" : undefined
+                  serviceMissing
+                    ? "this form needs the local deployment service — the card above deploys with your own wallet instead"
+                    : undefined
                 }
               >
                 {deploy.status === "pending" && pendingPath === "form" ? (
@@ -590,8 +832,8 @@ export function CreateDao() {
                 <p className="max-w-xl text-sm text-muted-foreground">
                   Building and submitting one transaction per instance: settings + wallet + DAO +
                   registry, on {chainName} at{" "}
-                  <span className="font-mono text-xs">{DEPLOY_URL}</span>. A real deployment takes
-                  tens of seconds — nothing is shown until the chain answers.
+                  <span className="font-mono text-xs">{DEPLOY_URL}</span>. A real deployment is about
+                  ten to twelve transactions — nothing is shown until the chain answers.
                 </p>
               ) : null}
             </div>

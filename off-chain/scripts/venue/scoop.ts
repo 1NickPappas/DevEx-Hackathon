@@ -72,32 +72,37 @@ import {
   mConStr0,
   mConStr1,
   resolveScriptHash,
-  serializePlutusScript,
   serializeRewardAddress,
   TxBuilder,
-  type PlutusScript,
   type UTxO,
 } from "@meshsdk/core";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
 import {
   devnetFunder,
+  makeProvider,
+  type YaciProvider
+} from "../lib/devnet.js";
+import {
   devnetSlotConfig,
   landTx,
-  makeProvider,
   newTxBuilder,
   NETWORK_ID,
   scriptOutputOf,
-  spendableUtxos,
-  type YaciProvider,
-} from "../lib/devnet.js";
-import { outRefKey } from "../lib/deploy.js";
+  spendableUtxos
+} from "../../src/flows/chain.js";
+import {
+  outRefKey
+} from "../../src/flows/deploy.js";
 import { script, sortsBefore, venueValidator } from "./sundae.js";
 
 const RECORD = "./.venue/deployment.json";
-
-/** `VenueKind::Dex` - the position label for a DEX venue. */
-const VENUE_KIND_DEX = 0;
 
 type OutRef = { txHash: string; outputIndex: number };
 
@@ -353,7 +358,7 @@ async function registerPoolStake(
   log: (message: string) => void,
 ): Promise<boolean> {
   try {
-    const slots = await devnetSlotConfig();
+    const slots = await devnetSlotConfig(provider);
     const builder = new TxBuilder({
       network: customNetwork({
         networkId: NETWORK_ID,
@@ -504,7 +509,7 @@ export async function runVenueScoop(options?: { fold?: "deposit" | "withdrawal" 
     // `invalidBefore`/`invalidHereafter` are slot-based; the devnet's slot
     // config is derived from its own chain tip, so this is the same mapping the
     // evaluator uses.
-    const { zeroTime, zeroSlot, slotLength } = await devnetSlotConfig();
+    const { zeroTime, zeroSlot, slotLength } = await devnetSlotConfig(provider);
     const slotOf = (ms: number) => zeroSlot + Math.floor((ms - zeroTime) / slotLength);
     const now = Date.now();
 

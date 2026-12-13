@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { devnetReachable } from "../helpers/devnet.js";
 import { runCancel } from "../../scripts/treasury/cancel.js";
-import type { Check } from "../../scripts/lib/checks.js";
+import {
+  Check
+} from "../../src/flows/checks.js";
 
 // Module scope so the report is available to `it.each`; the flow records
 // instead of throwing, so one bad check does not hide the others.

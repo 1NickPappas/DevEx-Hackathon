@@ -1,11 +1,13 @@
 /**
- * The off-chain chain seam: "a developer with a wallet and a provider", for a
- * local Yaci DevKit devnet or for preprod through Demeter.
+ * The Node driver: "a developer with a wallet and a provider" for a local Yaci
+ * DevKit devnet or for preprod through Demeter.
  *
- * Adapted (trimmed) from contracts-library/offchain/meshjs/e2e/src/devnet.ts
- * (Apache-2.0): a YaciProvider patched for live cost models and 2xx submits, a
- * local (Scalus) evaluator on the chain's slot clock, a funded wallet, and
- * sign/submit/wait helpers.
+ * Everything here is the half that cannot run in a browser — the shared `.env`
+ * is read with dotenv, the provider is patched for live cost models and 2xx
+ * submits, and the funding wallet comes from `MNEMONIC`. The flow code itself
+ * lives in `src/flows/` (browser-safe, one implementation for both drivers) and
+ * takes the provider it is handed; this module is what builds that provider and
+ * states its connection details.
  *
  * WHICH CHAIN is decided by INDEXER_URL (see ../.env.example):
  *   a URL    -> that local devnet. Yaci DevKit publishes it (devnet/Justfile).
@@ -25,29 +27,21 @@
  * DEMETER_API_KEY the scaffold's contract names) and DEMETER_BLOCKFROST_URL.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import {
-  type Action,
-  customNetwork,
-  deserializeAddress,
-  type IEvaluator,
-  type IFetcher,
-  MeshTxBuilder,
   MeshWallet,
-  type PartsInput,
-  pubKeyAddress,
   resolveDataHash,
-  resolveTxHash,
-  type SlotConfig,
-  serializeAddressObj,
-  TxBuilder,
-  type TxInput,
   type UTxO,
   YaciProvider,
 } from "@meshsdk/core";
-import { OfflineEvaluatorScalus } from "@meshsdk/core-cst";
 import { config as loadDotenv } from "dotenv";
+
+import type { Account, ChainProvider } from "../../src/flows/context.js";
+import { accountOf, describeError } from "../../src/flows/chain.js";
+import { proposalTimings } from "../../src/flows/dao-round.js";
+import { bundledBlueprint, type Blueprint } from "../../src/contract.js";
 
 export type { YaciProvider };
 
@@ -61,6 +55,11 @@ for (const path of ["../.env", ".env.local", ".env"]) {
 
 export const NETWORK_ID = 0;
 const DEVNET_STORE_URL = "http://localhost:8080/api/v1/";
+
+/** How long a devnet transaction is given to become readable: a block a second. */
+const DEVNET_TX_WAIT_MS = 90_000;
+/** A public network's blocks are ~20 s apart and its index caches answers. */
+const PUBLIC_TX_WAIT_MS = 600_000;
 
 /**
  * The preprod base URL, with the port key as the first host label: `key` is
@@ -140,30 +139,72 @@ export const PREPROD_MIN_LOVELACE = 450_000_000n;
 export const ADMIN_URL =
   process.env.YACI_ADMIN_URL ?? "http://localhost:10000";
 
-/** Pull the most informative message out of an error (axios bodies, etc.). */
-export function describeError(err: unknown): string {
-  const e = err as
-    | { response?: { data?: unknown }; message?: unknown }
-    | string;
-  if (typeof e === "string") return e;
-  if (e?.response?.data !== undefined) {
-    const data = e.response.data;
-    return typeof data === "string" ? data : JSON.stringify(data);
-  }
-  if (e?.message !== undefined) return String(e.message);
-  try {
-    return JSON.stringify(e);
-  } catch {
-    return String(e);
-  }
+const sleep = (ms: number): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, ms);
+  return promise;
+};
+
+let costModels: Promise<number[][]> | null = null;
+function fetchCostModels(): Promise<number[][]> {
+  costModels ??= (async () => {
+    const res = await fetch(`${STORE_URL}epochs/latest/parameters`);
+    if (!res.ok) throw new Error(`fetchCostModels: HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      cost_models_raw?: {
+        PlutusV1: number[];
+        PlutusV2: number[];
+        PlutusV3: number[];
+      };
+      cost_models?: Record<string, Record<string, number>>;
+    };
+    const raw = data.cost_models_raw;
+    if (raw?.PlutusV1 && raw.PlutusV2 && raw.PlutusV3) {
+      return [raw.PlutusV1, raw.PlutusV2, raw.PlutusV3];
+    }
+    const models = data.cost_models;
+    if (!models?.PlutusV1 || !models.PlutusV2 || !models.PlutusV3) {
+      throw new Error("fetchCostModels: devnet params carry no cost models");
+    }
+    const toList = (model: Record<string, number>) =>
+      Object.entries(model)
+        .sort(([a], [b]) => Number(a) - Number(b))
+        .map(([, value]) => value);
+    return [
+      toList(models.PlutusV1),
+      toList(models.PlutusV2),
+      toList(models.PlutusV3),
+    ];
+  })();
+  return costModels;
 }
 
+
+/**
+ * The Node provider: a `YaciProvider` pointed at the configured chain, patched
+ * for the things MeshJS leaves to the network.
+ *
+ * It also states the two connection details the flows read off a provider: the
+ * chain's Blockfrost-compatible `storeUrl`, and how long a transaction is given
+ * to become readable (`txWaitMs`) — a devnet's block lands in about a second,
+ * while a public network's takes minutes to become readable.
+ */
 export function makeProvider(): YaciProvider {
   const provider = new YaciProvider(STORE_URL, ADMIN_URL);
   const patch = provider as unknown as Record<
     string,
     (...args: unknown[]) => Promise<unknown>
   >;
+
+  (provider as ChainProvider).storeUrl = STORE_URL;
+  (provider as ChainProvider).devnet = ON_DEVNET;
+  (provider as ChainProvider).txWaitMs = ON_DEVNET
+    ? DEVNET_TX_WAIT_MS
+    : PUBLIC_TX_WAIT_MS;
+  // The poll's phase lengths, with the documented `DEMO_PROPOSAL_PHASES_MS`
+  // override applied: this is the only place that reads the environment, and a
+  // deployment that names no phases gets these.
+  (provider as ChainProvider).pollPhases = proposalTimings(process.env, ON_DEVNET);
 
   // YaciProvider does not implement cost models, and MeshJS's built-in defaults
   // are the previous protocol era's: pinning them makes the script-data hash
@@ -263,185 +304,25 @@ export function makeProvider(): YaciProvider {
   return provider;
 }
 
-let costModels: Promise<[number[], number[], number[]]> | null = null;
-function fetchCostModels(): Promise<[number[], number[], number[]]> {
-  costModels ??= (async () => {
-    const res = await fetch(`${STORE_URL}epochs/latest/parameters`);
-    if (!res.ok) throw new Error(`fetchCostModels: HTTP ${res.status}`);
-    const data = (await res.json()) as {
-      cost_models_raw?: {
-        PlutusV1: number[];
-        PlutusV2: number[];
-        PlutusV3: number[];
-      };
-      cost_models?: Record<string, Record<string, number>>;
-    };
-    const raw = data.cost_models_raw;
-    if (raw?.PlutusV1 && raw.PlutusV2 && raw.PlutusV3) {
-      return [raw.PlutusV1, raw.PlutusV2, raw.PlutusV3];
-    }
-    const models = data.cost_models;
-    if (!models?.PlutusV1 || !models.PlutusV2 || !models.PlutusV3) {
-      throw new Error("fetchCostModels: devnet params carry no cost models");
-    }
-    const toList = (model: Record<string, number>) =>
-      Object.entries(model)
-        .sort(([a], [b]) => Number(a) - Number(b))
-        .map(([, value]) => value);
-    return [
-      toList(models.PlutusV1),
-      toList(models.PlutusV2),
-      toList(models.PlutusV3),
-    ];
-  })();
-  return costModels;
-}
-
-class DevnetEvaluator implements IEvaluator {
-  readonly acceptsKnownUtxos = true;
-  private inner?: Promise<OfflineEvaluatorScalus>;
-
-  constructor(private readonly fetcher: IFetcher) {}
-
-  evaluateTx(
-    tx: string,
-    additionalUtxos?: UTxO[],
-    additionalTxs?: string[],
-  ): Promise<Omit<Action, "data">[]> {
-    this.inner ??= (async () => {
-      const { zeroTime, zeroSlot, slotLength } = await devnetSlotConfig();
-      return new OfflineEvaluatorScalus(
-        this.fetcher,
-        "testnet",
-        { zeroTime, zeroSlot, slotLength },
-        await fetchCostModels(),
-      );
-    })();
-    return this.inner.then((e) =>
-      e.evaluateTx(tx, additionalUtxos, additionalTxs),
-    );
-  }
-}
-
-/** A low-level builder that evaluates every script locally against the devnet. */
-export function newTxBuilder(provider: YaciProvider): MeshTxBuilder {
-  return new MeshTxBuilder({
-    fetcher: provider,
-    submitter: provider,
-    evaluator: new DevnetEvaluator(provider),
-  });
-}
-
-const sleep = (ms: number) => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  setTimeout(resolve, ms);
-  return promise;
-};
-
-interface Tip {
-  slot: number;
-  time: number;
-}
-
-async function chainTip(): Promise<Tip> {
-  const res = await fetch(`${STORE_URL}blocks/latest`);
-  if (!res.ok) throw new Error(`blocks/latest failed: ${res.status}`);
-  const b = (await res.json()) as Tip;
-  return { slot: b.slot, time: b.time };
-}
-
-export async function chainNowMs(): Promise<number> {
-  return (await chainTip()).time * 1000;
-}
-
-export async function devnetSlotConfig(): Promise<SlotConfig> {
-  const tip = await chainTip();
-  const slotLength = 1000;
-  return {
-    zeroTime: tip.time * 1000 - tip.slot * slotLength,
-    zeroSlot: 0,
-    slotLength,
-    startEpoch: 0,
-    epochLength: 432000,
-  };
-}
-
 /**
- * Wait for a submitted transaction to be readable back off the chain.
+ * The compiled on-chain blueprint as data, for a `ChainContext`.
  *
- * The budget is network-dependent, and that is not a nicety: on a devnet a
- * block lands in about a second and the indexer answers immediately, so 90 s is
- * ample. On preprod blocks are ~20 s apart and Blockfrost caches `/txs/*`
- * responses for up to 20 s, so a transaction that is *already in a block* can
- * still take minutes to appear - a 90 s budget abandons a deployment that
- * actually succeeded. (Seen for real: tx `d98cba27…` was in block 5517296 while
- * the 90 s wait gave up on it.)
+ * Read from `blueprint/plutus.json` when it is there — it is the artifact the
+ * on-chain build writes, and reading it means a run uses what was just compiled
+ * rather than whatever the library was last bundled with — and from the bundled
+ * copy otherwise (a fresh checkout before `just build`, where the bundle is the
+ * null placeholder too).
  */
-export async function waitForTx(
-  provider: YaciProvider,
-  txHash: string,
-  timeoutMs = ON_DEVNET ? 90_000 : 600_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      if ((await provider.fetchUTxOs(txHash)).length > 0) return;
-    } catch {
-      // not indexed yet
-    }
-    await sleep(2000);
-  }
-  throw new Error(`tx ${txHash} not on-chain within ${timeoutMs}ms`);
-}
-
-export interface Account {
-  wallet: MeshWallet;
-  address: string;
-  keyHash: string;
-  enterpriseAddress: string;
-}
-
-export async function fundedAccount(
-  provider: YaciProvider,
-  adaTopups: number[] = [10_000, 10_000],
-): Promise<Account> {
-  if (!ON_DEVNET) {
-    throw new Error(
-      `fundedAccount() brews a throwaway wallet and tops it up from the local ` +
-        `devnet's faucet, so it is devnet-only. On ${NETWORK_NAME} the funding ` +
-        `wallet is the MNEMONIC in ../.env — use devnetFunder().`,
-    );
-  }
-  const wallet = new MeshWallet({
-    networkId: NETWORK_ID,
-    fetcher: provider,
-    submitter: provider,
-    key: { type: "mnemonic", words: MeshWallet.brew() as string[] },
-  });
-  await wallet.init();
-  const address = await wallet.getChangeAddress();
-  for (const amount of adaTopups) {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await provider.addressTopup(address, String(amount));
-        break;
-      } catch (err) {
-        if (attempt >= 5) throw err;
-        console.warn(
-          `[devnet] topup failed (attempt ${attempt}), retrying:`,
-          describeError(err).slice(0, 120),
-        );
-        await sleep(1_500 * attempt);
-      }
-    }
-  }
-  await waitForUtxoCount(provider, address, adaTopups.length);
-  const { pubKeyHash } = deserializeAddress(address);
-  const enterpriseAddress = serializeAddressObj(
-    pubKeyAddress(pubKeyHash),
-    NETWORK_ID,
+export function blueprintFromFile(): Blueprint | null {
+  const path = fileURLToPath(
+    new URL("../../../blueprint/plutus.json", import.meta.url),
   );
-  return { wallet, address, keyHash: pubKeyHash, enterpriseAddress };
+  if (!existsSync(path)) return bundledBlueprint;
+  try {
+    return JSON.parse(readFileSync(path, "utf-8")) as Blueprint;
+  } catch (err) {
+    throw new Error(`could not read ${path}: ${describeError(err)}`);
+  }
 }
 
 /**
@@ -531,41 +412,10 @@ export async function devnetFunder(
     await waitForUtxoCount(provider, address, 1);
   }
 
-  const { pubKeyHash } = deserializeAddress(address);
-  return {
-    wallet,
-    address,
-    keyHash: pubKeyHash,
-    enterpriseAddress: serializeAddressObj(pubKeyAddress(pubKeyHash), NETWORK_ID),
-  };
+  return await accountOf(wallet, NETWORK_ID);
 }
 
-/**
- * The devnet's own epoch length, in milliseconds, read off the chain (Yaci
- * reports each epoch's `start_time`/`end_time`). This is the period a
- * deployment's per-epoch caps charge to, so "per epoch" is the chain's epoch
- * and not a constant of ours. Falls back to 600_000 ms (the devnet's default
- * epoch) when the indexer does not answer.
- */
-export async function devnetEpochMs(fallbackMs = 600_000): Promise<number> {
-  try {
-    const res = await fetch(`${STORE_URL}epochs/latest`);
-    if (!res.ok) return fallbackMs;
-    const epoch = (await res.json()) as {
-      start_time?: number;
-      end_time?: number;
-    };
-    const { start_time, end_time } = epoch;
-    if (typeof start_time !== "number" || typeof end_time !== "number") {
-      return fallbackMs;
-    }
-    const ms = (end_time - start_time) * 1000;
-    return ms > 0 ? ms : fallbackMs;
-  } catch {
-    return fallbackMs;
-  }
-}
-
+/** Poll the address route until it lists `atLeast` UTxOs for `address`. */
 async function waitForUtxoCount(
   provider: YaciProvider,
   address: string,
@@ -582,276 +432,20 @@ async function waitForUtxoCount(
 }
 
 /**
- * How many times the chain's transaction route is asked for one transaction, and
- * how long each attempt is given before it is abandoned.
+ * Sign with the account's own wallet and submit through it.
  *
- * MeshJS's provider retries a failed `/txs/{hash}/utxos` **without bound**, so a
- * transaction the route does not know hangs its caller for as long as the
- * process lives. That is not hypothetical: on preprod the address route reported
- * a UTxO for the flagship wallet whose transaction hash 404s (it was never in a
- * block), and the reader that picked it issued one request per block for eight
- * minutes without ever returning. A few bounded attempts turn that into an
- * error naming the out-ref.
+ * Node-only by design: a `MeshWallet` both signs and submits (and its
+ * `submitTx` clears the wallet's ten-second UTxO cache, which is what keeps a
+ * transaction built right after another one from spending the same input
+ * twice). In the browser the visitor's extension is asked only to sign, and the
+ * flows submit through the provider instead (`signAndSubmit` in
+ * `src/flows/chain.ts`).
  */
-export const TX_FETCH_ATTEMPTS = 3;
-export const TX_FETCH_TIMEOUT_MS = 5_000;
-
-/** How the transaction route is asked: a few attempts, each bounded. */
-export interface TxFetchPolicy {
-  attempts?: number;
-  timeoutMs?: number;
-}
-
-/**
- * The chain does not have the output that was asked for: either it does not know
- * the transaction at all, or the transaction has no output at that index. Both
- * mean the UTxO cannot be read or spent - as opposed to a transport failure,
- * which is nobody's fault and is surfaced as itself.
- */
-export class PhantomUtxo extends Error {}
-
-/** `promise`, or a rejection after `ms`. */
-async function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
-  const late = Promise.withResolvers<T>();
-  const timer = setTimeout(() => late.reject(new Error(`no answer within ${ms} ms`)), ms);
-  try {
-    return await Promise.race([promise, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * The outputs of `txHash` through the chain's **transaction** route, bounded.
- *
- * `what` names the output the caller is after, so the failure can name it: a
- * caller that only knows it is missing a UTxO cannot say which one, and the one
- * thing a reader of this error needs is the out-ref that is not real.
- */
-export async function txOutputs(
-  provider: YaciProvider,
-  txHash: string,
-  what: string,
-  policy: TxFetchPolicy = {},
-): Promise<UTxO[]> {
-  const attempts = policy.attempts ?? TX_FETCH_ATTEMPTS;
-  const timeoutMs = policy.timeoutMs ?? TX_FETCH_TIMEOUT_MS;
-  let last: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    try {
-      return await withDeadline(provider.fetchUTxOs(txHash), timeoutMs);
-    } catch (err) {
-      last = err;
-    }
-  }
-  throw new PhantomUtxo(
-    `the chain's transaction route does not know ${what}: ${attempts} attempt(s) of ` +
-      `${timeoutMs} ms each never answered for transaction ${txHash} ` +
-      `(${describeError(last)})`,
-  );
-}
-
-/**
- * The UTxO at `input`, re-read through the **transaction** route.
- *
- * Yaci's address route reports a `dataHash` for an inline-datum output that is
- * not the hash of the datum it reports in the same answer, and MeshJS refuses
- * any UTxO whose `dataHash` and `plutusData` disagree - so a UTxO read by
- * address cannot be spent. The transaction route reports no `dataHash` at all,
- * which is why every UTxO about to become an input is re-read here - and why a
- * reader that picked a UTxO off the address route has to come through here to
- * get a datum it can decode.
- */
-export async function utxoOf(
-  provider: YaciProvider,
-  input: TxInput,
-  policy: TxFetchPolicy = {},
-): Promise<UTxO> {
-  const outRef = `${input.txHash}#${input.outputIndex}`;
-  const outs = await txOutputs(provider, input.txHash, outRef, policy);
-  const found = outs.find((u) => u.input.outputIndex === input.outputIndex);
-  if (found === undefined) {
-    throw new PhantomUtxo(`no output ${outRef} in the chain's answer`);
-  }
-  return found;
-}
-
-export async function scriptOutputOf(
-  provider: YaciProvider,
-  txHash: string,
-  scriptAddress: string,
-  policy: TxFetchPolicy = {},
-): Promise<UTxO> {
-  const outs = await txOutputs(provider, txHash, `the output at ${scriptAddress}`, policy);
-  const found = outs.find((u) => u.output.address === scriptAddress);
-  if (!found)
-    throw new Error(`no script output at ${scriptAddress} in ${txHash}`);
-  return found;
-}
-
-/**
- * The first UTxO among `candidates` that the chain's **transaction route**
- * vouches for, or `undefined` when the address route reported none at all.
- *
- * The address route can report an output the chain has never had: measured on
- * preprod, the flagship wallet's address answered with a UTxO whose transaction
- * hash 404s, and whose `dataHash` does not match the datum reported beside it. A
- * reader that takes the address route's first answer can therefore pick a UTxO
- * it can neither read nor spend - and, before `txOutputs` was bounded, one that
- * hung it forever. Phantoms are dropped, loudly, and the next candidate is
- * tried; when every candidate is a phantom the reader says so rather than
- * returning one, so the caller's own "not on-chain" message is reserved for the
- * case where the address route genuinely lists nothing.
- */
-export async function confirmedUtxo(
-  provider: YaciProvider,
-  address: string,
-  candidates: UTxO[],
-  options: { log?: (message: string) => void; policy?: TxFetchPolicy } = {},
-): Promise<UTxO | undefined> {
-  if (candidates.length === 0) return undefined;
-  let last: unknown;
-  for (const utxo of candidates) {
-    try {
-      return await utxoOf(provider, utxo.input, options.policy);
-    } catch (err) {
-      if (!(err instanceof PhantomUtxo)) throw err;
-      last = err;
-      options.log?.(
-        `  the address route reports ${utxo.input.txHash}#${utxo.input.outputIndex} at ` +
-          `${address}, but the chain does not have it: skipping it`,
-      );
-    }
-  }
-  throw new PhantomUtxo(
-    `none of the ${candidates.length} UTxO(s) the address route reports at ${address} ` +
-      `is real: ${describeError(last).split("\n")[0]}`,
-  );
-}
-
 export async function signAndSubmit(
   account: Account,
   tx: string,
 ): Promise<string> {
-  return account.wallet.submitTx(await account.wallet.signTx(tx, true));
+  return account.wallet.submitTx!(await account.wallet.signTx(tx, true));
 }
 
-/** How many times a transaction is rebuilt around an input set the chain has moved on. */
-export const SUBMIT_ATTEMPTS = 4;
-/** How long the index is given to catch up with a spend before a rebuild. */
-export const SUBMIT_SETTLE_MS = 5_000;
 
-/** Is `txHash` readable off the chain (its outputs are queryable)? */
-async function txLanded(provider: YaciProvider, txHash: string): Promise<boolean> {
-  try {
-    return (await provider.fetchUTxOs(txHash)).length > 0;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Build, sign, submit and wait for one transaction, resolving the two meanings
- * of the node's "All inputs are spent".
- *
- * The node answers that for two different things: *this* transaction was already
- * included (a success - the hash it names is on-chain), or another transaction in
- * the mempool spent one of the same inputs first (a stale build - rebuild and
- * retry). The message cannot tell them apart, so the hash is computed from the
- * signed transaction **before** it is submitted and the chain is asked which one
- * it was. `BadInputsUTxO` is the same class of answer and is retried the same
- * way: the store behind `fetchAddressUTxOs` settles a block or two behind the
- * node, so a transaction built right after its predecessor can be handed inputs
- * that predecessor spent - waiting is what makes the rebuild land.
- *
- * `build` is called again on every attempt and must read its UTxOs from the
- * chain rather than from a wallet cache: the point of the retry is to build from
- * an input set the store has caught up with. Nothing else is retried - a bound
- * refusing, or a sizing failure, would fail the same way however long one waited.
- */
-export async function landTx(
-  provider: YaciProvider,
-  label: string,
-  build: () => Promise<string>,
-  signers: Account[],
-  log: (message: string) => void = () => {},
-): Promise<string> {
-  for (let attempt = 1; ; attempt += 1) {
-    let hash: string | undefined;
-    try {
-      let signed = await build();
-      for (const account of signers) {
-        signed = await account.wallet.signTx(signed, true);
-      }
-      hash = resolveTxHash(signed);
-      await signers[0]!.wallet.submitTx(signed);
-      await waitForTx(provider, hash);
-      return hash;
-    } catch (err) {
-      const message = describeError(err);
-      const stale = /BadInputsUTxO|All inputs are spent/i.test(message);
-      if (!stale || attempt >= SUBMIT_ATTEMPTS) throw err;
-      if (hash !== undefined && (await txLanded(provider, hash))) {
-        log(
-          `${label}: the node called an input spent, but ${hash.slice(0, 16)}... ` +
-            "is on-chain; taking it as landed",
-        );
-        return hash;
-      }
-      log(
-        `${label}: an input is already spent and it is not this transaction's; ` +
-          `waiting ${SUBMIT_SETTLE_MS / 1000} s and rebuilding ` +
-          `(attempt ${attempt + 1} of ${SUBMIT_ATTEMPTS})`,
-      );
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, SUBMIT_SETTLE_MS);
-      await promise;
-    }
-  }
-}
-
-async function devnetTxBuilder(provider: YaciProvider): Promise<TxBuilder> {
-  const slots = await devnetSlotConfig();
-  return new TxBuilder({
-    network: customNetwork({
-      networkId: NETWORK_ID,
-      systemStart: slots.zeroTime,
-      slotLengthMs: slots.slotLength,
-      epochLength: slots.epochLength,
-    }),
-    provider,
-  });
-}
-
-/**
- * The UTxOs a transaction may spend: everything the account holds **except the
- * reference scripts it has published**, which are ordinary UTxOs at the payer's
- * address carrying a `scriptRef`.
- *
- * A reference script is only worth anything while it stays unspent - it is what
- * every reference-witness spend of that wallet reads - and spending one costs
- * 50 ADA to publish again, plus every reference input that named it. Coin
- * selection has no idea (they are plain lovelace outputs to it), so they must
- * never reach it: every builder that takes a payer's UTxOs goes through here.
- * `demo-check` asserts the same invariant against the chain.
- */
-export function spendableUtxos(utxos: UTxO[]): UTxO[] {
-  return utxos.filter((utxo) => utxo.output.scriptRef === undefined);
-}
-
-/** Build `parts` on the devnet with `payer` paying and taking the change. */
-export async function buildWith(
-  provider: YaciProvider,
-  payer: Account,
-  parts: PartsInput,
-  utxos?: UTxO[],
-): Promise<string> {
-  const builder = await devnetTxBuilder(provider);
-  const { tx } = await builder.build(parts, {
-    payer: {
-      changeAddress: payer.address,
-      utxos: spendableUtxos(utxos ?? (await payer.wallet.getUtxos())),
-    },
-  });
-  return tx;
-}

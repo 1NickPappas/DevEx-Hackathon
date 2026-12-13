@@ -41,16 +41,20 @@
  */
 
 import {
-  describeError,
   devnetFunder,
   makeProvider,
   NETWORK_NAME,
   ON_DEVNET,
-  STORE_URL_DISPLAY,
+  STORE_URL_DISPLAY
 } from "../lib/devnet.js";
-import { recipientAddresses } from "../lib/deploy.js";
+import {
+  describeError
+} from "../../src/flows/chain.js";
+import {
+  recipientAddresses
+} from "../../src/flows/deploy.js";
 import { recordFor, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
-import { venueProfile, verifyVenue, type VenueProfile } from "../venue/venues.js";
+import { venueProfile, verifyVenue, type VenueProfile } from "../../src/flows/venues.js";
 
 const SERVICE = (
   process.env.DEPLOY_URL ??

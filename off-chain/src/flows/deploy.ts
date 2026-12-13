@@ -44,6 +44,7 @@ import {
   type Asset,
   certificate,
   type Data,
+  deserializeAddress,
   mConStr0,
   mint,
   output,
@@ -86,7 +87,7 @@ import {
   type WalletDatum,
 } from "@contracts-library/meshjs";
 
-import { bundledBlueprint, findValidator } from "../../src/contract.js";
+import { bundledBlueprint, findValidator, type Blueprint } from "../contract.js";
 import {
   decodePeriodState,
   decodeSettingsDatum,
@@ -96,7 +97,6 @@ import {
   decodeWalletSpenders,
   fetchTxIo,
   funderTxHashes,
-  isRegistryDatum,
   RecoveryError,
   toMeshData,
   type TxIo,
@@ -121,19 +121,16 @@ import {
 import {
   type Account,
   buildWith,
+  type ChainProvider,
   confirmedUtxo,
   devnetEpochMs,
-  devnetFunder,
   landTx,
-  makeProvider,
   NETWORK_ID,
   newTxBuilder,
   PhantomUtxo,
   scriptOutputOf,
   spendableUtxos,
-  utxoOf,
-  type YaciProvider,
-} from "./devnet.js";
+} from "./chain.js";
 import { type DirectoryEntry, entriesAtIndex, type IndexDatum } from "./entry.js";
 import { failingScript, firstLine } from "./refusal.js";
 
@@ -571,23 +568,43 @@ export function script(code: string): PlutusScript {
   return { code, version: "V3" };
 }
 
-/** One of our validators' compiled code, from the bundled blueprint. */
-export function validatorCode(suffix: string): string {
-  if (bundledBlueprint === null) {
+/**
+ * One of our validators' compiled code.
+ *
+ * The blueprint is data: a driver passes the one it has (`ChainContext.blueprint`),
+ * and a caller that names none gets the copy this build carries.
+ */
+export function validatorCode(
+  suffix: string,
+  blueprint: Blueprint | null = bundledBlueprint,
+): string {
+  if (blueprint === null) {
     throw new Error(
-      "No blueprint bundled - run `just -f on-chain/Justfile build` first.",
+      "No blueprint: run `just -f on-chain/Justfile build` first, or pass the " +
+        "compiled one to the flow.",
     );
   }
-  return findValidator(bundledBlueprint, suffix);
+  return findValidator(blueprint, suffix);
 }
 
-/** Sign with several accounts (partial signatures) and submit. */
-export async function submitSigned(accounts: Account[], tx: string): Promise<string> {
+/**
+ * Sign with several accounts (partial signatures) and submit.
+ *
+ * A Node `MeshWallet` submits itself - and clears its 10 s UTxO cache doing so,
+ * which is why it is preferred; a wallet that cannot submit goes through the
+ * provider.
+ */
+export async function submitSigned(
+  provider: ChainProvider,
+  accounts: Account[],
+  tx: string,
+): Promise<string> {
   let signed = tx;
   for (const account of accounts) {
     signed = await account.wallet.signTx(signed, true);
   }
-  return accounts[0].wallet.submitTx(signed);
+  const own = accounts[0]!.wallet.submitTx;
+  return own === undefined ? await provider.submitTx(signed) : await own.call(accounts[0]!.wallet, signed);
 }
 
 /** Our `TreasurySettings` datum: `{ apply_delay, fee: { beneficiary, rate_bps } }`. */
@@ -662,6 +679,8 @@ export interface BoundContext {
   treasuryPolicy: string;
   /** The epoch period, in milliseconds. */
   interval: number;
+  /** The compiled blueprint the parameterised bounds come from. */
+  blueprint?: Blueprint | null;
 }
 
 /**
@@ -713,7 +732,7 @@ export function boundsFor(config: DaoConfig, ctx: BoundContext): Bound[] {
       tag: `per-asset epoch cap (${unit.slice(0, 12)}...)`,
       script: script(
         applyParamsToScript(
-          validatorCode("asset_period_limit.withdraw"),
+          validatorCode("asset_period_limit.withdraw", ctx.blueprint),
           [
             credentialToData(ctx.wallet),
             ctx.walletTokenName,
@@ -734,7 +753,7 @@ export function boundsFor(config: DaoConfig, ctx: BoundContext): Bound[] {
     tag: "service-fee rate cap",
     script: script(
       applyParamsToScript(
-        validatorCode("treasury_fee_cap.withdraw"),
+        validatorCode("treasury_fee_cap.withdraw", ctx.blueprint),
         [credentialToData(ctx.wallet), ctx.walletTokenName, ctx.treasuryPolicy, SETTINGS_TOKEN_NAME],
         "Mesh",
       ),
@@ -778,7 +797,7 @@ export const PUBLISH_BUDGET_BYTES = 14_000;
  * later). The refs come back in the order they were given.
  */
 export async function publishRefScripts(
-  provider: YaciProvider,
+  provider: ChainProvider,
   payer: Account,
   scripts: { tag: string; script: PlutusScript }[],
   keepUnspent: string[] = [],
@@ -1068,7 +1087,9 @@ export interface DeployedRegistry {
 
 /** Everything one deployment built, in the shape the flows and the service need. */
 export interface DeployedTreasury {
-  provider: YaciProvider;
+  /** The transactions this run submitted, in order (empty for an adopted one). */
+  txIds: string[];
+  provider: ChainProvider;
   /**
    * Whether this run deployed it or adopted one already on-chain. An adopted
    * deployment is checked against the chain field by field (see
@@ -1128,10 +1149,19 @@ export interface RegistryAuth {
 }
 
 export interface DeployOptions {
-  /** A provider to reuse; defaults to a fresh `makeProvider()`. */
-  provider?: YaciProvider;
-  /** The account that pays and signs; defaults to the devnet's own funded account. */
-  funder?: Account;
+  /**
+   * The chain to deploy to. A flow cannot build one: connecting is the driver's
+   * job (`scripts/lib/devnet.ts` in Node, `ui/src/lib/chain-context.ts` in the
+   * browser), so every caller states it.
+   */
+  provider: ChainProvider;
+  /** The account that pays and signs every transaction. */
+  funder: Account;
+  /**
+   * The compiled blueprint the validators come from. Defaults to the one this
+   * build carries (`../contract.js`); a driver with a fresher artifact passes it.
+   */
+  blueprint?: Blueprint | null;
   /**
    * Adopt a deployment of this configuration that is already on-chain instead
    * of deploying another one (see `adoptTreasury`). Off by default: the flows
@@ -1205,7 +1235,7 @@ function lovelaceOf(utxo: UTxO): bigint {
 
 /** Top the funder up from the faucet when its balance is short of `needed`. */
 async function ensureLovelace(
-  provider: YaciProvider,
+  provider: ChainProvider,
   account: Account,
   needed: bigint,
   log: (message: string) => void,
@@ -1215,7 +1245,14 @@ async function ensureLovelace(
   if (balance >= needed) return;
   const topUpAda = Math.ceil(Number(needed) / 1_000_000) + 1_000;
   log(`  funder short of ${needed} lovelace - topping up ${topUpAda} ADA from the faucet`);
-  await provider.addressTopup(account.address, String(topUpAda));
+  const faucet = provider.addressTopup;
+  if (faucet === undefined) {
+    throw new Error(
+      `${account.address} holds ${balance} lovelace and the flow needs ${needed}: ` +
+        "this provider has no faucet to top it up from",
+    );
+  }
+  await faucet.call(provider, account.address, String(topUpAda));
 }
 
 /**
@@ -1235,7 +1272,7 @@ async function ensureLovelace(
  * already gone cannot be replaced.
  */
 async function splitFunderForSeeds(p: {
-  provider: YaciProvider;
+  provider: ChainProvider;
   funder: Account;
   log: (message: string) => void;
   parts?: number;
@@ -1320,10 +1357,16 @@ function hashOf(script: PlutusScript): string {
  * hand spent something at the same address; the first one that did not is the
  * launch, and its inputs are where the one-shot seed is.
  */
-async function launchTxOf(address: string, utxo: UTxO): Promise<string> {
+async function launchTxOf(
+  provider: ChainProvider,
+  address: string,
+  utxo: UTxO,
+): Promise<string> {
   let tx = utxo.input.txHash;
   for (let hops = 0; hops < 16; hops += 1) {
-    const spent = (await fetchTxIo(tx)).inputs.find((input) => input.address === address);
+    const spent = (await fetchTxIo(provider, tx)).inputs.find(
+      (input) => input.address === address,
+    );
     if (spent === undefined) return tx;
     tx = spent.txHash;
   }
@@ -1338,14 +1381,40 @@ async function launchTxOf(address: string, utxo: UTxO): Promise<string> {
  * carries *is* the seed it was launched with.
  */
 async function seedOfLaunch(
+  provider: ChainProvider,
   txHash: string,
   build: (seed: TxInput) => PlutusScript,
   want: string,
 ): Promise<TxInput | null> {
-  for (const input of (await fetchTxIo(txHash)).inputs) {
+  for (const input of (await fetchTxIo(provider, txHash)).inputs) {
     if (hashOf(build(input)) === want) return input;
   }
   return null;
+}
+
+/**
+ * Walk the account's own transaction history for the one-shot seeds a
+ * deployment spent.
+ *
+ * The seeds are parameters of the scripts a deployment launches, and the
+ * deployment's own transaction history is the only place they are recorded: the
+ * chain publishes the *hashes* they produce, never the seeds. `visit` sees every
+ * input of every transaction walked, so a caller looking for something else (the
+ * upgrade registry) finds it in the same pass.
+ */
+async function seedScan(p: {
+  provider: ChainProvider;
+  history: string[];
+  scanLimit: number;
+  visit: (io: TxIo, input: TxInput, position: number) => void;
+  /** Stop once the transaction at `position` has been walked and this says so. */
+  done: (position: number) => boolean;
+}): Promise<void> {
+  for (let position = 0; position < p.scanLimit; position += 1) {
+    const io: TxIo = await fetchTxIo(p.provider, p.history[position]!);
+    for (const input of io.inputs) p.visit(io, input, position);
+    if (p.done(position)) return;
+  }
 }
 
 /**
@@ -1371,12 +1440,12 @@ async function seedOfLaunch(
  */
 export async function adoptTreasury(
   config: DaoConfig,
-  options: DeployOptions = {},
+  options: DeployOptions,
 ): Promise<DeployedTreasury | null> {
   const log = options.log ?? console.log;
-  const provider = options.provider ?? makeProvider();
-  const interval = options.interval ?? (await devnetEpochMs());
-  const funder = options.funder ?? (await devnetFunder(provider));
+  const provider = options.provider;
+  const interval = options.interval ?? (await devnetEpochMs(provider));
+  const funder = options.funder;
   const funderCred: Credential = { kind: "key", hash: funder.keyHash };
   const omit = new Set(options.omitBounds ?? []);
   const boundsOf = (ctx: BoundContext): Bound[] =>
@@ -1386,7 +1455,7 @@ export async function adoptTreasury(
 
   // Every entry the chain publishes, in one query.
   const matches: AdoptableEntry[] = [];
-  for (const entry of await entriesAtIndex(provider)) {
+  for (const entry of await entriesAtIndex(provider, options.blueprint)) {
     const datum = entry.datum;
     if (datum === null) continue;
     // The label is the wallet's seed out-reference, in text; the asset name is
@@ -1425,6 +1494,7 @@ export async function adoptTreasury(
       walletTokenName: WALLET_TOKEN_NAME,
       treasuryPolicy: datum.settings,
       interval,
+      blueprint: options.blueprint,
     });
     const want = bounds.map((bound) => hashOf(bound.script)).sort().join(",");
     const have = spenders.map((s) => s.scriptHash.toLowerCase()).sort().join(",");
@@ -1444,7 +1514,7 @@ export async function adoptTreasury(
   }
   if (matches.length === 0) return null;
 
-  const history = await funderTxHashes(funder.address, ADOPT_HISTORY);
+  const history = await funderTxHashes(provider, funder.address, ADOPT_HISTORY);
   const position = new Map(history.map((hash, index) => [hash.toLowerCase(), index]));
   const mintPositionOf = (candidate: AdoptableEntry): number =>
     position.get(candidate.entry.utxo.input.txHash.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
@@ -1492,8 +1562,9 @@ export async function adoptTreasury(
         `not this configuration's ${config.operators.length} at threshold ${config.threshold}`,
     );
   }
-  const configLaunch = await launchTxOf(configAddr, configUtxo);
+  const configLaunch = await launchTxOf(provider, configAddr, configUtxo);
   const configSeed = await seedOfLaunch(
+    provider,
     configLaunch,
     (seed) =>
       settingsScript({
@@ -1541,7 +1612,7 @@ export async function adoptTreasury(
   const treasurySettingsOf = (seed: TxInput): PlutusScript =>
     script(
       applyParamsToScript(
-        validatorCode("treasury_settings.spend"),
+        validatorCode("treasury_settings.spend", options.blueprint),
         [
           outputRefToData(seed),
           credentialToData(funderCred),
@@ -1551,8 +1622,9 @@ export async function adoptTreasury(
         "Mesh",
       ),
     );
-  const settingsLaunch = await launchTxOf(settingsAddr, settingsUtxo);
+  const settingsLaunch = await launchTxOf(provider, settingsAddr, settingsUtxo);
   const treasurySeed = await seedOfLaunch(
+    provider,
     settingsLaunch,
     treasurySettingsOf,
     chosen.datum.settings,
@@ -1587,9 +1659,11 @@ export async function adoptTreasury(
     mintPosition === Number.MAX_SAFE_INTEGER
       ? ADOPT_SCAN
       : Math.min(history.length, mintPosition + ADOPT_SCAN);
-  for (let i = 0; i < scanLimit; i += 1) {
-    const io: TxIo = await fetchTxIo(history[i]!);
-    for (const input of io.inputs) {
+  await seedScan({
+    provider,
+    history,
+    scanLimit,
+    visit: (io, input, position) => {
       if (daoSettingsSeed === null) {
         // The DAO settings instance's own hash is a parameter of the vote
         // script, so the seed that reproduces the entry's `vote` field is the
@@ -1604,11 +1678,12 @@ export async function adoptTreasury(
         NETWORK_ID,
       ).address;
       if (io.outputs.some((output) => output.address === address)) {
-        registryHits.push({ seed: input, address, position: i });
+        registryHits.push({ seed: input, address, position });
       }
-    }
-    if (daoSettingsSeed !== null && registryHits.length > 0 && i > mintPosition) break;
-  }
+    },
+    done: (position) =>
+      daoSettingsSeed !== null && registryHits.length > 0 && position > mintPosition,
+  });
   if (daoSettingsSeed === null) {
     throw new RecoveryError(
       `the DAO settings instance behind ${chosen.datum.proposalPolicy} was not found ` +
@@ -1734,6 +1809,7 @@ export async function adoptTreasury(
   const delegationEffectHash = hashOf(delegationEffect(chosen.datum.proposalPolicy));
   return {
     adopted: true,
+    txIds: [],
     provider,
     funder,
     dao,
@@ -1797,6 +1873,225 @@ export async function adoptTreasury(
 }
 
 /**
+ * A treasury read off the chain by its own address: the pieces a flow needs to
+ * act on one it did not deploy in this run.
+ *
+ * A treasury is named by its address alone - that is all the chain shows a
+ * client, and all a page can render - so everything here is recovered from the
+ * address plus the entry that indexes it.
+ */
+export interface TreasuryRef {
+  /** The wallet's own base address (payment = the wallet script). */
+  address: string;
+  walletScript: PlutusScript;
+  walletHash: string;
+  walletUtxo: UTxO;
+  /** The wallet's stake credential, and the reward account it addresses. */
+  stakeCredential: PlutusScript;
+  stakeHash: string;
+  stakeAddress: string;
+  /** The delegation effect's withdraw-0: a delegation poll's fixed option 0. */
+  delegationEffectHash: string;
+  /** The epoch period the wallet's caps charge to, in milliseconds. */
+  interval: number;
+  /** The DAO the treasury answers to. */
+  dao: DaoStack;
+  /** The fee-terms instance a closed poll writes. */
+  settings: {
+    script: PlutusScript;
+    policy: string;
+    address: string;
+    utxo: UTxO;
+    applyDelayMs: number;
+  };
+  /** The fee terms that instance holds. */
+  terms: { applyDelayMs: number; beneficiary: string; rateBps: number };
+}
+
+/**
+ * Read the treasury at `address` off the chain.
+ *
+ * Everything is derived from the address and the index entry that names its
+ * wallet hash, except one thing: the DAO settings instance was launched with a
+ * one-shot seed, and a seed is only recorded in the history of the account that
+ * spent it. **The caller's account must therefore be the one that deployed this
+ * treasury** - `deployTreasury` and the flows below it all take the payer as the
+ * deployment's own funder, and this throws a `RecoveryError` naming that when the
+ * history does not hold the seed.
+ */
+export async function treasuryAt(
+  address: string,
+  options: DeployOptions,
+): Promise<TreasuryRef> {
+  const log = options.log ?? console.log;
+  const provider = options.provider;
+  const funder = options.funder;
+  const blueprint = options.blueprint ?? bundledBlueprint;
+  const admin: Credential = { kind: "key", hash: funder.keyHash };
+  const { scriptHash: walletHash } = deserializeAddress(address);
+
+  const entry = (await entriesAtIndex(provider, blueprint)).find(
+    (candidate) => candidate.datum?.treasury.toLowerCase() === walletHash.toLowerCase(),
+  );
+  const datum = entry?.datum;
+  if (datum === undefined || datum === null) {
+    throw new RecoveryError(
+      `no treasury entry on this chain names the wallet ${walletHash} (${address})`,
+    );
+  }
+  const [seedTxHash = "", seedIndex = ""] = datum.id.split("#");
+  const seed: TxInput = { txHash: seedTxHash, outputIndex: Number(seedIndex) };
+  if (!/^[0-9a-fA-F]{64}$/.test(seed.txHash) || !Number.isInteger(seed.outputIndex)) {
+    throw new RecoveryError(
+      `the entry for ${walletHash} carries no wallet seed: its id is ${datum.id}`,
+    );
+  }
+  const walletScript = smartWalletScript({
+    seedUtxo: seed,
+    settingsPolicy: datum.config,
+    settingsTokenName: SETTINGS_TOKEN_NAME,
+    walletTokenName: WALLET_TOKEN_NAME,
+    admin,
+  });
+  if (hashOf(walletScript) !== walletHash) {
+    throw new RecoveryError(
+      `the entry for ${walletHash} rebuilds a different wallet script ` +
+        `(${hashOf(walletScript)}): its seed ${datum.id} and the caller's key ` +
+        `${funder.keyHash} are not the ones it was deployed with`,
+    );
+  }
+  const walletUtxo = await confirmedUtxo(
+    provider,
+    address,
+    await provider.fetchAddressUTxOs(address),
+    { log },
+  );
+  if (walletUtxo?.output.plutusData === undefined) {
+    throw new RecoveryError(`the treasury wallet at ${address} is not on-chain`);
+  }
+  const delegationEffectHash = hashOf(delegationEffect(datum.proposalPolicy));
+  const stakeCredential = treasuryStakeScript({
+    treasuryPaymentHash: walletHash,
+    walletTokenName: WALLET_TOKEN_NAME,
+    proposalPolicy: datum.proposalPolicy,
+    delegationEffect: delegationEffectHash,
+  });
+  const stakeHash = hashOf(stakeCredential);
+  const interval = options.interval ?? (await devnetEpochMs(provider));
+
+  // ----- the fee-terms instance the entry names ----------------------------
+  const settingsAddr = scriptAddrOf(datum.settings);
+  const settingsUtxo = await confirmedUtxo(
+    provider,
+    settingsAddr,
+    await provider.fetchAddressUTxOs(settingsAddr),
+    { log },
+  );
+  const settingsDatum = decodeSettingsDatum(settingsUtxo?.output.plutusData);
+  if (settingsUtxo === undefined || settingsDatum === null) {
+    throw new RecoveryError(`the fee-terms instance at ${settingsAddr} is not on-chain`);
+  }
+  const terms = decodeTreasurySettings(settingsDatum.current);
+  if (terms === null) {
+    throw new RecoveryError(`the fee-terms instance at ${settingsAddr} carries no terms`);
+  }
+  const treasurySettingsOf = (settingsSeed: TxInput): PlutusScript =>
+    script(
+      applyParamsToScript(
+        validatorCode("treasury_settings.spend", blueprint),
+        [
+          outputRefToData(settingsSeed),
+          credentialToData(admin),
+          credentialToData(admin),
+          SETTINGS_TOKEN_NAME,
+        ],
+        "Mesh",
+      ),
+    );
+  const settingsLaunch = await launchTxOf(provider, settingsAddr, settingsUtxo);
+  const settingsSeed = await seedOfLaunch(
+    provider,
+    settingsLaunch,
+    treasurySettingsOf,
+    datum.settings,
+  );
+  if (settingsSeed === null) {
+    throw new RecoveryError(
+      `the launch transaction ${settingsLaunch} of the fee-terms instance ` +
+        `spends no seed that reproduces ${datum.settings}`,
+    );
+  }
+
+  // ----- the DAO settings instance, by the seed its vote hash pins --------
+  const history = await funderTxHashes(provider, funder.address, ADOPT_HISTORY);
+  let daoSettingsSeed: TxInput | null = null;
+  await seedScan({
+    provider,
+    history,
+    scanLimit: history.length,
+    visit: (_io, input) => {
+      if (daoSettingsSeed !== null) return;
+      if (hashOf(daoStackParts(input, admin, undefined, blueprint).vote) === datum.vote) {
+        daoSettingsSeed = input;
+      }
+    },
+    done: () => daoSettingsSeed !== null,
+  });
+  if (daoSettingsSeed === null) {
+    throw new RecoveryError(
+      `the DAO settings instance behind ${datum.proposalPolicy} was not found among ` +
+        `${funder.address}'s last ${history.length} transactions: the one-shot seed that ` +
+        "launched it is recorded only there, so a treasury can be acted on by the account " +
+        "that deployed it",
+    );
+  }
+  const daoSettingsAddr = scriptAddrOf(
+    hashOf(daoStackParts(daoSettingsSeed, admin, undefined, blueprint).settings),
+  );
+  const daoSettingsUtxo = await confirmedUtxo(
+    provider,
+    daoSettingsAddr,
+    await provider.fetchAddressUTxOs(daoSettingsAddr),
+    { log },
+  );
+  if (daoSettingsUtxo?.output.plutusData === undefined) {
+    throw new RecoveryError(`the DAO settings instance at ${daoSettingsAddr} is not on-chain`);
+  }
+  const daoTimings = daoTimingsOf(daoSettingsUtxo.output.plutusData);
+  if (daoTimings === null) {
+    throw new RecoveryError(
+      `the DAO settings instance at ${daoSettingsAddr} carries no phase lengths`,
+    );
+  }
+  return {
+    address,
+    walletScript,
+    walletHash,
+    walletUtxo,
+    stakeCredential,
+    stakeHash,
+    stakeAddress: rewardAddressOf(stakeHash),
+    delegationEffectHash,
+    interval,
+    dao: daoStackFrom({
+      seedUtxo: daoSettingsSeed,
+      admin,
+      settingsUtxo: daoSettingsUtxo,
+      timings: daoTimings,
+      blueprint,
+    }),
+    settings: {
+      script: treasurySettingsOf(settingsSeed),
+      policy: datum.settings,
+      address: settingsAddr,
+      utxo: settingsUtxo,
+      applyDelayMs: terms.applyDelayMs,
+    },
+    terms,
+  };
+}
+
+/**
  * Deploy the whole stack for `config`, and return the real addresses plus
  * everything a flow needs to keep working with it.
  *
@@ -1807,14 +2102,14 @@ export async function adoptTreasury(
  */
 export async function deployTreasury(
   config: DaoConfig,
-  options: DeployOptions = {},
+  options: DeployOptions,
 ): Promise<DeployedTreasury> {
   const log = options.log ?? console.log;
   const checks = options.checks;
   const scenario = (title: string): void => checks?.scenario(title);
-  const provider = options.provider ?? makeProvider();
-  const interval = options.interval ?? (await devnetEpochMs());
-  const funder = options.funder ?? (await devnetFunder(provider));
+  const provider = options.provider;
+  const interval = options.interval ?? (await devnetEpochMs(provider));
+  const funder = options.funder;
   if (options.adopt === true) {
     const adopted = await adoptTreasury(config, { ...options, provider, interval, funder });
     if (adopted !== null) return adopted;
@@ -1934,6 +2229,9 @@ export async function deployTreasury(
     }
   };
 
+  /** Every transaction this run submits, in the order it landed. */
+  const txIds: string[] = [];
+
   /**
    * Build, sign, submit and wait; the ledger must accept it. `utxos` is called
    * again on every attempt, so a rebuild picks from a freshly read set; `seed`
@@ -1968,6 +2266,7 @@ export async function deployTreasury(
       throw err;
     }
     checks?.pass(label, `accepted (${hash.slice(0, 16)}...)`);
+    txIds.push(hash);
     return hash;
   };
 
@@ -1981,6 +2280,7 @@ export async function deployTreasury(
     accepted,
     utxos: reservableWith(daoSettingsSeed),
     seed: daoSettingsSeed,
+    blueprint: options.blueprint,
     // The phases are part of the deployed configuration (they are hashed into
     // the settings instance's datum), so a deployment that named them - or the
     // `DEMO_PROPOSAL_PHASES_MS` override - decides the round's timeline here.
@@ -2116,6 +2416,7 @@ export async function deployTreasury(
     [funder],
     log,
   );
+  txIds.push(treasuryHash);
   const treasuryUtxo = await scriptOutputOf(provider, treasuryHash, treasuryAddr);
 
   // ----- the wallet, its stake credential, and the bounds it must carry ----
@@ -2143,6 +2444,7 @@ export async function deployTreasury(
     walletTokenName: WALLET_TOKEN_NAME,
     treasuryPolicy,
     interval,
+    blueprint: options.blueprint,
   };
   const built = [
     ...boundsFor(config, boundContext),
@@ -2283,6 +2585,7 @@ export async function deployTreasury(
     [funder],
     log,
   );
+  txIds.push(mintHash);
   const minted = await scriptOutputOf(provider, mintHash, walletAddress);
   log(`  mint ${mintBytes} bytes - wallet NFT at ${walletAddress}`);
 
@@ -2385,6 +2688,7 @@ export async function deployTreasury(
     [funder],
     log,
   );
+  txIds.push(registryHash);
   const registryUtxo = await scriptOutputOf(provider, registryHash, registryAddr);
   log(
     `  registry at ${registryAddr} (policy ${registryPolicy.slice(0, 12)}..., ` +
@@ -2395,6 +2699,7 @@ export async function deployTreasury(
 
   return {
     adopted: false,
+    txIds,
     provider,
     funder,
     dao,

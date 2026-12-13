@@ -2,12 +2,14 @@ import type { UTxO } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import {
+  type YaciProvider
+} from "../../scripts/lib/devnet.js";
+import {
   confirmedUtxo,
   PhantomUtxo,
   type TxFetchPolicy,
-  utxoOf,
-  type YaciProvider,
-} from "../../scripts/lib/devnet.js";
+  utxoOf
+} from "../../src/flows/chain.js";
 
 /**
  * The address route can report a UTxO the chain has never had: on preprod the

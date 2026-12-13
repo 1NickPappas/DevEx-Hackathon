@@ -70,23 +70,28 @@ import {
   runPollRound,
   scriptCred,
   waitUntilChainTimeMs,
-  zeroWithdrawal,
-} from "../lib/dao-round.js";
-import { ALWAYS_TRUE, mintTestToken } from "../lib/fixtures.js";
+  zeroWithdrawal
+} from "../../src/flows/dao-round.js";
+import {
+  ALWAYS_TRUE,
+  mintTestToken
+} from "../../src/flows/fixtures.js";
+import {
+  makeProvider,
+  signAndSubmit,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
   chainNowMs,
   devnetSlotConfig,
   fundedAccount,
-  makeProvider,
   NETWORK_ID,
   scriptOutputOf,
-  signAndSubmit,
   spendableUtxos,
-  waitForTx,
-  type YaciProvider,
-} from "../lib/devnet.js";
+  waitForTx
+} from "../../src/flows/chain.js";
 import {
   type DaoConfig,
   type PeriodSpend,
@@ -102,20 +107,20 @@ import {
   refSource,
   subtractAssets,
   submitSigned,
-  walletDatumFor,
-} from "../lib/deploy.js";
+  walletDatumFor
+} from "../../src/flows/deploy.js";
 import {
   Checks,
   counts,
   describeError,
   printReport,
-  type Report,
-} from "../lib/checks.js";
+  type Report
+} from "../../src/flows/checks.js";
 import {
   attributeRefusal,
   firstLine,
-  type RefusalExpectation,
-} from "../lib/refusal.js";
+  type RefusalExpectation
+} from "../../src/flows/refusal.js";
 
 const ADA = 1_000_000n;
 const USDCX_NAME = stringToHex("USDCx");
@@ -307,7 +312,7 @@ export async function runAssemble(): Promise<Report> {
   // A fresh funder for the wallet: it mints the test assets the deposit takes.
   const funder = await fundedAccount(provider);
 
-  const slotConfig = await devnetSlotConfig();
+  const slotConfig = await devnetSlotConfig(provider);
   // A fixed period grid aligned with slots, so the period containing a
   // transaction's validity range is unambiguous.
   const interval = Math.round(1_000_000 * slotConfig.slotLength);
@@ -804,7 +809,7 @@ export async function runAssemble(): Promise<Report> {
   console.log(
     `  the operator change is queued until ${asDate(nextApply)}; waiting out the timelock ...`,
   );
-  await waitUntilChainTimeMs(nextApply + 1_000, 120_000);
+  await waitUntilChainTimeMs(provider, nextApply + 1_000, 120_000);
   // The queued value: what the `Propose` left at the config address, re-read
   // off the chain rather than assumed.
   const queuedUtxo = await scriptOutputOf(provider, roundHash, walletConfig.address);
@@ -819,7 +824,7 @@ export async function runAssemble(): Promise<Report> {
         next: votedConfig,
         nextApply,
       },
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(ctx.provider),
       applyAuth: adminCred,
     }),
   );
@@ -906,7 +911,7 @@ async function planSpend(
 ): Promise<SpendPlan> {
   const { validFrom, validUntil } = capPeriodWindow(
     ctx.slotConfig,
-    await chainNowMs(),
+    await chainNowMs(ctx.provider),
     ctx.interval,
   );
 
@@ -980,7 +985,7 @@ async function buildSpend(
   parts: PartsInput,
   declaredFee?: bigint,
 ): Promise<{ tx: string; fee: bigint }> {
-  const slots = await devnetSlotConfig();
+  const slots = await devnetSlotConfig(ctx.provider);
   const builder = new TxBuilder({
     network: customNetwork({
       networkId: NETWORK_ID,
@@ -1028,7 +1033,7 @@ async function expectAccepted(
   signers: Account[] = ctx.members,
 ): Promise<string> {
   // The payer funds the fee and its UTxOs are inputs, so it signs too.
-  const hash = await submitSigned([ctx.admin, ...signers], plan.tx);
+  const hash = await submitSigned(ctx.provider, [ctx.admin, ...signers], plan.tx);
   await waitForTx(ctx.provider, hash);
   wallet.state = plan.next;
   wallet.utxo = await scriptOutputOf(ctx.provider, hash, wallet.address);

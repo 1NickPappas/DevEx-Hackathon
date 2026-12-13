@@ -11,11 +11,11 @@ import { applyCborEncoding, mConStr0, resolveScriptHash } from "@meshsdk/core";
 
 import {
   type Account,
+  type ChainProvider,
   newTxBuilder,
   signAndSubmit,
   waitForTx,
-  type YaciProvider,
-} from "./devnet.js";
+} from "./chain.js";
 
 function fixture(rawCompiledCode: string) {
   const cbor = applyCborEncoding(rawCompiledCode);
@@ -30,7 +30,7 @@ export const ALWAYS_TRUE = fixture("5101010023259800a518a4d136564004ae69");
  * moved on. Test-only + devnet-only.
  */
 export async function mintTestTokenParts(
-  provider: YaciProvider,
+  provider: ChainProvider,
   account: Account,
   quantity: bigint,
   policy: string,
@@ -69,13 +69,14 @@ export async function mintTestTokenParts(
  * fixture minting script, and return the transaction hash. Test-only +
  * devnet-only. */
 export async function mintTestToken(
-  provider: YaciProvider,
+  provider: ChainProvider,
   account: Account,
   quantity: bigint,
   policy: string,
   tokenName: string,
 ): Promise<string> {
   const hash = await signAndSubmit(
+    provider,
     account,
     await mintTestTokenParts(provider, account, quantity, policy, tokenName),
   );

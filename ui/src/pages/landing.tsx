@@ -25,6 +25,7 @@ import type { ChainDao } from "@/lib/dao-read";
 import {
   asList,
   asNumber,
+  DEPLOY_CONFIGURED,
   DEPLOY_URL,
   type CreatedDao,
 } from "@/lib/deploy-service";
@@ -57,9 +58,12 @@ const principles = [
 function LandingHeader() {
   const { state, chain } = useDaoDirectory();
   const onChain = chain.status === "ready" && chain.daos.length > 0;
-  // No service answered: creating a DAO from this browser is not available
-  // here, and the control says so instead of leading to a dead form.
-  const noService = state.status === "unreachable";
+  // The local service is a *second* driver, never the published site's. It is
+  // either not part of this build (`not-configured`) or, when it is, reachable
+  // or not — and none of that gates the wallet-driven create, which needs
+  // nothing of ours running.
+  const serviceDown = state.status === "unreachable";
+  const serviceHere = state.status === "ready" || serviceDown;
 
   return (
     <header className="border-b bg-card">
@@ -84,33 +88,28 @@ function LandingHeader() {
           and no per-action vote.
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          {noService ? (
-            <Button
-              variant="outline"
-              disabled
-              title="creating a DAO needs the local deployment service"
-            >
+          <Button asChild>
+            <Link to="/dao/new">
               Create a DAO
-            </Button>
-          ) : (
-            <Button asChild>
-              <Link to="/dao/new">
-                Create a DAO
-                <ArrowRight />
-              </Link>
-            </Button>
-          )}
+              <ArrowRight />
+            </Link>
+          </Button>
           <Button variant="outline" asChild>
             <Link to="/control-room">Open the control room</Link>
           </Button>
         </div>
-        {noService ? (
-          <p className="max-w-3xl text-sm text-muted-foreground">
-            Creating a DAO needs the local deployment service, which this deployment does not run —
-            the treasuries above are read from the chain. `just demo-boot` deploys them on a local
-            devnet; run the service locally to create one from this page.
-          </p>
-        ) : null}
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          Creating a DAO is built and signed <span className="font-medium text-foreground">in your
+          browser, by your own wallet</span> — nothing of ours has to be running. It is about ten to
+          twelve transactions, each confirmed in your wallet, and it parks roughly 450 test ADA in
+          reference-script outputs (most of it recoverable). Your wallet pays every fee.{" "}
+          {serviceHere
+            ? "A local devnet service is also reachable on this machine and can drive the same steps."
+            : null}
+          {serviceDown
+            ? ` The local devnet service at ${DEPLOY_URL} could not be reached — the wallet-driven path does not need it.`
+            : null}
+        </p>
         <p className="text-sm text-muted-foreground">
           Never touched a blockchain?{" "}
           <Link to="/docs" className="font-medium text-foreground underline underline-offset-4">
@@ -320,6 +319,10 @@ function DirectoryNote({ state, chain }: { state: DirectoryState; chain: ChainSt
   }
   if (state.status === "ready") return null;
 
+  // No service is part of this build (`VITE_DEPLOY_URL` unset): the published
+  // site's normal state. There is no request to report and nothing to blame.
+  if (state.status === "not-configured") return null;
+
   // No service answered. On the deployed site that is the normal state - the
   // demo reads the chain and runs no service - so the note above the CTA says
   // what creating a DAO needs, and nothing here calls it a failure.
@@ -458,11 +461,16 @@ export function Landing() {
             chain</span> was found by one query to the DAO directory, and every number on it comes
             from that treasury's own UTxOs — no service of ours is involved. The illustrative
             treasuries are hand-written examples: sample data, no chain, nothing signed, and the
-            list says which mode it is in. A treasury labelled{" "}
-            <span className="font-medium text-foreground">created here</span> was deployed by this
-            browser through the deployment service, to whatever network that service is pointed at
-            (it names it on each row), and every number of its own comes from that deployment's
-            response.
+            list says which mode it is in.{" "}
+            {DEPLOY_CONFIGURED ? (
+              <>
+                A treasury labelled{" "}
+                <span className="font-medium text-foreground">created here</span> was deployed by
+                this browser through the deployment service, to whatever network that service is
+                pointed at (it names it on each row), and every number of its own comes from that
+                deployment's response.
+              </>
+            ) : null}
           </p>
           <ChainNote chain={chain} shown={showChain} />
           <DirectoryNote state={state} chain={chain} />

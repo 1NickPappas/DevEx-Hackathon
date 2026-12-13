@@ -69,9 +69,15 @@ import { deserializeTx } from "@meshsdk/core-cst";
 import {
   decodeSettingsDatum,
   decodeTreasurySettings,
-  decodeWalletSpenders,
-} from "../lib/chain-recover.js";
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+  decodeWalletSpenders
+} from "../../src/flows/chain-recover.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
 import {
   adoptTreasury,
   capPeriodWindow,
@@ -82,32 +88,38 @@ import {
   subtractAssets,
   walletDatumFor,
   walletStateOf,
-  type WalletState,
-  WALLET_TOKEN_NAME,
-} from "../lib/deploy.js";
+  type WalletState
+} from "../../src/flows/deploy.js";
+import {
+  devnetFunder,
+  makeProvider,
+  NETWORK_NAME,
+  ON_DEVNET,
+  STORE_URL,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   chainNowMs,
   confirmedUtxo,
   devnetEpochMs,
-  devnetFunder,
   devnetSlotConfig,
-  makeProvider,
   NETWORK_ID,
-  NETWORK_NAME,
-  ON_DEVNET,
   spendableUtxos,
-  STORE_URL,
-  waitForTx,
-  type YaciProvider,
-} from "../lib/devnet.js";
-import { ALWAYS_TRUE } from "../lib/fixtures.js";
-import { attributeRefusal, firstLine, type RefusalExpectation } from "../lib/refusal.js";
+  waitForTx
+} from "../../src/flows/chain.js";
+import {
+  ALWAYS_TRUE
+} from "../../src/flows/fixtures.js";
+import {
+  attributeRefusal,
+  firstLine,
+  type RefusalExpectation
+} from "../../src/flows/refusal.js";
 import { readEnv, recordPrefix } from "../lib/treasury-env.js";
 import { walletSpendPartsWithReferences } from "../treasury/assemble.js";
 import {
   ADA_CAP,
-  APPLY_DELAY_SECS,
   FEE_BPS,
   FLAGSHIP_THRESHOLD,
   flagshipConfig,
@@ -225,8 +237,8 @@ interface Snapshot {
 /** Read the live state once: the wallet, the payer, and the period now falls in. */
 async function readSnapshot(ctx: Context): Promise<Snapshot> {
   const { validFrom, validUntil } = capPeriodWindow(
-    await devnetSlotConfig(),
-    await chainNowMs(),
+    await devnetSlotConfig(ctx.provider),
+    await chainNowMs(ctx.provider),
     ctx.interval,
     WINDOW_MS,
   );
@@ -366,7 +378,7 @@ async function buildParts(
   snapshot: Snapshot,
   parts: PartsInput,
 ): Promise<{ tx: string; fee: bigint }> {
-  const slots = await devnetSlotConfig();
+  const slots = await devnetSlotConfig(ctx.provider);
   const builder = new TxBuilder({
     network: customNetwork({
       networkId: NETWORK_ID,
@@ -529,7 +541,7 @@ async function runGuardrails(): Promise<Report> {
       tokenUnit,
       feeBeneficiary: beneficiary.keyHash,
     });
-    const interval = await devnetEpochMs();
+    const interval = await devnetEpochMs(provider);
     console.log(`epoch:    ${interval} ms (the period the caps charge to)`);
     console.log("");
     console.log("adopting the live deployment (rebuilding every bound from `../.env`) ...");

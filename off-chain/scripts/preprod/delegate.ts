@@ -106,9 +106,15 @@ import {
 import {
   decodeSettingsDatum,
   toMeshData,
-  type SettingsDatumValue,
-} from "../lib/chain-recover.js";
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+  type SettingsDatumValue
+} from "../../src/flows/chain-recover.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
 import {
   asDate,
   delegationCertificate,
@@ -118,32 +124,40 @@ import {
   runPollRound,
   stakeRegistrationPart,
   type DaoStack,
-  waitUntilChainTimeMs,
-} from "../lib/dao-round.js";
+  waitUntilChainTimeMs
+} from "../../src/flows/dao-round.js";
 import {
   adoptTreasury,
   type DeployedTreasury,
   outRefKey,
-  WALLET_TOKEN_NAME,
-} from "../lib/deploy.js";
+  WALLET_TOKEN_NAME
+} from "../../src/flows/deploy.js";
+import {
+  devnetFunder,
+  makeProvider,
+  NETWORK_NAME,
+  ON_DEVNET,
+  STORE_URL,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
   chainNowMs,
   devnetEpochMs,
-  devnetFunder,
   landTx,
-  makeProvider,
   NETWORK_ID,
-  NETWORK_NAME,
-  ON_DEVNET,
   scriptOutputOf,
-  spendableUtxos,
-  STORE_URL,
-  type YaciProvider,
-} from "../lib/devnet.js";
-import { ALWAYS_TRUE } from "../lib/fixtures.js";
-import { attributeRefusal, firstLine, type RefusalExpectation } from "../lib/refusal.js";
+  spendableUtxos
+} from "../../src/flows/chain.js";
+import {
+  ALWAYS_TRUE
+} from "../../src/flows/fixtures.js";
+import {
+  attributeRefusal,
+  firstLine,
+  type RefusalExpectation
+} from "../../src/flows/refusal.js";
 import { readEnv, recordPrefix } from "../lib/treasury-env.js";
 import {
   ADA,
@@ -578,9 +592,6 @@ export async function runDelegate(): Promise<Report> {
       );
     }
 
-    /** How long the chain has to show a submitted transaction in a block. */
-    const confirmMs = ON_DEVNET ? 120_000 : 900_000;
-
     /** Keep submissions `SUBMIT_SPACING_MS` apart (the Submit API's 5 a minute). */
     let nextSubmitAt = 0;
     async function space(): Promise<void> {
@@ -642,7 +653,7 @@ export async function runDelegate(): Promise<Report> {
       tokenUnit: fixturePolicy + TOKEN_NAME,
       feeBeneficiary: beneficiary.keyHash,
     });
-    const interval = await devnetEpochMs();
+    const interval = await devnetEpochMs(provider);
     console.log("");
     console.log("adopting the live deployment (rebuilding every script from `../.env`) ...");
     const deployed = await adoptTreasury(config, {
@@ -989,7 +1000,7 @@ export async function runDelegate(): Promise<Report> {
     // =====================================================================
     checks.scenario("the poll's phase lengths, through the DAO's own settings path");
     const shortValue = withTimings(terms, DELEGATION_PHASES);
-    const shortFrom = await chainNowMs();
+    const shortFrom = await chainNowMs(provider);
     const shortTiming = proposalTiming({
       validFrom: shortFrom,
       applyDelay: DAO_APPLY_DELAY_MS,
@@ -1021,7 +1032,7 @@ export async function runDelegate(): Promise<Report> {
     }
 
     console.log(`waiting out the instance's ${DAO_APPLY_DELAY_MS / 1_000}s delay on chain ...`);
-    await waitUntilChainTimeMs(proposedDatum.nextApply + 1_000, 300_000);
+    await waitUntilChainTimeMs(provider, proposedDatum.nextApply + 1_000, 300_000);
 
     const shortApplyHash = await accepted(
       "apply the shortened phases",
@@ -1030,7 +1041,7 @@ export async function runDelegate(): Promise<Report> {
         script: dao.settings,
         settingsUtxo: proposed,
         datum: { current: shortValue, next: shortValue, nextApply: proposedDatum.nextApply },
-        validFrom: await chainNowMs(),
+        validFrom: await chainNowMs(provider),
         applyAuth: keyCred(funder),
       }),
     );
@@ -1070,7 +1081,7 @@ export async function runDelegate(): Promise<Report> {
      */
     async function restorePhases(): Promise<void> {
       checks.scenario("restoring the DAO's phases");
-      const restoreFrom = await chainNowMs();
+      const restoreFrom = await chainNowMs(provider);
       const restoreProposeHash = await accepted(
         `propose the DAO's phases back to ${describeTimings(liveTimings)}`,
         funder,
@@ -1097,7 +1108,7 @@ export async function runDelegate(): Promise<Report> {
         );
       }
       console.log(`waiting out the instance's ${DAO_APPLY_DELAY_MS / 1_000}s delay on chain ...`);
-      await waitUntilChainTimeMs(restoreDatum.nextApply + 1_000, 300_000);
+      await waitUntilChainTimeMs(provider, restoreDatum.nextApply + 1_000, 300_000);
 
       const restoreApplyHash = await accepted(
         "apply the restored phases",
@@ -1110,7 +1121,7 @@ export async function runDelegate(): Promise<Report> {
             next: terms.current,
             nextApply: restoreDatum.nextApply,
           },
-          validFrom: await chainNowMs(),
+          validFrom: await chainNowMs(provider),
           applyAuth: keyCred(funder),
         }),
       );

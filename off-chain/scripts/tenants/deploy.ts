@@ -53,8 +53,16 @@ import {
 } from "@meshsdk/core";
 import { SETTINGS_TOKEN_NAME, walletDepositParts } from "@contracts-library/meshjs";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
-import { useValidator } from "../lib/dao-round.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  useValidator
+} from "../../src/flows/dao-round.js";
 import {
   capPeriodWindow,
   deployTreasury,
@@ -68,9 +76,13 @@ import {
   type DeployedTreasury,
   type RegistryAuth,
   type Spender,
-  type Wallet,
-  type WalletState,
-} from "../lib/deploy.js";
+  type WalletState
+} from "../../src/flows/deploy.js";
+import {
+  makeProvider,
+  NETWORK_NAME,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
@@ -78,20 +90,19 @@ import {
   devnetSlotConfig,
   fundedAccount,
   landTx,
-  makeProvider,
-  NETWORK_NAME,
   scriptOutputOf,
   spendableUtxos,
-  waitForTx,
-  type YaciProvider,
-} from "../lib/devnet.js";
-import { ALWAYS_TRUE } from "../lib/fixtures.js";
+  waitForTx
+} from "../../src/flows/chain.js";
+import {
+  ALWAYS_TRUE
+} from "../../src/flows/fixtures.js";
 import {
   attributeRefusal,
   firstLine,
   type Refusal,
-  type RefusalExpectation,
-} from "../lib/refusal.js";
+  type RefusalExpectation
+} from "../../src/flows/refusal.js";
 import { payerAddresses, walletSpendPartsWithReferences } from "../treasury/assemble.js";
 
 // ------------------------------------------------------------------ constants
@@ -176,7 +187,7 @@ export async function runTenants(): Promise<Report> {
   const checks = new Checks();
   try {
     const provider = makeProvider();
-    const slotConfig = await devnetSlotConfig();
+    const slotConfig = await devnetSlotConfig(provider);
     const log = (message: string): void => console.log(`  ${message}`);
 
     // ----- two clients, two deployers ---------------------------------------
@@ -590,7 +601,7 @@ async function planMovement(p: {
   const { wallet, spenders, config, settings } = p.instance.deployed;
   const { validFrom, validUntil } = capPeriodWindow(
     p.slotConfig,
-    await chainNowMs(),
+    await chainNowMs(p.provider),
     INTERVAL_MS,
   );
   const period = periodEnd(validFrom, INTERVAL_MS);
@@ -743,7 +754,7 @@ async function fundWallet(
     }),
     spendableUtxos(await provider.fetchAddressUTxOs(deployer.address)),
   );
-  const hash = await submitSigned([deployer], tx);
+  const hash = await submitSigned(provider, [deployer], tx);
   await waitForTx(provider, hash);
   deployed.wallet.utxo = await scriptOutputOf(provider, hash, deployed.wallet.address);
   log(`${instance.tenant.label}: wallet funded (${hash.slice(0, 16)}...)`);

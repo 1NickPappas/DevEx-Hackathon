@@ -16,9 +16,16 @@
  * deployment and no directory, and this module says exactly that — it never
  * invents an id, a tx id or an address.
  *
- * Default endpoint: `http://localhost:8787` (the devnet owns 8080/1337/10000/3001);
- * override with `VITE_DEPLOY_URL`.
+ * **It is opt-in, and local-devnet-only.** `DEPLOY_CONFIGURED` is true only when
+ * `VITE_DEPLOY_URL` was set explicitly at build time; the published site sets
+ * nothing, so it never points at the visitor's own machine and every
+ * service-backed control is hidden in favour of the wallet-driven path. The
+ * fallback below exists only for a build that *did* opt in but named no URL —
+ * the local dev's default.
  */
+
+export const DEPLOY_CONFIGURED: boolean =
+  (import.meta.env.VITE_DEPLOY_URL ?? "").trim().length > 0;
 
 export const DEPLOY_URL: string = (
   import.meta.env.VITE_DEPLOY_URL ?? "http://localhost:8787"

@@ -368,9 +368,11 @@ affordable and a real spend, rather than something a guard prevents
   chain`, the flagship's address, **117 ADA +2**, operators **3 of 5**, active
   proposals **1**) and **Second community** (`5 ADA +1`, **2 of 3**, 0) - every
   number taken from that treasury's own UTxOs, and agreeing with the reads above.
-  The page also says plainly what it cannot do here: creating a DAO needs the
-  local deployment service, which this deployment does not run, so it explains
-  that rather than showing a dead form. See `images/ui-preprod.webp`.
+  Its write steps are the visitor's own: the published page builds and signs them
+  in the browser from a CIP-30 wallet and pays their fees from it. The deployment
+  service is a **local-devnet-only** driver - the published build never points at
+  one, and it must not, because that would mean the demo only worked while
+  somebody's laptop was awake. See `images/ui-preprod.webp`.
 
 - **a second deployment, created through the service's own API on preprod** -
 the same `POST /api/daos` a judge's click makes, with an empty body. It is
@@ -385,6 +387,16 @@ path
 - **a deposit into it**, `POST /api/daos/dao-74d1019d4a25/fund {}`: tx
 `d140b58c80ac424776c0d9a568c049d5417a6efe69f3fadf0345f5a25a1145ed`, 5 ADA, in
 42 s, and the treasury read back at 10 ADA
+
+- **a delegation on preprod, through the walkthrough's own step** - `POST
+  /api/daos/dao-74d1019d4a25/delegate {}` returned **8 transaction ids** in
+  **21m43s**, plus a stake address and a pool id, and the chain agrees: the
+  account reads back `registered: true`, `active: true` and that same
+  `pool1wn6a6f23...`, while the treasury itself still holds its 10 ADA and its
+  two assets - a delegation moves the stake, never the money. That is the whole
+  of step 4 - the registration, the poll that authorises it, and the
+  certificate - on a public network, and 21m43s is the honest duration the guide
+  now quotes for preprod
 
 Not run, with the reason:
 

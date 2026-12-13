@@ -16,18 +16,24 @@
 import { deserializeAddress } from "@meshsdk/core";
 
 import {
-  buildWith,
-  describeError,
   devnetFunder,
   makeProvider,
   NETWORK_NAME,
   ON_DEVNET,
-  signAndSubmit,
-  spendableUtxos,
-  waitForTx,
+  signAndSubmit
 } from "../lib/devnet.js";
-import { depositParts } from "../lib/deposit.js";
-import { WALLET_TOKEN_NAME } from "../lib/deploy.js";
+import {
+  buildWith,
+  describeError,
+  spendableUtxos,
+  waitForTx
+} from "../../src/flows/chain.js";
+import {
+  depositParts
+} from "../../src/flows/deposit.js";
+import {
+  WALLET_TOKEN_NAME
+} from "../../src/flows/deploy.js";
 import { recordFor } from "../lib/treasury-env.js";
 
 /** Lovelace moved into the treasury: 5 ADA by default. */

@@ -63,19 +63,26 @@ import {
   withdrawal,
 } from "@meshsdk/core";
 
-import { bundledBlueprint, findValidator } from "../../src/contract.js";
+import { bundledBlueprint, findValidator, type Blueprint } from "../contract.js";
 import {
   type Account,
   buildWith,
   chainNowMs,
+  type ChainProvider,
   landTx,
   NETWORK_ID,
-  ON_DEVNET,
   scriptOutputOf,
   spendableUtxos,
-  type YaciProvider,
-} from "./devnet.js";
+} from "./chain.js";
 import { ALWAYS_TRUE, mintTestToken } from "./fixtures.js";
+
+/**
+ * The environment a flow may read a documented override from.
+ *
+ * The flows never touch `process.env`: a Node driver hands its own environment
+ * in (`scripts/lib/devnet.ts` does), and a browser driver hands nothing.
+ */
+export type EnvLike = Record<string, string | undefined>;
 
 /** hex("stake") - the DAO's staked token name, minted by the fixture policy. */
 const STAKE_TOKEN_NAME = "7374616b65";
@@ -162,7 +169,8 @@ export const DEMO_PHASES: ProposalTimingConfig = {
  * transaction inside the ledger's forecast horizon.
  */
 export function proposalTimings(
-  env: NodeJS.ProcessEnv = process.env,
+  env: EnvLike = {},
+  devnet = false,
 ): ProposalTimingConfig {
   const override = env.DEMO_PROPOSAL_PHASES_MS?.trim();
   if (override !== undefined && override !== "") {
@@ -178,7 +186,7 @@ export function proposalTimings(
     }
     return { draftLength: draft!, votingLength: voting!, tallyLength: tally! };
   }
-  return ON_DEVNET ? DEVNET_PHASES : PUBLIC_PHASES;
+  return devnet ? DEVNET_PHASES : PUBLIC_PHASES;
 }
 
 /** Milliseconds of slack taken past a phase boundary before acting. */
@@ -217,15 +225,20 @@ const SETTINGS_MIN_UTXO = 4_000_000n;
 // -------------------------------------------------------------- small helpers
 
 /** One of our validators, parameterised in Aiken's blueprint order. */
-export function useValidator(name: string, params: unknown[]): PlutusScript {
-  if (bundledBlueprint === null) {
+export function useValidator(
+  name: string,
+  params: unknown[],
+  blueprint: Blueprint | null = bundledBlueprint,
+): PlutusScript {
+  if (blueprint === null) {
     throw new Error(
-      "No blueprint bundled - run `just -f on-chain/Justfile build` first.",
+      "No blueprint: run `just -f on-chain/Justfile build` first, or pass the " +
+        "compiled one to the flow.",
     );
   }
   return {
     code: applyParamsToScript(
-      findValidator(bundledBlueprint, name),
+      findValidator(blueprint, name),
       params as never,
       "Mesh",
     ),
@@ -249,17 +262,18 @@ const sleep = (ms: number): Promise<void> => {
   return promise;
 };
 
-/** Poll until the devnet's chain time reaches `targetMs`. */
+/** Poll until the chain's own time reaches `targetMs`. */
 export async function waitUntilChainTimeMs(
+  provider: ChainProvider,
   targetMs: number,
   timeoutMs = 120_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if ((await chainNowMs()) >= targetMs) return;
+    if ((await chainNowMs(provider)) >= targetMs) return;
     await sleep(1_000);
   }
-  throw new Error(`devnet did not reach time ${targetMs} within ${timeoutMs}ms`);
+  throw new Error(`the chain did not reach time ${targetMs} within ${timeoutMs}ms`);
 }
 
 /** A POSIX-ms timestamp as human-readable evidence. */
@@ -275,7 +289,7 @@ const stakeTokenPolicy = (): string =>
 
 /** Mint `quantity` of the DAO's staked token to `account` (fixture policy). */
 export async function fundStakeToken(
-  provider: YaciProvider,
+  provider: ChainProvider,
   account: Account,
   quantity: bigint,
 ): Promise<void> {
@@ -297,7 +311,7 @@ export async function fundStakeToken(
  * rejects a second registration of the same credential.
  */
 export async function registerScriptCredential(
-  provider: YaciProvider,
+  provider: ChainProvider,
   payer: Account,
   scriptHash: string,
   /** The UTxOs to pay from, re-read on every attempt (defaults to the chain). */
@@ -440,14 +454,16 @@ export interface DaoStackParts {
  *
  * `timings` is the poll's phase lengths, and it is **not** part of that
  * identity: the settings instance's hash depends on its seed, auths and token
- * name, never on the `DaoSettings` value the launch writes into its datum. A
- * caller that names none gets `proposalTimings()` (the `DEMO_PROPOSAL_PHASES_MS`
- * override, else the network's default).
+ * name, never on the `DaoSettings` value the launch writes into its datum. The
+ * default is a placeholder: nothing hashed here depends on it, and every caller
+ * that writes the phases into a datum resolves them from its own provider
+ * (`launchDao`) or names them outright.
  */
 export function daoStackParts(
   seedUtxo: TxInput,
   admin: Credential,
   timings: ProposalTimingConfig = proposalTimings(),
+  blueprint: Blueprint | null = bundledBlueprint,
 ): DaoStackParts {
   const stakePolicy = stakeTokenPolicy();
   const stakeTokenUnit = stakePolicy + STAKE_TOKEN_NAME;
@@ -471,13 +487,17 @@ export function daoStackParts(
   const stake = stakeScript(params);
   const proposal = proposalScript(params);
   const proposalPolicy = resolveScriptHash(proposal.code, "V3");
-  const vote = useValidator("treasury_vote.spend", [
-    stakePolicy,
-    STAKE_TOKEN_NAME,
-    settingsPolicy,
-    SETTINGS_TOKEN_NAME,
-    CANCEL_CUTOFF,
-  ]);
+  const vote = useValidator(
+    "treasury_vote.spend",
+    [
+      stakePolicy,
+      STAKE_TOKEN_NAME,
+      settingsPolicy,
+      SETTINGS_TOKEN_NAME,
+      CANCEL_CUTOFF,
+    ],
+    blueprint,
+  );
 
   return {
     timings,
@@ -513,9 +533,16 @@ export function daoStackFrom(p: {
    * run against a rebuilt stack must use the deployed ones (`daoTimingsOf`).
    */
   timings: ProposalTimingConfig;
+  /** The compiled blueprint the validators come from (defaults to this build's). */
+  blueprint?: Blueprint | null;
 }): DaoStack {
   return {
-    ...daoStackParts(p.seedUtxo, p.admin, p.timings),
+    ...daoStackParts(
+      p.seedUtxo,
+      p.admin,
+      p.timings,
+      p.blueprint ?? bundledBlueprint,
+    ),
     settingsUtxo: p.settingsUtxo,
     thresholds: THRESHOLDS,
   };
@@ -526,7 +553,7 @@ export function daoStackFrom(p: {
  * resolve at run time), the stake and proposal validators, and our vote fork.
  */
 export async function launchDao(p: {
-  provider: YaciProvider;
+  provider: ChainProvider;
   payer: Account;
   /** Submit the launch and record its check. */
   accepted: (
@@ -553,9 +580,12 @@ export async function launchDao(p: {
    * written into its `DaoSettings` datum - the DAO's `proposal` validator then
    * enforces them - so they are part of the *deployed configuration*: a round
    * that `openProposalRound`/`runPollRound` runs against this stack reads them
-   * back off `DaoStack.timings`. Defaults to `proposalTimings()`.
+   * back off `DaoStack.timings`. Defaults to what the provider states for its
+   * network (`ChainProvider.pollPhases`), else the public-network phases.
    */
   timings?: ProposalTimingConfig;
+  /** The compiled blueprint the validators come from (defaults to this build's). */
+  blueprint?: Blueprint | null;
 }): Promise<DaoStack> {
   const { provider, payer, accepted, utxos, seed: chosen } = p;
   // Read from the chain, not the wallet's cache: this is the deployment's first
@@ -572,7 +602,12 @@ export async function launchDao(p: {
         `parameter of the script it launches)`,
     );
   }
-  const parts = daoStackParts(seed.input, keyCred(payer), p.timings);
+  const parts = daoStackParts(
+    seed.input,
+    keyCred(payer),
+    p.timings ?? provider.pollPhases ?? proposalTimings(),
+    p.blueprint ?? bundledBlueprint,
+  );
 
   const daoSettings: DaoSettings = {
     thresholds: THRESHOLDS,
@@ -606,7 +641,7 @@ export async function launchDao(p: {
 
 /** Create a stake position holding `quantity` of the DAO's staked token. */
 async function createPosition(p: {
-  provider: YaciProvider;
+  provider: ChainProvider;
   dao: DaoStack;
   owner: Account;
   quantity: bigint;
@@ -651,7 +686,7 @@ export interface Poll {
 
 /** The parameters a poll round needs - shared by the two entry points below. */
 export interface PollRoundParams {
-  provider: YaciProvider;
+  provider: ChainProvider;
   dao: DaoStack;
   /** Pays and takes the change for every transaction; proposes and tallies. */
   proposer: Account;
@@ -763,7 +798,7 @@ export async function openProposalRound(
   // Create the poll. `start_time` is the create transaction's validity upper
   // bound, which the ledger reports as a slot start - hence the window being a
   // whole number of slots.
-  const validFrom = await chainNowMs();
+  const validFrom = await chainNowMs(provider);
   const startTime = validFrom + (p.createWindowMs ?? CREATE_WINDOW_MS);
   const proposalId = nftNameFromRef(openerStake.input);
   const draftDatum: ProposalDatum = {
@@ -810,7 +845,7 @@ export async function openProposalRound(
     ...draftDatum,
     status: { kind: "Voting" },
   };
-  const acceptFrom = await chainNowMs();
+  const acceptFrom = await chainNowMs(provider);
   const votingHash = await accepted(
     `${p.label}: accept draft (Draft -> Voting)`,
     proposer,
@@ -842,7 +877,7 @@ export async function openProposalRound(
     votedOption,
     stake: voterInStake,
   };
-  const voteFrom = await chainNowMs();
+  const voteFrom = await chainNowMs(provider);
   const voteHash = await accepted(
     `${p.label}: vote (option ${votedOption}, ${voterInStake} staked, execute >= ${dao.thresholds.execute})`,
     voter,
@@ -903,6 +938,7 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
   // Voting -> Tally, then count the vote.
   const endVotingFrom = votingEnd + PHASE_SLACK;
   await waitUntilChainTimeMs(
+    provider,
     endVotingFrom,
     endVotingFrom - Date.now() + PHASE_WAIT_HEADROOM_MS,
   );
@@ -921,7 +957,7 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
       script: dao.proposal,
       proposalUtxo: votingUtxo,
       datum: votingDatum,
-      validFrom: await chainNowMs(),
+      validFrom: await chainNowMs(provider),
       continuationDatum: tallyStageDatum,
     }),
   );
@@ -940,7 +976,7 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
       ),
     },
   };
-  const tallyFrom = await chainNowMs();
+  const tallyFrom = await chainNowMs(provider);
   const tallyHash = await accepted(
     `${p.label}: tally (${voterInStake} staked for option ${votedOption})`,
     proposer,
@@ -965,6 +1001,7 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
   const tallyEnd = votingEnd + dao.timings.tallyLength;
   const closeFrom = tallyEnd + PHASE_SLACK;
   await waitUntilChainTimeMs(
+    provider,
     closeFrom,
     closeFrom - Date.now() + PHASE_WAIT_HEADROOM_MS,
   );
@@ -973,7 +1010,7 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
     tallied,
     datum: countedDatum,
     async closure(effect, extraFor) {
-      const closureFrom = await chainNowMs();
+      const closureFrom = await chainNowMs(provider);
       // Drop the `EndProposal`'s own validity: `extraFor`'s parts carry the
       // transaction's single validity range (a `Propose` sets a finite upper
       // bound, and two ranges would contradict).

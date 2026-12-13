@@ -13,7 +13,13 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "paths": { "@/*": ["./src/*"] }
+    "paths": {
+      "@/*": ["./src/*"],
+      "@contracts-library/meshjs": ["./node_modules/@contracts-library/meshjs"],
+      "@contracts-library/meshjs/*": ["./node_modules/@contracts-library/meshjs/*"],
+      "@meshsdk/core": ["./node_modules/@meshsdk/core"],
+      "@meshsdk/core-cst": ["./node_modules/@meshsdk/core-cst"]
+    }
   },
   "include": ["src", "vite.config.ts"]
 }

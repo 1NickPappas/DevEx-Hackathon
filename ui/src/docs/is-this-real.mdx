@@ -32,8 +32,8 @@ The **Evidence** page keeps the other half of the promise: every verdict this pl
 
 ## What you can and cannot do here
 
-- The **Wallet** page can connect to your own browser wallet and read its real address and balance — or, with no wallet, read a throwaway address on a local test network. It only reads. It never signs your money away and never sends anything.
-- The **Create a DAO** page needs a small helper running on your own machine, because creating a DAO is a long chain of transactions. This deployment does not run one, so the button is switched off and says so. Run it locally to see the whole thing work.
+- The **Wallet** page can connect to your own browser wallet and read its real address and balance — or, with no wallet, read a throwaway address on a local test network. That page only reads: it never signs and never sends.
+- The **Create a DAO** page can build and sign a real deployment **in your browser, with your own wallet** — and so can the Fund, Propose and Stake steps on a treasury's page (Propose and Stake need a treasury your own wallet deployed, because they rebuild its configuration from the chain and only the deployer holds the one piece the chain does not carry). Nothing is signed for you, and your wallet pays every transaction's fee. It is a long chain of transactions (a creation is ten to twelve, each confirmed in your wallet), so the page says how many, how much and how long before you start — and on preprod "how long" is tens of minutes, almost all of it waiting for blocks. Nothing times out; the page shows the flow's progress while you wait. A local deployment service, when one is running, is an alternative driver of the same flows; the published site does not use it.
 
 ## What is not finished yet
 

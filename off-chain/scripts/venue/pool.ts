@@ -51,9 +51,25 @@ import {
 } from "@meshsdk/core";
 import { blake2b } from "@meshsdk/core-cst";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
-import { devnetFunder, landTx, makeProvider, newTxBuilder, spendableUtxos } from "../lib/devnet.js";
-import { outRefKey } from "../lib/deploy.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  devnetFunder,
+  makeProvider
+} from "../lib/devnet.js";
+import {
+  landTx,
+  newTxBuilder,
+  spendableUtxos
+} from "../../src/flows/chain.js";
+import {
+  outRefKey
+} from "../../src/flows/deploy.js";
 import { sortsBefore, venueValidator } from "./sundae.js";
 
 const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));

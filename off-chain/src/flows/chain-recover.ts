@@ -22,7 +22,7 @@
 import { type ProposalTimingConfig } from "@contracts-library/meshjs";
 import { type Data, deserializeDatum, type TxInput, type UTxO } from "@meshsdk/core";
 
-import { describeError, STORE_URL } from "./devnet.js";
+import { type ChainProvider, describeError, storeUrlOf } from "./chain.js";
 
 /** One spent input, in the store's own shape: the out-reference, and its address. */
 export interface RawInput extends TxInput {
@@ -298,16 +298,18 @@ export function isRegistryDatum(datum: SettingsDatumValue): boolean {
  * the chain gives us for "which of several matching deployments is the latest".
  */
 export async function funderTxHashes(
+  provider: ChainProvider,
   address: string,
   limit: number,
 ): Promise<string[]> {
   // The store pages 100 at a time (Blockfrost's cap), so a caller asking for
   // more than that has to walk the pages - one request each.
+  const storeUrl = storeUrlOf(provider);
   const hashes: string[] = [];
   for (let page = 1; hashes.length < limit; page += 1) {
     const count = Math.min(100, limit - hashes.length);
     const res = await fetch(
-      `${STORE_URL}addresses/${address}/transactions?count=${count}&page=${page}`,
+      `${storeUrl}addresses/${address}/transactions?count=${count}&page=${page}`,
     );
     if (!res.ok) throw new Error(`/addresses/.../transactions failed: HTTP ${res.status}`);
     const list: unknown = await res.json();
@@ -380,11 +382,13 @@ export function scriptRefCode(cbor: string): { code: string; version: ScriptVers
  * known without reconstructing the parameters the deployment was built from.
  */
 export async function scriptByHash(
+  provider: ChainProvider,
   hash: string,
 ): Promise<{ code: string; version: ScriptVersion }> {
+  const storeUrl = storeUrlOf(provider);
   const [infoRes, cborRes] = await Promise.all([
-    fetch(`${STORE_URL}scripts/${hash}`),
-    fetch(`${STORE_URL}scripts/${hash}/cbor`),
+    fetch(`${storeUrl}scripts/${hash}`),
+    fetch(`${storeUrl}scripts/${hash}/cbor`),
   ]);
   if (!infoRes.ok) throw new Error(`/scripts/${hash} failed: HTTP ${infoRes.status}`);
   if (!cborRes.ok) throw new Error(`/scripts/${hash}/cbor failed: HTTP ${cborRes.status}`);
@@ -405,8 +409,11 @@ export async function scriptByHash(
 }
 
 /** One transaction's inputs and outputs. */
-export async function fetchTxIo(txHash: string): Promise<TxIo> {
-  const res = await fetch(`${STORE_URL}txs/${txHash}/utxos`);
+export async function fetchTxIo(
+  provider: ChainProvider,
+  txHash: string,
+): Promise<TxIo> {
+  const res = await fetch(`${storeUrlOf(provider)}txs/${txHash}/utxos`);
   if (!res.ok) throw new Error(`/txs/${txHash}/utxos failed: HTTP ${res.status}`);
   const body = (await res.json()) as RawTxIo;
   const inputs: RawInput[] = [];
@@ -430,8 +437,11 @@ export async function fetchTxIo(txHash: string): Promise<TxIo> {
 }
 
 /** The funder's UTxOs at `address`, as the store reports them. */
-export async function rawAddressUtxos(address: string): Promise<RawOutput[]> {
-  const res = await fetch(`${STORE_URL}addresses/${address}/utxos`);
+export async function rawAddressUtxos(
+  provider: ChainProvider,
+  address: string,
+): Promise<RawOutput[]> {
+  const res = await fetch(`${storeUrlOf(provider)}addresses/${address}/utxos`);
   if (!res.ok) throw new Error(`/addresses/${address}/utxos failed: HTTP ${res.status}`);
   const list: unknown = await res.json();
   if (!Array.isArray(list)) return [];

@@ -24,16 +24,26 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { type PlutusScript, resolveScriptHash, type UTxO } from "@meshsdk/core";
 import { walletDepositParts } from "@contracts-library/meshjs";
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  devnetFunder,
+  makeProvider,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   buildWith,
-  devnetFunder,
   landTx,
-  makeProvider,
-  spendableUtxos,
-  type YaciProvider,
-} from "../lib/devnet.js";
-import { mintTestTokenParts } from "../lib/fixtures.js";
+  spendableUtxos
+} from "../../src/flows/chain.js";
+import {
+  mintTestTokenParts
+} from "../../src/flows/fixtures.js";
 
 const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
 

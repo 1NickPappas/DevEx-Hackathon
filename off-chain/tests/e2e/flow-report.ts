@@ -29,7 +29,7 @@ import { MeshWallet, resolveTxHash } from "@meshsdk/core";
 import {
   NETWORK_NAME,
   ON_DEVNET,
-  STORE_URL_DISPLAY,
+  STORE_URL_DISPLAY
 } from "../../scripts/lib/devnet.js";
 
 /** One flow runner's turn in the full flow. */

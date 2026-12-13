@@ -23,12 +23,23 @@ import {
   type ReactNode,
 } from "react";
 
-import { failureMessage, listDaos, type CreatedDao } from "@/lib/deploy-service";
+import {
+  DEPLOY_CONFIGURED,
+  failureMessage,
+  listDaos,
+  type CreatedDao,
+} from "@/lib/deploy-service";
 import type { ChainDao } from "@/lib/dao-read";
 
-/** The deployment service's answer. */
+/**
+ * The deployment service's answer. `not-configured` is the published site's
+ * normal state: `VITE_DEPLOY_URL` was never set, so no request is made at all
+ * and the service-backed controls are hidden rather than pointed at the
+ * visitor's own machine.
+ */
 export type DirectoryState =
   | { status: "loading" }
+  | { status: "not-configured" }
   | { status: "ready"; daos: CreatedDao[] }
   | { status: "unreachable"; message: string };
 
@@ -56,6 +67,10 @@ export function DaoDirectoryProvider({ children }: { children: ReactNode }) {
   const [chain, setChain] = useState<ChainState>({ status: "loading" });
 
   const refresh = useCallback(async () => {
+    if (!DEPLOY_CONFIGURED) {
+      setState({ status: "not-configured" });
+      return;
+    }
     const result = await listDaos();
     if (result.ok) setState({ status: "ready", daos: result.daos });
     else setState({ status: "unreachable", message: failureMessage(result.failure) });

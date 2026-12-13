@@ -104,33 +104,46 @@ import {
 } from "@meshsdk/core";
 import { authorizationParts, SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
-import { attributeRefusal, firstLine, type RefusalExpectation } from "../lib/refusal.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  attributeRefusal,
+  firstLine,
+  type RefusalExpectation
+} from "../../src/flows/refusal.js";
+import {
+  devnetFunder,
+  makeProvider,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   buildWith,
   chainNowMs,
-  devnetFunder,
   devnetSlotConfig,
   landTx,
-  makeProvider,
   NETWORK_ID,
   scriptOutputOf,
   spendableUtxos,
-  utxoOf,
-  type YaciProvider,
-} from "../lib/devnet.js";
+  utxoOf
+} from "../../src/flows/chain.js";
 import {
   boundsFor,
   capPeriodWindow,
-  outRefKey,
   periodEnd,
   subtractAssets,
   validatorCode,
   WALLET_TOKEN_NAME,
-  walletDatumFor,
-} from "../lib/deploy.js";
-import { scriptCred } from "../lib/dao-round.js";
+  walletDatumFor
+} from "../../src/flows/deploy.js";
+import {
+  scriptCred
+} from "../../src/flows/dao-round.js";
 import { walletSpendPartsWithReferences } from "../treasury/assemble.js";
 
 const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
@@ -352,7 +365,7 @@ const PAYER_CAP = 20_000_000n;
 
 /** A builder on the devnet's own slot clock, as `redeem.ts` builds one. */
 async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
-  const slots = await devnetSlotConfig();
+  const slots = await devnetSlotConfig(provider);
   return new TxBuilder({
     network: customNetwork({
       networkId: NETWORK_ID,
@@ -868,7 +881,7 @@ export async function runVenueOrderWithdrawal(): Promise<Report> {
     if (orderUtxo === undefined) {
       checks.fail("the withdrawal order is recorded", "there is no order UTxO to record");
     } else {
-      const at = await chainNowMs();
+      const at = await chainNowMs(provider);
       recordWithdrawalOrder({
         tx: orderHash,
         utxo: orderUtxo.input,
@@ -951,7 +964,7 @@ export async function runVenueOrder(): Promise<Report> {
 
     // ----- the order's datum --------------------------------------------
     checks.scenario("the order's datum");
-    const openedAt = await chainNowMs();
+    const openedAt = await chainNowMs(provider);
     // MeshJS carries quantities as strings; bigints are for our own arithmetic.
     const offer = [
       { unit: "lovelace", quantity: OFFER_ADA.toString() },
@@ -978,7 +991,7 @@ export async function runVenueOrder(): Promise<Report> {
     // clamps the window to a short span inside the period containing `openedAt`,
     // which is also the period the accumulators below are written for.
     const { validFrom, validUntil } = capPeriodWindow(
-      await devnetSlotConfig(),
+      await devnetSlotConfig(provider),
       openedAt,
       record.treasury.interval,
     );

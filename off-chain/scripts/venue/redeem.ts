@@ -92,23 +92,39 @@ import {
   type UTxO,
 } from "@meshsdk/core";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
-import { scriptCred } from "../lib/dao-round.js";
-import { outRefKey, validatorCode } from "../lib/deploy.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  scriptCred
+} from "../../src/flows/dao-round.js";
+import {
+  outRefKey,
+  validatorCode
+} from "../../src/flows/deploy.js";
+import {
+  devnetFunder,
+  makeProvider,
+  type YaciProvider
+} from "../lib/devnet.js";
 import {
   type Account,
   chainNowMs,
-  devnetFunder,
   devnetSlotConfig,
   fundedAccount,
   landTx,
-  makeProvider,
   NETWORK_ID,
   spendableUtxos,
-  utxoOf,
-  type YaciProvider,
-} from "../lib/devnet.js";
-import { attributeRefusal, firstLine } from "../lib/refusal.js";
+  utxoOf
+} from "../../src/flows/chain.js";
+import {
+  attributeRefusal,
+  firstLine
+} from "../../src/flows/refusal.js";
 
 const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
 
@@ -173,7 +189,7 @@ function script(code: string): PlutusScript {
 
 /** A parts builder on the devnet's own slot clock. */
 async function partsBuilder(provider: YaciProvider): Promise<TxBuilder> {
-  const slots = await devnetSlotConfig();
+  const slots = await devnetSlotConfig(provider);
   return new TxBuilder({
     network: customNetwork({
       networkId: NETWORK_ID,
@@ -467,7 +483,7 @@ export async function runVenueRedeem(): Promise<Report> {
       } catch (err) {
         failure = err;
       }
-      const at = asDate(await chainNowMs());
+      const at = asDate(await chainNowMs(provider));
       if (failure === undefined) {
         checks.fail(
           `the ${p.case}`,
@@ -564,7 +580,7 @@ export async function runVenueRedeem(): Promise<Report> {
         : `${held?.quantity} LP at ${walletAddress.slice(0, 24)}...`,
     );
 
-    const at = await chainNowMs();
+    const at = await chainNowMs(provider);
     recordRedeem({
       tx: redeemHash,
       spent: spentAt,

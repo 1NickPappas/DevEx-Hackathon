@@ -57,19 +57,31 @@ import {
   resolveScriptHash,
 } from "@meshsdk/core";
 
-import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
-import { keyCred, scriptCred, useValidator } from "../lib/dao-round.js";
+import {
+  Checks,
+  counts,
+  describeError,
+  printReport,
+  type Report
+} from "../../src/flows/checks.js";
+import {
+  keyCred,
+  scriptCred,
+  useValidator
+} from "../../src/flows/dao-round.js";
+import {
+  devnetFunder,
+  makeProvider,
+  STORE_URL
+} from "../lib/devnet.js";
 import {
   buildWith,
   chainNowMs,
-  devnetFunder,
+  type ChainProvider,
   fundedAccount,
   landTx,
-  makeProvider,
-  NETWORK_ID,
-  scriptOutputOf,
-  STORE_URL,
-} from "../lib/devnet.js";
+  scriptOutputOf
+} from "../../src/flows/chain.js";
 
 const RECORD = fileURLToPath(new URL("../../.venue/deployment.json", import.meta.url));
 
@@ -172,13 +184,13 @@ function decodeSettingsDatum(plutusData: string): SettingsDatum {
 }
 
 /** Poll until the devnet's chain time reaches `targetMs`. */
-async function waitUntilChainTimeMs(
+async function waitUntilChainTimeMs(provider: ChainProvider,
   targetMs: number,
   timeoutMs = 300_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if ((await chainNowMs()) >= targetMs) return;
+    if ((await chainNowMs(provider)) >= targetMs) return;
     await sleep(1_000);
   }
   throw new Error(`devnet did not reach time ${targetMs} within ${timeoutMs}ms`);
@@ -284,7 +296,7 @@ export async function runRegister(): Promise<Report> {
 
     // ----- the Propose: signed by the registry's `propose_auth` key (the funder)
     checks.scenario("Propose the entry (key-authorised)");
-    const validFrom = await chainNowMs();
+    const validFrom = await chainNowMs(provider);
     const timing = proposalTiming({
       validFrom,
       applyDelay: record.registry.applyDelayMs,
@@ -345,7 +357,7 @@ export async function runRegister(): Promise<Report> {
       `\n  the change opens at ${asDate(queued.nextApply ?? 0)}; waiting out the ` +
         `registry's ${record.registry.applyDelayMs / 1_000}s timelock on chain ...`,
     );
-    await waitUntilChainTimeMs((queued.nextApply ?? 0) + PHASE_SLACK);
+    await waitUntilChainTimeMs(provider, (queued.nextApply ?? 0) + PHASE_SLACK);
     const waitedMs = Date.now() - waitStarted;
 
     checks.scenario("Apply the matured change (permissionless)");
@@ -367,7 +379,7 @@ export async function runRegister(): Promise<Report> {
               next: registryToData(target),
               nextApply: queued.nextApply,
             },
-            validFrom: await chainNowMs(),
+            validFrom: await chainNowMs(provider),
             applyAuth,
             authorizer: applyAuthorizer,
           }),

@@ -38,6 +38,12 @@ export type WalletRead = {
   /** The exact endpoint (or extension) it came from. */
   endpoint: string;
   via: "devnet-mnemonic" | "cip30";
+  /**
+   * The CIP-30 key this read came from (`window.cardano.<key>`), on that path
+   * only. It is what a later write step re-enables to sign, so the wallet the
+   * visitor approved is the wallet that signs.
+   */
+  walletKey?: string;
 };
 
 /** The most informative message an error carries (axios bodies, `Error.message`, …). */
@@ -206,6 +212,7 @@ export async function connectWithCip30(
       source: `read from the "${displayName}" CIP-30 extension installed in this browser (window.cardano.${walletName}), which itself decides which chain it is on; there is no second endpoint to check it against, so this figure is the extension's answer as given`,
       endpoint: `window.cardano.${walletName}`,
       via: "cip30",
+      walletKey: walletName,
     };
   } catch (err) {
     throw new Error(
