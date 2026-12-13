@@ -291,8 +291,15 @@ Ran, this session:
 - Blockfrost parameters carry raw cost models (332 entries); `max_tx_size` 16384
 - Submit API auth: `401` without a key, `400` with one on a malformed body
 - the service in preprod mode: banner masked, `GET /api/network` reports
-  `preprod`, `GET /api/daos` reads the preprod store, and a `POST` was refused
-  by the funding guard **before any spend**
+`preprod`, `GET /api/daos` reads the preprod store. A `POST` there was refused
+before any spend - and that refusal is a **precondition, not a network
+policy**: the service has no "devnet only" branch anywhere. It needs the
+funder's mnemonic, a funder balance of at least `PREPROD_MIN_LOVELACE` (450
+ADA), five free UTxOs of at least 10 ADA each to seed the deployment, and
+`ensureLovelace`'s `(published + 1) x 50 ADA + 200 ADA reserve` at the publish
+step. Off a devnet there is no faucet to top a short wallet up, so a shortfall
+is effectively final - which is what makes a one-click creation on preprod both
+affordable and a real spend, rather than something a guard prevents
 - `devnet dev` / `clean` flipping the mode, the seam reporting each
 - the whole vitest suite in local mode (green, ~240 s; it waits out a real
   timelock)
