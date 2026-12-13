@@ -264,7 +264,34 @@ just -f off-chain/Justfile preprod-setup           # deploy (or report) the demo
 just -f off-chain/Justfile preprod-setup --force   # …deploying even when one is recorded
 just -f off-chain/Justfile preprod-setup --venue minswap-v2 --check   # re-derive the venue's script from its own UTxO
 just -f off-chain/Justfile preprod-setup --venue minswap-v2 --pool-asset <unit> --dry  # the rules a deployment would carry
+just -f off-chain/Justfile preprod-guardrails      # prove the LIVE flagship treasury's bounds, deploying nothing
+just -f off-chain/Justfile preprod-guardrails --submit  # …and land the allowed rebalance (the refusals never are)
 ```
+
+- **`preprod-guardrails` is `treasury-assemble`'s preprod counterpart**: instead of
+  deploying a wallet and driving each bound out of bounds on a devnet, it proves a
+  deployment that is already live — the one the seam names (blank `INDEXER_URL` is
+  preprod's flagship; a devnet URL is that devnet's own deployment, and it says so). It
+  reads that wallet's UTxO and the `WalletDatum` off the chain, *rebuilds every bound from
+  the parameters `.env` records* until the rebuilt script hashes are the ones the datum
+  names (a mismatch stops the run — it never proves a different bound), and then, from one
+  snapshot of that state, builds the **allowed rebalance** — the treasury paying an
+  allow-listed operator inside its ADA epoch cap, re-creating the wallet at its own address
+  with the accumulator charged, and paying the governed beneficiary a service fee inside the
+  community's rate — plus **three refusals, each one field from that same transaction** (an
+  unapproved recipient, one lovelace more than the ADA epoch cap has left, and one lovelace
+  above the governed rate). Each refusal reports the bound that refused it, its script hash
+  and the evaluator's own line; `--submit` sends the rebalance, re-reads the wallet and its
+  accumulator, and records the fee charge on chain. `--evaluate` also asks the port's own
+  evaluator about the rebalance before sending it.
+- **The ADA epoch cap can only be refused by a treasury holding more than the cap.** The
+  bound is `accumulated + moved ≤ max_spend` over the wallet's *own* net outflow, and that
+  can never exceed the wallet's balance — so proving the flagship's 100 ADA cap needs the
+  treasury above ~107 ADA (100 + the fee's own output floor + a continuation floor). The
+  flow checks this and names the shortfall instead of faking a refusal; top it up with
+  `preprod-deposit`. The accepted rebalance moves ~50 ADA (a 1 ADA fee at the governed 200
+  bps), so a run leaves the treasury ~51 ADA lighter and the period's accumulator charged:
+  a re-run needs the next cap period (preprod's are 5 days) as well as the balance.
 
 - **`--to` is the only way funds leave the wallet.** Without it a `preprod-tx` pays the
   funder's own address back and moves nothing but the fee. The address is decoded and its

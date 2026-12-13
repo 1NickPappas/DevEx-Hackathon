@@ -33,6 +33,8 @@ logs/
 # A signed transaction built by `preprod-tx` (real inputs, real signatures:
 # nothing about it belongs in git).
 /off-chain/.preprod-tx.cbor
+# A signed transaction built by `preprod-guardrails` (same reasoning).
+/off-chain/.preprod-guardrails.cbor
 # The full-flow test's report: what one end-to-end run produced (its steps and
 # every transaction hash). A run's record, per network - regenerated, never
 # source.
