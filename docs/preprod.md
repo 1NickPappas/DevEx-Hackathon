@@ -352,6 +352,18 @@ Ran, this session:
   `50 ADA in period 1797552000000` (the accumulator charge above, in the new
   period), a change is queued at its proposal script (`941ecf1f…`) and a
   proposal sits in `Voting` at its vote script (`dfb3957b…`)
+- **the UI against preprod** - the read path a judge actually takes. The deployed
+  pages read the chain *directly* through a Blockfrost port, with **no service of
+  ours in the path**, so the check is `VITE_BLOCKFROST_URL` / `VITE_BLOCKFROST_KEY`
+  pointed at the preprod port and the directory page opened. It reported
+  "chain — one directory query at https://cardano-preprod.blockfrost-m1.dmtr.host
+  · 2 entries decoded from the directory", listing **Project X** (`read from the
+  chain`, the flagship's address, **117 ADA +2**, operators **3 of 5**, active
+  proposals **1**) and **Second community** (`5 ADA +1`, **2 of 3**, 0) - every
+  number taken from that treasury's own UTxOs, and agreeing with the reads above.
+  The page also says plainly what it cannot do here: creating a DAO needs the
+  local deployment service, which this deployment does not run, so it explains
+  that rather than showing a dead form. See `images/ui-preprod.webp`.
 
 Not run, with the reason:
 
@@ -374,8 +386,6 @@ Not run, with the reason:
   wait out the 1 h apply delay, apply, run the poll, restore), but it is a
   multi-hour round, not a demo step. The credential is therefore **not
   registered** on preprod - `/accounts/…` reports `active: false`.
-- **the UI against preprod.** Follows from the deployment above; the service is
-  the only thing the UI talks to, and it is verified.
 - **Ogmios, Kupo and UTxO RPC**, beyond the key being present in the
   environment: nothing on this path calls them.
 - **deliberate recovery**: nothing sweeps those reference-script UTxOs into one
