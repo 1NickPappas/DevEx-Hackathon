@@ -1,0 +1,344 @@
+/* Journal-style presentation for the whitepaper's HTML render.
+   The PDF gets the same character from LaTeX's article class. */
+
+:root {
+  --wp-serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua",
+    Charter, Georgia, "Times New Roman", serif;
+  --wp-mono: "SFMono-Regular", Menlo, Consolas, monospace;
+  --wp-ink: #101010;
+  --wp-muted: #4a4a4a;
+  --wp-rule: #8a8a8a;
+  --wp-link: #17456b;
+}
+
+html { font-size: 11.5pt; }
+
+body {
+  font-family: var(--wp-serif);
+  color: var(--wp-ink);
+  background: #fff;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+p {
+  margin: 0 0 0.85em;
+  text-align: justify;
+  hyphens: auto;
+}
+
+/* ---------- Title block ---------- */
+
+#title-block-header,
+.quarto-title-block {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+#title-block-header {
+  max-width: 80ch;
+  margin: 4rem auto 2.6rem;
+  padding: 0 1rem;
+  text-align: center;
+}
+
+.quarto-alternate-formats {
+  display: none;
+}
+
+h1.title,
+.quarto-title .title {
+  font-family: var(--wp-serif);
+  font-size: 2.05em;
+  font-weight: 700;
+  line-height: 1.18;
+  letter-spacing: -0.01em;
+  text-align: center;
+  margin: 0 0 0.35em;
+  color: var(--wp-ink);
+}
+
+p.subtitle,
+.quarto-title .subtitle {
+  font-size: 1.15em;
+  font-style: italic;
+  font-weight: 400;
+  text-align: center;
+  color: var(--wp-muted);
+  margin: 0 0 1.2em;
+}
+
+#title-block-header.quarto-title-block.default .quarto-title-meta-author,
+#title-block-header.quarto-title-block.default .quarto-title-meta {
+  display: block;
+  text-align: center;
+  font-size: 0.95em;
+  color: var(--wp-ink);
+  margin-top: 1.1em;
+}
+
+.quarto-title-meta > div {
+  display: block;
+}
+
+.quarto-title-meta-contents {
+  display: block;
+  text-align: center;
+}
+
+.quarto-title-meta-contents p {
+  margin: 0.1em 0;
+  text-align: center;
+}
+
+.quarto-title-meta-heading {
+  display: none;
+}
+
+.author {
+  font-weight: 600;
+}
+
+.affiliation {
+  font-style: italic;
+  color: var(--wp-muted);
+}
+
+.date {
+  color: var(--wp-muted);
+}
+
+.abstract {
+  max-width: 56ch;
+  margin: 2.4em auto 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.97em;
+  line-height: 1.45;
+  text-align: left;
+}
+
+.abstract .block-title,
+.keywords .block-title {
+  font-size: 0.78em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--wp-ink);
+  margin-bottom: 0.6em;
+}
+
+.abstract .block-title {
+  text-align: center;
+}
+
+.abstract p {
+  text-align: justify;
+}
+
+.keywords {
+  max-width: 76ch;
+  margin: 1.4em auto 0;
+  text-align: center;
+  font-size: 0.88em;
+}
+
+.keywords .block-title {
+  display: inline;
+  margin-right: 0.5em;
+}
+
+.keywords p {
+  display: inline;
+  text-align: center;
+}
+
+/* ---------- Section hierarchy ---------- */
+
+#quarto-document-content {
+  max-width: 82ch;
+  margin: 0 auto 5rem;
+  padding: 0 1rem;
+}
+
+#quarto-document-content > section {
+  max-width: 60ch;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--wp-serif);
+  color: var(--wp-ink);
+  text-align: left;
+  border: 0;
+}
+
+h1 {
+  font-size: 1.38em;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 2.6em 0 0.8em;
+}
+
+h2 {
+  font-size: 1.1em;
+  font-weight: 700;
+  font-style: italic;
+  line-height: 1.3;
+  margin: 1.8em 0 0.55em;
+}
+
+h3 {
+  font-size: 1em;
+  font-weight: 700;
+  margin: 1.4em 0 0.4em;
+}
+
+.header-section-number {
+  font-weight: 700;
+}
+
+/* ---------- Links and citations ---------- */
+
+a {
+  color: var(--wp-link);
+  text-decoration: none;
+}
+a:hover { text-decoration: underline; }
+
+a.citation,
+.citation {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* ---------- Tables, booktabs style ---------- */
+
+table {
+  width: 100%;
+  margin: 1.4em 0 0.4em;
+  border-collapse: collapse;
+  border-top: 1.2px solid var(--wp-ink);
+  border-bottom: 1.2px solid var(--wp-ink);
+  font-size: 0.88em;
+  line-height: 1.35;
+}
+
+table thead {
+  border-bottom: 0.7px solid var(--wp-rule);
+}
+
+table th,
+table td {
+  padding: 0.42em 0.55em;
+  border: 0;
+  vertical-align: top;
+  text-align: left;
+}
+
+table th { font-weight: 700; }
+
+table tbody tr:nth-child(even) { background: transparent; }
+
+.quarto-float-tbl,
+.quarto-float {
+  text-align: left;
+}
+
+/* Column proportions: the text columns carry the argument, the labels do not. */
+#tbl-precedents col:nth-child(1) { width: 12% !important; }
+#tbl-precedents col:nth-child(2) { width: 24% !important; }
+#tbl-precedents col:nth-child(3) { width: 28% !important; }
+#tbl-precedents col:nth-child(4) { width: 36% !important; }
+
+#tbl-bounds col:nth-child(1) { width: 30% !important; }
+#tbl-bounds col:nth-child(2) { width: 70% !important; }
+
+#tbl-market col:nth-child(1) { width: 34% !important; }
+#tbl-market col:nth-child(2) { width: 20% !important; }
+#tbl-market col:nth-child(3) { width: 46% !important; }
+
+#tbl-revenue col:nth-child(1) { width: 15% !important; }
+#tbl-revenue col:nth-child(2) { width: 8% !important; }
+#tbl-revenue col:nth-child(3) { width: 17% !important; }
+#tbl-revenue col:nth-child(4) { width: 14% !important; }
+#tbl-revenue col:nth-child(5) { width: 15% !important; }
+#tbl-revenue col:nth-child(6) { width: 10% !important; }
+#tbl-revenue col:nth-child(7) { width: 21% !important; }
+
+#tbl-roadmap col:nth-child(1) { width: 12% !important; }
+#tbl-roadmap col:nth-child(2) { width: 88% !important; }
+
+.quarto-float-caption,
+.quarto-float-caption-top,
+.table-caption,
+figcaption,
+caption {
+  caption-side: top;
+  text-align: left;
+  font-size: 0.87em;
+  line-height: 1.4;
+  color: var(--wp-ink);
+  margin: 0 0 0.5em;
+}
+
+.table-caption p { margin: 0; text-align: left; }
+
+/* ---------- Code ---------- */
+
+code {
+  font-family: var(--wp-mono);
+  font-size: 0.86em;
+  background: #f4f4f4;
+  padding: 0.08em 0.25em;
+  border-radius: 2px;
+}
+
+pre {
+  background: #f7f7f7;
+  border: 0;
+  padding: 0.8em 1em;
+  font-size: 0.85em;
+  line-height: 1.4;
+}
+
+/* ---------- Lists and block elements ---------- */
+
+ul, ol {
+  margin: 0.6em 0 0.9em;
+  padding-left: 1.4em;
+}
+
+li {
+  margin-bottom: 0.25em;
+  text-align: justify;
+}
+
+blockquote {
+  margin: 1.2em 2em;
+  font-style: italic;
+  color: var(--wp-muted);
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--wp-rule);
+  margin: 2em 0;
+}
+
+/* ---------- References ---------- */
+
+#refs {
+  font-size: 0.9em;
+  line-height: 1.4;
+}
+
+#refs p,
+#refs .csl-entry {
+  text-align: left;
+  padding-left: 1.6em;
+  text-indent: -1.6em;
+  margin-bottom: 0.6em;
+}

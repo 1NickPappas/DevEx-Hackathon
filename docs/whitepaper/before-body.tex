@@ -1,0 +1,17 @@
+$if(has-frontmatter)$
+\frontmatter
+$endif$
+$if(title)$
+\maketitle
+$if(abstract)$
+\begin{abstract}
+$abstract$
+\end{abstract}
+$endif$
+$if(keywords)$
+\vspace{0.8em}
+\begin{center}
+{\small\textbf{Keywords:} $for(keywords)$$keywords$$sep$, $endfor$}
+\end{center}
+$endif$
+$endif$

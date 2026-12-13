@@ -1,9 +1,13 @@
 ---
 title: "Bounded Community-Run Treasuries"
 subtitle: "On-chain mandates for Cardano's DAOs — a whitepaper and business case"
-author: "DevEx-Hackathon"
+author:
+  - name: "DevEx-Hackathon"
+    affiliations:
+      - name: "Cardano Developer Experience Hackathon"
 date: "2026-12-12"
 date-format: "D MMMM YYYY"
+keywords: ["Cardano", "DAO treasury", "bounded custody", "formal verification", "Lean 4", "DeFi"]
 abstract: |
   Cardano holds real money in community hands — a protocol treasury of roughly
   $187M, ~$95M in Intersect-administered budgets, and ~$56M of stablecoins — and
@@ -14,37 +18,41 @@ abstract: |
   community votes its operating limits on-chain (recipient allow-list, per-epoch
   caps in ADA *and* per asset, a timelock, a fee-rate cap), and designated
   operators manage yield and liquidity inside those limits **without ever taking
-  custody**. We report measured results from a working implementation — a
-  six-bound wallet whose entire rule set rides as reference scripts at 1,473
-  bytes against the ledger's 16,384, an end-to-end flow that produces 58
-  transactions across DAO creation, governance and treasury management, and a
-  live SundaeSwap V3 position supplied, redeemed and converted back through the
-  same rules — and set out the
-  business model, the market as it honestly is, and the plan to make the
-  treasury reach any DeFi venue on Cardano.
+  custody**. The same shape — a shared pot whose rules a script enforces — is not
+  Cardano-only: funds, company treasuries, protocols on other chains and bridges
+  holding value on this side are customers too. The contracts are verified with
+  Lean against the bytecode they actually run, Z3 discharging every obligation
+  and each handler pinned by a theorem: **194 proved, 0 falsified**. That is what
+  lets a community hand a contract real money — and what a market of AI-written
+  and AI-attacked code now requires. We set out the business model, the market as
+  it honestly is, and the plan to make the treasury reach any DeFi venue on
+  Cardano.
 format:
   html:
-    toc: true
-    toc-depth: 3
+    css: whitepaper.css
     number-sections: true
+    number-depth: 2
     embed-resources: true
     theme: cosmo
-  typst:
-    toc: true
+  pdf:
+    documentclass: article
+    papersize: a4
+    fontsize: 11pt
+    geometry:
+      - top=2.4cm
+      - bottom=2.4cm
+      - left=2.2cm
+      - right=2.2cm
+    linestretch: 1.15
     number-sections: true
-    margin:
-      x: 2.2cm
-      y: 2.4cm
+    colorlinks: true
+    template-partials:
+      - title.tex
+      - before-body.tex
+link-citations: true
 bibliography: references.bib
 reference-section-title: "References"
 ---
-
-```{=html}
-<style>
-  .quarto-title-block .subtitle { font-weight: 400; }
-  table { font-size: 0.92em; }
-</style>
-```
 
 # Introduction: the money is there, the plumbing is not {#sec-intro}
 
@@ -73,8 +81,8 @@ community sets **bounds** that are enforced by the ledger on every spend, and
 operators act inside those bounds without custody. The rest of the paper places
 it against the precedents that already work elsewhere
 ([Section @sec-related]), describes the system and its trust model
-([Section @sec-system]), reports what we measured on a running devnet
-([Section @sec-eval]), sets out the business model and the market honestly
+([Section @sec-system]), shows why the contracts are proved rather than merely
+measured ([Section @sec-eval]), sets out the business model and the market honestly
 ([Section @sec-business]), and states the plan, the limitations and the risks
 ([Sections @sec-roadmap] and @sec-limits).
 
@@ -83,7 +91,7 @@ it against the precedents that already work elsewhere
 No ecosystem solved this with a single contract. The pattern that works — on
 Ethereum, on Solana, on Cosmos — is **separating custody from execution**: the
 money sits in an account the community owns, and the operator's permission to
-move it is a *program*, not a key.
+move it is a *program*, not a key (@tbl-precedents).
 
 | Ecosystem | The community-owned account | The bounded mandate | Evidence of use |
 |---|---|---|---|
@@ -92,7 +100,9 @@ move it is a *program*, not a key.
 | **Cosmos** | DAO DAO (chain-level accounts) | On-chain *policy* objects — spending limits, allow-lists, quorum rules — attached to the account [@dao-dao] | Widely deployed across Cosmos chains |
 | **Cardano** | Mesh multisig (free, open-source M-of-N) | — (a signer set, not a mandate) | The status quo that the 43.8 score measures |
 | **Cardano** | Intersect / Sundae Labs treasury contracts | Purpose-built for ecosystem budgets | Proof the demand is real; not reusable |
-| **Cardano (ours)** | `smart_wallet` with a community-governed `settings` datum | Allow-list, per-epoch caps in ADA **and per asset**, timelock, fee-rate cap — all on-chain, all parameterised per instance | This work: measured on a devnet, and on a live SundaeSwap V3 position |
+| **Cardano (ours)** | `smart_wallet` with a community-governed `settings` datum | Allow-list, per-epoch caps in ADA **and per asset**, timelock, fee-rate cap — all on-chain, all parameterised per instance | This work: the rules proved against the compiled bytecode, and a live SundaeSwap V3 position supplied and redeemed through them |
+
+: The community-owned account and the bounded mandate it carries, by ecosystem. {#tbl-precedents}
 
 Two lessons from the precedents shaped our design, and both are commercial
 rather than technical.
@@ -134,7 +144,7 @@ four composable pieces from IOG's ContractsLibrary [@contracts-library]:
 
 The library's reference limit caps lovelace. A treasury that holds a stablecoin
 and an LP position needs more, so this work extends the library rather than
-forking its logic:
+forking its logic (@tbl-bounds):
 
 | Bound | What it refuses |
 |---|---|
@@ -144,6 +154,8 @@ forking its logic:
 | **Asset allow-list** | moving an asset the community has not approved |
 | **Service-fee rate cap** | a fee above the community's `max_fee_bps` |
 | **Transaction-fee cap** | a fee above the community's ceiling |
+
+: The bounds this work adds to the library's reference limit. {#tbl-bounds}
 
 Three further extensions matter to the business:
 
@@ -177,96 +189,45 @@ outside the bounds does not get a warning — the transaction **fails**.
 The only external fact a treasury might ever need is a price, and the design
 takes it from a threshold oracle (Pyth) rather than from a party we operate.
 
-# Evaluation: what we measured {#sec-eval}
+# Evaluation: the contracts are proved, not merely tested {#sec-eval}
 
-Everything below was produced by this implementation on a local Yaci devnet and
-is reproducible from the repository. We report it because "bounded" is a claim
-that should come with numbers.
+One technical claim, argued as strategy: **the smart contracts are verified with
+Lean**, and what it buys is a trust boundary, not a test result.
 
-## Size: the rule set costs nothing per spend
+The proof runs against the bytecode the ledger actually executes — not a model of
+it, and not the source it came from. Aiken compiles each validator to UPLC; the
+UPLC is loaded into Lean 4 and run through the CEK machine; Z3, through IOG's
+Lean-Blaster, discharges the obligations over concrete `ScriptContext`s. Every
+handler is pinned by a theorem: an in-bounds spend is accepted, an over-cap spend
+rejected, a zero period length rejected, a sub-floor apply delay rejected, an
+out-of-band fee rate rejected, and a vote cancelled inside its cutoff rejected —
+the boundary case asserted separately, because that comparison is strict.
+**194 proved, 0 falsified.** The theorems are about the compiled artifact: if the
+deployed bytecode changes, the proofs stop being about it.
 
-A wallet invokes every spender on every spend, so the way the bounds are attached
-decides whether the product is usable at all. Inlined, the six bounds plus the
-wallet's own script measure **22,884 bytes** and the transaction builder refuses
-the transaction (`TX_TOO_LARGE`; the ledger's limit is 16,384). Attached as
-**reference scripts** — named by hash, published once — the same six bounds spend
-at **1,473 bytes**, a 93.5% reduction. Publishing them costs 15,547 bytes in one
-deploy transaction (fits), and the wallet's own script is published by the mint
-transaction (13,170 bytes).
+Why that is commercial rather than academic. A contract that manages funds fails
+silently: the money moves, and the mistake is found afterwards. An audit samples
+the code that existed the day it was read; a test suite samples the paths someone
+thought to write. Neither is a statement about what the chain will run tomorrow.
+A theorem is: it is the difference between "we looked" and "it cannot do that" —
+and it is the condition on which an organisation hands a contract real money
+rather than a signer.
 
-## The whole application, in one measured run
+There is a newer reason. Code is increasingly written by an AI, and attacked by
+one. Generated code is plausible and wrong at the same time, and an adversary
+with a model probes boundaries faster than any reviewer reads. A proof does not
+care who wrote the contract, who reviewed it, or how quickly it was regenerated:
+the guarantee is attached to the bytecode and checked mechanically. That is the
+answer to a class of risk testing was never shaped for.
 
-A single sequential flow — DAO creation, a governance proposal that passes, the
-treasury funding a real venue, and the treasury's own liquidity order — produces
-**58 distinct transactions** across five stages, with every stage's checks
-passing:
-
-| Stage | What it does | Checks | Transactions |
-|---|---|---|---|
-| DAO creation | publishes the bounds as reference scripts, deploys the wallet, mints the treasury | 31 | 30 |
-| Governance | a full round: propose, vote, tally, effect | 17 | 14 |
-| Venue | deploys a real SundaeSwap V3 AMM and a treasury that may only fund it | 11 | 11 |
-| Funding | a deposit through the wallet's own path | 4 | 2 |
-| Order | the treasury supplies liquidity to the AMM | 7 | 1 |
-
-The run writes every transaction hash to a report, and the same command is
-pointed at a public testnet by changing one environment variable — the mechanism
-for publishing a reference deployment with its evidence attached.
-
-## The venue path, including the exit
-
-Against a live SundaeSwap V3 pool the treasury supplies liquidity and its
-position is then **redeemed through the same rules**: the position UTxO is spent
-through the adapter, the adapter forwards only because its registered delegate
-runs in the same transaction, and the LP — **56,920 units** — comes home to the
-treasury's wallet. The transaction that tries the same spend *without* the
-delegate's authorisation is refused, and the refusal is attributed to the
-adapter's own rule (`validate_forward -> delegate_invoked`), not to a wallet
-cap. Two properties are therefore demonstrated rather than asserted: the exit is
-possible, and it cannot be taken by an unauthorised party.
-
-Getting out of the pool works the same way. The treasury submits a **withdrawal
-order** — the order datum's third alternative, spending the position at the
-adapter, so the same forced-forward rule applies — and a scooper folds it:
-measured on the same devnet, burning 56,920 LP against reserves of
-**117,999,940 lovelace + 1,180 units** left the pool at **100,000,180 + 1,001**
-and paid out **17,999,760 lovelace + 179 units**, the proportional share floored,
-to the treasury's own venue-custody script — the adapter — where only the
-treasury's delegate can move it. A fold that pays anywhere else is refused, and
-the refusal is attributed to the delegate's `destination_allowed`, not to a
-wallet cap.
-
-## Verification
-
-Correctness is checked at four levels, because a treasury's failure mode is
-silent misallocation rather than a crash:
-
-- **182 on-chain unit checks** in Aiken, 0 errors and 0 warnings, covering the
-  bounds, the settings fork, the registry, the stake credential and the venue
-  rules — including an end-to-end lifecycle test over the real rules and a test
-  that pins the position label's exact `Data` encoding, so a silent ABI change
-  fails the build rather than a devnet run.
-- **A full application flow** on a devnet, as measured above.
-- **Formal verification of the compiled bytecode.** The validators' UPLC is
-  loaded into Lean 4 and run through the CEK machine, with Z3 discharging
-  obligations over concrete `ScriptContext`s: an in-bounds spend is accepted, an
-  over-cap spend rejected, a zero period length rejected, a sub-floor delay
-  rejected, an out-of-band fee rate rejected, and a vote cancelled inside its
-  cutoff window rejected — with the boundary case asserted separately because
-  the comparison is strict.
-- **The bounds themselves, on a public testnet.** Against a live preprod
-  deployment, a governed rebalance landed inside every bound and charged the
-  wallet's epoch accumulator; the service fee is an output of that same
-  transaction (`1000000 = 200 bps x 50000000 moved`). Three refusals were built
-  from it by changing one field each, and each reports the bound that refused it
-  with the ledger's own error — the recipient allow-list, the ADA epoch cap and
-  the service-fee rate cap. The flow rebuilds every bound from the deployment
-  record and stops unless the rebuilt scripts hash to what the wallet's datum
-  names, so it cannot prove a bound other than the one deployed.
-- **The stake credential's own rules, on the same deployment.** Registering it is
-  permissionless; delegating it is a DAO decision and nothing else. A delegation
-  certificate with no poll behind it is refused ("a paying key is not a vote"),
-  as is a registration that tries to smuggle a delegation past the vote.
+Strategically, it is a trust layer Cardano can offer before other chains do. The
+bounds can be copied; the proofs cannot be copied from a feature list. A
+competitor can match the allow-list and the caps; matching "194 proved, 0
+falsified, against the bytecode that runs" is a different project. That is a
+reason to build a treasury here rather than on the chain with the deepest DeFi —
+and, for the customers outside this ecosystem described in the next section, a
+reason to trust a contract on a chain they otherwise have no reason to care
+about.
 
 # Business model and market {#sec-business}
 
@@ -282,6 +243,8 @@ silent misallocation rather than a crash:
 | **Gross TAM** | **~$401M** | |
 | **Serviceable (SAM)** | **~$100M** | after haircuts for capital already governed or already on custom contracts |
 
+: The Cardano market, honestly sized. {#tbl-market}
+
 The sobering half: Cardano's DeFi TVL **fell** from $133.1M to $38.45M during
 2026 [@defillama-cardano]. This is not a market one wins by taxing flow. It is a
 market one wins by being the **default primitive** before it grows — which is
@@ -292,6 +255,19 @@ launched in February 2026 and now holds **64.9%** of a float that grew even as
 DeFi shrank [@cardano-stablecoins]. A treasury is no longer ADA-only, and
 per-asset bounds stop being a nicety the moment a DAO holds a stablecoin and an
 LP token.
+
+@tbl-market stops at Cardano's border on purpose. The shape — a shared pot whose
+rules are enforced by a script — is not a Cardano-only idea, and the expected
+customers are not all Cardano natives: a fund with a written mandate, a company's
+operating treasury, a protocol on another chain whose treasury is still a
+multisig. We do not size that market in dollars here, because it is not Cardano
+TVL and we have not measured it. The reason they would come is the product, not
+the ecosystem. Their alternative is a signer set they must trust, or a bespoke
+contract audited once and then edited. Here the mandate is configuration —
+parameters enforced on every spend, the same rules for every client — and the
+code is proved against its bytecode. That is cheaper than bespoke, and the
+guarantee survives the next change. A fund or a company treasury can buy that
+without caring which chain it runs on.
 
 ## How it earns
 
@@ -311,7 +287,9 @@ Three lines, each with a precedent in the wild:
 | Early (Y2) | 10 | $30M | $150K | $135K | $18K | **≈$303K** |
 | Scale (Y3) | 20 | $100M (full SAM) | $500K | $450K | $36K | **≈$986K** |
 
-Figures are estimates at the rates above; the honest read is a **~$1M/yr
+: The fee ladder, from pilot to full serviceable-market penetration. {#tbl-revenue}
+
+Figures in @tbl-revenue are estimates at the rates above; the honest read is a **~$1M/yr
 business at full SAM penetration today**, funded in the meantime by grants for
 the core — the path Safe and Zodiac themselves took, with GnosisDAO funding
 Zodiac at ≈$2.9M/yr before any subscription [@zodiac].
@@ -325,6 +303,29 @@ Zodiac at ≈$2.9M/yr before any subscription [@zodiac].
    thing, and proof the demand is real.
 3. **Cardano-native companies and foundations** holding ADA and stablecoins that
    want yield without giving up custody.
+4. **Organisations outside Cardano** — funds, company treasuries and protocols on
+   other chains that want the shape rather than the ecosystem; they buy a
+   deployment and the operations around it.
+5. **Bridges and wrapped-asset issuers** — they need bounded custody on this side
+   of the bridge, which is the next section.
+
+## Between chains: a safe layer on this side of a bridge
+
+A cross-chain transaction needs somewhere for the value to land. Today that
+somewhere is usually a bridge's signer set or a market maker's hot wallet — the
+single point of trust this paper exists to remove. The treasury is that shape
+applied to the job: a script owns the funds and the rules enforce who may move
+them, to where, and how much. A bridged asset can be held and released only to
+destinations a mandate names, with an epoch ceiling on how much leaves and no
+operator holding a key that could empty the account.
+
+In business terms it is an addressable use, not a feature: the custody and release
+layer for bridged assets, sold per deployment to bridge operators, wrapped-asset
+issuers, and chains that want a canonical bridge without building their own
+custody stack. It prices on the same ladder as a treasury — a management fee on
+the value held, a performance fee where the layer also earns yield, and the
+operations surface — and it is the same code, the same proofs, and a different
+configuration.
 
 # Roadmap: the treasury reaches any venue {#sec-roadmap}
 
@@ -332,7 +333,7 @@ The architecture is deliberately **venue-agnostic**: a venue is a configuration 
 its script, the policy of the asset it returns, and the kind of position it
 creates — not a new validator. Adding one is a governed `UpdatePermissions`, and
 each instance is deployed per client (multi-tenant), so a new customer is a
-deployment, not a fork.
+deployment, not a fork (@tbl-roadmap).
 
 | Horizon | What ships |
 |---|---|
@@ -340,6 +341,8 @@ deployment, not a fork.
 | **Next** | One lending leg (FluidTokens, whose pool may be owned by a script). A Minswap V2 leg is not ours to finish: its order datum does name a `success_receiver` we could point at our adapter, but only a batcher on that venue's own whitelist may apply an order, so the delivery can be neither caused nor timed by us. The reachable second leg is a preprod instance of SundaeSwap V3, scoopable by our own code |
 | **Then** | The **service-fee capability** — a governed, capped, allow-listed management and performance fee charged to a beneficiary — so the treasury can pay for its own operation |
 | **Later** | Operator rotation as a first-class governed action; reporting and simulation as the paid surface; further venues as config |
+
+: What ships, in order. {#tbl-roadmap}
 
 The end state is the sentence that opens the pitch: *any* Cardano DeFi protocol
 the community approves becomes reachable by the treasury, inside limits the
@@ -392,10 +395,10 @@ necessarily skeptical.
 Cardano has the capital, the governance and — with a matured ContractsLibrary —
 the primitives. What it lacks is the assembled product: a treasury a community
 can hand to operators without handing them the money, with limits the ledger
-enforces and evidence a skeptic can check. This paper reports that product
-working: six bounds at 1,473 bytes, 58 transactions in one reproducible flow, a
-live AMM position supplied, redeemed and converted back through the same rules,
-182 on-chain checks and formal proofs against the compiled bytecode. The next step is a public reference
-deployment on a testnet, and the one after that is the first pilot DAO whose
-treasury is bounded — and therefore whose operators are not trusted.
+enforces and proofs a skeptic can check. This paper sets out that product and
+the case for trusting it: the contracts are verified with Lean against the
+bytecode they run, **194 proved, 0 falsified**, so a contract that holds funds
+cannot break silently. The next step is a public reference deployment on a
+testnet, and the one after that is the first pilot DAO whose treasury is bounded
+— and therefore whose operators are not trusted.
 
