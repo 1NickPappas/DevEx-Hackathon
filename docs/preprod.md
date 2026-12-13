@@ -398,6 +398,20 @@ path
   certificate - on a public network, and 21m43s is the honest duration the guide
   now quotes for preprod
 
+- **a full poll, on preprod, through the walkthrough's own step** - `POST
+  /api/daos/dao-74d1019d4a25/propose {"kind":"venue"}` returned **8 transaction
+  ids** in **8m42s**, with `status: "closed"` and a winner: the positions, the
+  proposal, the votes, the tally and the close, every one a real transaction on a
+  public network (their blocks span 5524680 to 5524692 - about six and a half
+  minutes of them, the rest being the index's own lag), and the treasury is back
+  at its 10 ADA with two assets: a poll costs fees, never the principal.
+  Reaching it took two bugs the chain itself found, both now fixed in the tree -
+  a closing settings `Propose` that needed the admin's witness, and a rebuilt
+  transaction that kept a validity bound already in the past. `landTx` now hands
+  each submit attempt the clock it read for that attempt, and `buildWith`
+  refuses a stale bound before signing instead of submitting it. A devnet cannot
+  expose the second one: its blocks are a second apart
+
 Not run, with the reason:
 
 - **a poll round on preprod.** The same route runs to completion on a local
