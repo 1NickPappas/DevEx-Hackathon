@@ -594,6 +594,18 @@ export interface PollRoundParams {
   results: string[];
   label: string;
   accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
+  /**
+   * How far ahead of the chain's tip the proposal's `start_time` sits, in ms.
+   *
+   * It becomes the create transaction's validity UPPER bound, which the ledger
+   * forces to cover the inclusion slot - so it must clear the tip by more than a
+   * block, and `start_time` cannot be backdated. `CREATE_WINDOW_MS` (8 s) is
+   * right on a devnet, where the tip is the block just offered and blocks are
+   * one slot apart; a public network produces a block every ~20 s and its tip is
+   * that old, so a window that short can expire before the create lands. Flows
+   * on a public network pass minutes here.
+   */
+  createWindowMs?: number;
 }
 
 /** A poll opened and voted on, still in its `Voting` stage. */
@@ -682,10 +694,10 @@ export async function openProposalRound(
   const voterInStake = amountOf(voterStake, unit);
 
   // Create the poll. `start_time` is the create transaction's validity upper
-  // bound, which the ledger reports as a slot start - hence CREATE_WINDOW_MS
-  // being a whole number of slots.
+  // bound, which the ledger reports as a slot start - hence the window being a
+  // whole number of slots.
   const validFrom = await chainNowMs();
-  const startTime = validFrom + CREATE_WINDOW_MS;
+  const startTime = validFrom + (p.createWindowMs ?? CREATE_WINDOW_MS);
   const proposalId = nftNameFromRef(openerStake.input);
   const draftDatum: ProposalDatum = {
     thresholds: dao.thresholds,

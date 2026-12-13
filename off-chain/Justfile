@@ -399,6 +399,38 @@ preprod-deposit *ARGS: _install
 preprod-guardrails *ARGS: _install _bundle
     npx tsx scripts/preprod/guardrails.ts {{ARGS}}
 
+# Register and delegate the **live preprod treasury**'s stake credential,
+# deploying nothing. The treasury sits at a base address whose stake half is
+# `treasury_stake` (`on-chain/lib/treasury/stake.ak`), so its ada can be
+# delegated - and only on the DAO's terms:
+#
+#   * **registration** is the credential's own `publish` rule, which accepts the
+#     library's permissionless `RegisterCredential` (deposit refundable) and
+#     refuses everything else;
+#   * **delegation** is refused outright unless the transaction spends a poll
+#     that closed with `EndProposal { winner }` naming the fixed
+#     `treasury_stake_delegation` effect, that effect's withdraw-0 is present,
+#     and the certificate names the pool the poll committed at `results[1]`.
+#
+# The flow adopts the live deployment hash for hash (as `preprod-guardrails`
+# does), builds the registration, proves a delegation with no poll behind it is
+# refused by the credential itself, then runs a full poll round - two stake
+# positions, propose, accept, vote, end voting, tally, close with the
+# delegation certificate - and reads `GET /accounts/{stake address}` back off
+# the chain for the pool it committed.
+#
+# A poll's timeline is the DAO settings instance's, and the flagship's phases
+# are days, so the round first moves them (the DAO's own `Propose` -> delay ->
+# `Apply` path, key-authorised by its deployment) and restores them afterwards.
+# Nothing is submitted without `--submit`. Needs `INDEXER_URL=` (blank) so the
+# seam talks to preprod, a recorded deployment (`just demo-boot`), and the
+# operator mnemonics in `../.env`. See scripts/preprod/delegate.ts.
+#   just -f off-chain/Justfile preprod-delegate              # build only, print the plan
+#   just -f off-chain/Justfile preprod-delegate --submit     # run it
+#   just -f off-chain/Justfile preprod-delegate --submit --pool pool1...
+preprod-delegate *ARGS: _install _bundle
+    npx tsx scripts/preprod/delegate.ts {{ARGS}}
+
 # Bring the demo up on the network ../.env is configured for: deploy the
 # preconfigured DAOs (by default Project X with all six bounds, 3-of-5, and a
 # second community, 2-of-3), leave them in the state the demo reads (a

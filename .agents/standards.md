@@ -266,6 +266,8 @@ just -f off-chain/Justfile preprod-setup --venue minswap-v2 --check   # re-deriv
 just -f off-chain/Justfile preprod-setup --venue minswap-v2 --pool-asset <unit> --dry  # the rules a deployment would carry
 just -f off-chain/Justfile preprod-guardrails      # prove the LIVE flagship treasury's bounds, deploying nothing
 just -f off-chain/Justfile preprod-guardrails --submit  # …and land the allowed rebalance (the refusals never are)
+just -f off-chain/Justfile preprod-delegate        # the LIVE flagship's stake credential: register, poll, delegate
+just -f off-chain/Justfile preprod-delegate --submit  # …and land the round, closed with the delegation certificate
 ```
 
 - **`preprod-guardrails` is `treasury-assemble`'s preprod counterpart**: instead of
@@ -293,6 +295,44 @@ just -f off-chain/Justfile preprod-guardrails --submit  # …and land the allowe
   bps), so a run leaves the treasury ~51 ADA lighter and the period's accumulator charged:
   a re-run needs the next cap period (preprod's are 5 days) as well as the balance.
 
+- **`preprod-delegate` is `staking`'s preprod counterpart**, and the treasury's stake half is
+  what it drives. The wallet sits at a base address, so its ada *can* be delegated — but the
+  stake credential is the script `on-chain/lib/treasury/stake.ak`, whose `publish` rule
+  decides every certificate that touches it. **Registration is permissionless**: the
+  library's `withdraw_zero.accept_registration` accepts a deposit-carrying
+  `RegisterCredential` and refuses everything else — the flow builds that certificate, and
+  shows the credential refusing both a deregistration (the reward account stays alive) and a
+  registration-and-delegation (a registration cannot smuggle a delegation past the vote).
+  `deployTreasury` already sent the registration, so on the live flagship this half is
+  verified rather than sent. **Delegation is a DAO decision**: the certificate must name the
+  pool the poll committed at `results[1]`, the transaction must spend a poll the library's
+  `am_i_the_winner` recognises — closed with `EndProposal { winner }` naming the fixed
+  `treasury_stake_delegation` effect, whose withdraw-0 must be present — and exactly one
+  certificate may touch the credential. The flow adopts the live deployment hash for hash (as
+  `preprod-guardrails` does: the wallet, the DAO's three validators, the delegation effect),
+  proves a delegation certificate with **no poll behind it** is refused by the credential
+  itself, then runs a full round — two stake positions under the DAO's own staked token
+  (minted under the always-true fixture policy, so the stake is permissionless), propose,
+  accept, vote, end voting, tally — and closes it with the certificate. The acceptance read
+  is `GET /accounts/{stake address}` through the port: registered, with `pool_id` set to the
+  pool the poll committed; the flow never trusts its own submission.
+- **A poll's timeline is the DAO settings instance's, and the flagship's phases are a day,
+  three days and a day.** The proposal mint rule forces `timing_config = settings.timings`
+  and `start_time` to equal the create transaction's validity upper bound, and `EndProposal`
+  needs a lower bound at or after `tally_end` — so under the phases the flagship was deployed
+  with, a delegation certificate cannot be built inside one session. `preprod-delegate`
+  shortens them through the DAO's **own** settings path (a `Propose` of the three lengths,
+  the instance's apply delay, its `Apply`, authorised by the `propose_auth`/`apply_auth` the
+  deployment pinned to the funder), runs the round, and **puts the original value back byte
+  for byte** — in a `finally`, so a round that fails cannot leave a live deployment
+  short-phased. Nothing about the delegation authorisation is bent: the poll is still
+  proposed, voted, tallied and closed, and the effect must win. The phases are the DAO's own
+  value, changed by the DAO's own rule and restored.
+- **Delegation is provable today; rewards are not.** The ledger records the pool with the
+  certificate, so the account route answers as soon as the block lands. A reward account
+  accrues nothing until the epochs *after* its first delegation, and preprod's are five days
+  long: "baseline yield visible" cannot honestly mean a balance here. What is provable is the
+  delegation state the rewards will be paid against.
 - **`--to` is the only way funds leave the wallet.** Without it a `preprod-tx` pays the
   funder's own address back and moves nothing but the fee. The address is decoded and its
   network checked before anything is built, so a typo is refused rather than paid.

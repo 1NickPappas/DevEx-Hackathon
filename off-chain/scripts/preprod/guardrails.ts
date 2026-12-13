@@ -61,12 +61,10 @@ import {
   resolveScriptHash,
   resolveTxHash,
   serializeAddressObj,
-  stringToHex,
   TxBuilder,
   type UTxO,
 } from "@meshsdk/core";
 import { deserializeTx } from "@meshsdk/core-cst";
-import { feeCapScript } from "@contracts-library/meshjs";
 
 import {
   decodeSettingsDatum,
@@ -76,8 +74,6 @@ import {
 import { Checks, counts, describeError, printReport, type Report } from "../lib/checks.js";
 import {
   adoptTreasury,
-  type Bound,
-  type BoundContext,
   capPeriodWindow,
   type DaoConfig,
   type DeployedTreasury,
@@ -109,24 +105,15 @@ import { ALWAYS_TRUE } from "../lib/fixtures.js";
 import { attributeRefusal, firstLine, type RefusalExpectation } from "../lib/refusal.js";
 import { readEnv, recordPrefix } from "../lib/treasury-env.js";
 import { walletSpendPartsWithReferences } from "../treasury/assemble.js";
-
-const ADA = 1_000_000n;
-
-/**
- * The flagship's configuration, exactly as `scripts/demo/boot.ts` deployed it.
- *
- * These are *constants*, not choices: `adoptTreasury` rebuilds each bound from
- * them and compares the hashes against the wallet datum the chain holds, so a
- * drift here does not silently prove a different bound - it returns null and
- * this run stops saying the deployment could not be reproduced.
- */
-const FLAGSHIP_THRESHOLD = 3;
-const ADA_CAP = 100n * ADA;
-const TOKEN_CAP = 1_000;
-const FEE_BPS = 200;
-const APPLY_DELAY_SECS = 3_600;
-const TX_FEE_CAP = 5_000_000n;
-const TOKEN_NAME = stringToHex("demo");
+import {
+  ADA_CAP,
+  APPLY_DELAY_SECS,
+  FEE_BPS,
+  FLAGSHIP_THRESHOLD,
+  flagshipConfig,
+  flagshipExtraBounds,
+  TOKEN_NAME,
+} from "./flagship.js";
 
 /**
  * The service fee the accepted rebalance charges, in lovelace.
@@ -167,24 +154,6 @@ const OUT_PATH = resolve(process.cwd(), ".preprod-guardrails.cbor");
  * charged to, so it can never straddle the boundary a bound refuses.
  */
 const WINDOW_MS = 30 * 60_000;
-
-// ---------------------------------------------------------------- the scripts
-
-/**
- * The bound the flagship carries beyond what `boundsFor` builds: a cap on the
- * transaction fee. Shared with the deployment and with the guard's own adoption
- * probe, which has to build exactly the same bound to recognise a treasury that
- * is already on chain.
- */
-function flagshipExtraBounds({ wallet, walletTokenName }: BoundContext): Bound[] {
-  return [
-    {
-      tag: "transaction-fee cap",
-      script: feeCapScript({ wallet, walletTokenName, maxFee: Number(TX_FEE_CAP) }),
-      next: () => 0,
-    },
-  ];
-}
 
 // ---------------------------------------------------------------- the account
 
@@ -552,18 +521,14 @@ async function runGuardrails(): Promise<Report> {
     // ----- adopt the live deployment, hash for hash ------------------------
     const fixturePolicy = resolveScriptHash(ALWAYS_TRUE.cbor, "V3");
     const tokenUnit = fixturePolicy + TOKEN_NAME;
-    const config: DaoConfig = {
-      threshold: FLAGSHIP_THRESHOLD,
+    const config: DaoConfig = flagshipConfig({
       operators: operatorHashes,
       // The same three the deployment's allow-list names, in the same order: the
       // funder's own change address, the payer operator, and the beneficiary.
       recipients: [funder.address, payer.enterpriseAddress, beneficiary.enterpriseAddress],
-      adaCap: Number(ADA_CAP),
-      assets: [{ unit: tokenUnit, cap: TOKEN_CAP }],
-      feeBps: FEE_BPS,
+      tokenUnit,
       feeBeneficiary: beneficiary.keyHash,
-      applyDelaySecs: APPLY_DELAY_SECS,
-    };
+    });
     const interval = await devnetEpochMs();
     console.log(`epoch:    ${interval} ms (the period the caps charge to)`);
     console.log("");
