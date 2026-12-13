@@ -210,12 +210,13 @@ export async function depositInto(p: {
   return await landTx(
     provider,
     `deposit ${amount} lovelace into ${walletAddress.slice(0, 20)}...`,
-    async () =>
+    async (nowMs) =>
       buildWith(
         provider,
         payer,
         plan.parts,
         spendableUtxos(await provider.fetchAddressUTxOs(payer.address)),
+        nowMs,
       ),
     [payer],
     p.log ?? (() => {}),

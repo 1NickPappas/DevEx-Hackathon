@@ -73,6 +73,8 @@ import {
   NETWORK_ID,
   scriptOutputOf,
   spendableUtxos,
+  type Accepted,
+  type PartsOrNow,
 } from "./chain.js";
 import { ALWAYS_TRUE, mintTestToken } from "./fixtures.js";
 
@@ -559,7 +561,7 @@ export async function launchDao(p: {
   accepted: (
     label: string,
     payer: Account,
-    parts: PartsInput,
+    parts: PartsOrNow,
     utxos?: () => Promise<UTxO[]>,
     seed?: { utxo: UTxO; what: string },
   ) => Promise<string>;
@@ -646,7 +648,7 @@ async function createPosition(p: {
   owner: Account;
   quantity: bigint;
   label: string;
-  accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
+  accepted: Accepted;
 }): Promise<UTxO> {
   const seed = spendableUtxos(await p.owner.wallet.getUtxos())[0];
   const hash = await p.accepted(
@@ -681,6 +683,12 @@ export interface Poll {
   closure(
     effect: PlutusScript,
     extraFor: (validFromMs: number) => PartEntry[],
+    /**
+     * The chain clock this closure is built for. Given by a driver that
+     * rebuilds (`PartsFor`), so the window is re-derived on every attempt;
+     * omitted, the clock is read here.
+     */
+    nowMs?: number,
   ): Promise<PartEntry[]>;
 }
 
@@ -695,7 +703,7 @@ export interface PollRoundParams {
   /** The poll's immutable `results` list (option 0 is the executed winner). */
   results: string[];
   label: string;
-  accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
+  accepted: Accepted;
   /**
    * How far ahead of the chain's tip the proposal's `start_time` sits, in ms.
    *
@@ -845,20 +853,22 @@ export async function openProposalRound(
     ...draftDatum,
     status: { kind: "Voting" },
   };
-  const acceptFrom = await chainNowMs(provider);
   const votingHash = await accepted(
     `${p.label}: accept draft (Draft -> Voting)`,
     proposer,
-    withinHorizon(
-      acceptDraftParts({
-        script: dao.proposal,
-        proposalUtxo,
-        datum: draftDatum,
-        validFrom: acceptFrom,
-        continuationDatum: votingDatum,
-      }),
-      acceptFrom,
-    ),
+    // Re-derived per attempt: `landTx` rebuilds around a spent input, and a
+    // window captured here would be minutes old by the time a retry submits it.
+    (nowMs) =>
+      withinHorizon(
+        acceptDraftParts({
+          script: dao.proposal,
+          proposalUtxo,
+          datum: draftDatum,
+          validFrom: nowMs,
+          continuationDatum: votingDatum,
+        }),
+        nowMs,
+      ),
   );
   const votingUtxo = await scriptOutputOf(
     provider,
@@ -877,27 +887,27 @@ export async function openProposalRound(
     votedOption,
     stake: voterInStake,
   };
-  const voteFrom = await chainNowMs(provider);
   const voteHash = await accepted(
     `${p.label}: vote (option ${votedOption}, ${voterInStake} staked, execute >= ${dao.thresholds.execute})`,
     voter,
-    withinHorizon(
-      voteParts({
-        voteScript: dao.vote,
-        stakeScript: dao.stake,
-        stakeUtxo: voterStake,
-        stakeDatum: {
-          owner: keyCred(voter),
-          delegatee: null,
-          locks: [{ proposalId, unlockTime: votingEnd, stake: voterInStake }],
-        },
-        proposalUtxo: votingUtxo,
-        proposalDatum: votingDatum,
-        settingsUtxo: dao.settingsUtxo,
-        voteDatum,
-        validFrom: voteFrom,
-      }),
-      voteFrom,
+    (nowMs) =>
+      withinHorizon(
+        voteParts({
+          voteScript: dao.vote,
+          stakeScript: dao.stake,
+          stakeUtxo: voterStake,
+          stakeDatum: {
+            owner: keyCred(voter),
+            delegatee: null,
+            locks: [{ proposalId, unlockTime: votingEnd, stake: voterInStake }],
+          },
+          proposalUtxo: votingUtxo,
+          proposalDatum: votingDatum,
+          settingsUtxo: dao.settingsUtxo,
+          voteDatum,
+          validFrom: nowMs,
+        }),
+        nowMs,
     ),
   );
   const voteUtxo = await scriptOutputOf(provider, voteHash, dao.voteAddr);
@@ -953,13 +963,14 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
   const endVotingHash = await accepted(
     `${p.label}: end voting stage (Voting -> Tally)`,
     proposer,
-    endVotingStageParts({
-      script: dao.proposal,
-      proposalUtxo: votingUtxo,
-      datum: votingDatum,
-      validFrom: await chainNowMs(provider),
-      continuationDatum: tallyStageDatum,
-    }),
+    (nowMs) =>
+      endVotingStageParts({
+        script: dao.proposal,
+        proposalUtxo: votingUtxo,
+        datum: votingDatum,
+        validFrom: nowMs,
+        continuationDatum: tallyStageDatum,
+      }),
   );
   const tallyStageUtxo = await scriptOutputOf(
     provider,
@@ -976,23 +987,23 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
       ),
     },
   };
-  const tallyFrom = await chainNowMs(provider);
   const tallyHash = await accepted(
     `${p.label}: tally (${voterInStake} staked for option ${votedOption})`,
     proposer,
-    withinHorizon(
-      tallyParts({
-        script: dao.proposal,
-        proposalUtxo: tallyStageUtxo,
-        settingsUtxo: dao.settingsUtxo,
-        datum: tallyStageDatum,
-        validFrom: tallyFrom,
-        continuationDatum: countedDatum,
-        voteScript: dao.vote,
-        votes: [{ voteUtxo, ownerAddress: voter.address }],
-      }),
-      tallyFrom,
-    ),
+    (nowMs) =>
+      withinHorizon(
+        tallyParts({
+          script: dao.proposal,
+          proposalUtxo: tallyStageUtxo,
+          settingsUtxo: dao.settingsUtxo,
+          datum: tallyStageDatum,
+          validFrom: nowMs,
+          continuationDatum: countedDatum,
+          voteScript: dao.vote,
+          votes: [{ voteUtxo, ownerAddress: voter.address }],
+        }),
+        nowMs,
+      ),
   );
   const tallied = await scriptOutputOf(provider, tallyHash, dao.proposalAddr);
 
@@ -1009,8 +1020,8 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
   return {
     tallied,
     datum: countedDatum,
-    async closure(effect, extraFor) {
-      const closureFrom = await chainNowMs(provider);
+    async closure(effect, extraFor, nowMs) {
+      const closureFrom = nowMs ?? (await chainNowMs(provider));
       // Drop the `EndProposal`'s own validity: `extraFor`'s parts carry the
       // transaction's single validity range (a `Propose` sets a finite upper
       // bound, and two ranges would contradict).

@@ -114,13 +114,16 @@ import {
   type YaciProvider
 } from "../lib/devnet.js";
 import {
+  chainNowMs,
   type Account,
   buildWith,
   fundedAccount,
   NETWORK_ID,
   scriptOutputOf,
   spendableUtxos,
-  waitForTx
+  waitForTx,
+  partsAt,
+  type PartsOrNow,
 } from "../../src/flows/chain.js";
 
 /** The wallet's identifying NFT name - the same one `assemble.ts` mints. */
@@ -240,11 +243,15 @@ export async function runStaking(): Promise<Report> {
     async function accepted(
       label: string,
       payer: Account,
-      parts: PartsInput,
+      parts: PartsOrNow,
     ): Promise<string> {
       let hash: string;
       try {
-        const tx = await buildWith(provider, payer, parts);
+        const tx = await buildWith(
+          provider,
+          payer,
+          await partsAt(parts, await chainNowMs(provider)),
+        );
         hash = await signAndSubmit(payer, tx);
         await waitForTx(provider, hash);
       } catch (err) {

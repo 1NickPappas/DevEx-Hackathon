@@ -55,6 +55,72 @@ export type { Account, ChainContext, ChainProvider, ChainWallet } from "./contex
  */
 export const NETWORK_ID = 0;
 
+/**
+ * The parts a flow asks for, or a way to derive them from the clock of the
+ * attempt that is building them.
+ *
+ * The function form exists for the rebuild: `landTx` retries a transaction
+ * around an input set the chain has moved on, and a public network spends
+ * minutes between attempts - so a validity window captured before the call can
+ * have passed by the time a retry submits it. Parts that pin a window to a
+ * chain event (a proposal's `start_time` is the create's own upper bound) must
+ * be passed as they are: their rebuild is refused rather than shifted.
+ */
+export type PartsFor = (nowMs: number) => PartsInput | Promise<PartsInput>;
+export type PartsOrNow = PartsInput | PartsFor;
+
+/** Resolve `PartsOrNow` for one attempt. */
+export async function partsAt(
+  parts: PartsOrNow,
+  nowMs: number,
+): Promise<PartsInput> {
+  return typeof parts === "function" ? await parts(nowMs) : parts;
+}
+
+/**
+ * The `accepted` callback the flows take: build from `payer`, sign with it,
+ * submit, and wait for the chain to show it.
+ */
+export type Accepted = (
+  label: string,
+  payer: Account,
+  parts: PartsOrNow,
+) => Promise<string>;
+
+/**
+ * The `accepted` callback a driver hands the flows.
+ *
+ * A `PartsFor` argument is re-derived on every attempt, which is what keeps a
+ * rebuilt transaction's validity window fresh (see `PartsFor`).
+ */
+export function accepting(p: {
+  provider: ChainProvider;
+  log?: (message: string) => void;
+  /** The UTxOs to pay from, re-read on every attempt (defaults to the wallet's own). */
+  utxos?: (payer: Account) => Promise<UTxO[]>;
+  /** Called with every hash that lands, in order. */
+  onTx?: (hash: string) => void;
+}): Accepted {
+  return async (label, payer, parts) => {
+    const hash = await landTx(
+      p.provider,
+      label,
+      async (nowMs) =>
+        buildWith(
+          p.provider,
+          payer,
+          await partsAt(parts, nowMs),
+          p.utxos === undefined ? undefined : await p.utxos(payer),
+          nowMs,
+        ),
+      [payer],
+      p.log,
+    );
+    p.onTx?.(hash);
+    return hash;
+  };
+}
+
 /** Pull the most informative message out of an error (axios bodies, etc.). */
 export function describeError(err: unknown): string {
   const e = err as
@@ -543,14 +609,23 @@ async function txLanded(provider: ChainProvider, txHash: string): Promise<boolea
 export async function landTx(
   provider: ChainProvider,
   label: string,
-  build: () => Promise<string>,
+  /**
+   * Called on every attempt with the chain clock read for **that** attempt.
+   *
+   * A rebuild is a *new* transaction, so its validity window has to be new too:
+   * derive it from this clock (see `PartsFor`), never from a value captured
+   * before the call. A builder that ignores the argument still gets the window
+   * it asked for, and `buildWith` refuses to submit one that has passed.
+   */
+  build: (nowMs: number) => Promise<string>,
   signers: Account[],
   log: (message: string) => void = () => {},
 ): Promise<string> {
   for (let attempt = 1; ; attempt += 1) {
     let hash: string | undefined;
     try {
-      let signed = await build();
+      const nowMs = await chainNowMs(provider);
+      let signed = await build(nowMs);
       for (const account of signers) {
         signed = await account.wallet.signTx(signed, true);
       }
@@ -644,14 +719,31 @@ export async function buildWith(
   payer: Account,
   parts: PartsInput,
   utxos?: UTxO[],
+  /**
+   * The chain clock this build is for. Given, a transaction whose validity
+   * window has already passed is refused here rather than submitted: the
+   * ledger's answer would be `OutsideValidityIntervalUTxO`, which names a slot
+   * and not the parts that pinned it.
+   */
+  nowMs?: number,
 ): Promise<string> {
   const builder = await devnetTxBuilder(provider);
-  const { tx } = await builder.build(parts, {
+  const { tx, validity } = await builder.build(parts, {
     payer: {
       changeAddress: payer.address,
       utxos: spendableUtxos(utxos ?? (await payer.wallet.getUtxos())),
     },
   });
+  const until = validity?.until;
+  const at = nowMs ?? (until === undefined ? undefined : await chainNowMs(provider));
+  if (at !== undefined && until !== undefined && until <= at) {
+    throw new Error(
+      `the transaction's validity ends at ${new Date(until).toISOString()}, ` +
+        `which the chain's clock (${new Date(at).toISOString()}) has already ` +
+        "passed: the parts pin a bound a rebuild cannot move - pass them as a " +
+        "function of the clock so the window is re-derived",
+    );
+  }
   return tx;
 }
 

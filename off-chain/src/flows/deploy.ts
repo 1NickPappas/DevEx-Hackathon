@@ -127,6 +127,8 @@ import {
   landTx,
   NETWORK_ID,
   newTxBuilder,
+  type PartsOrNow,
+  partsAt,
   PhantomUtxo,
   scriptOutputOf,
   spendableUtxos,
@@ -2240,7 +2242,7 @@ export async function deployTreasury(
   const accepted = async (
     label: string,
     payer: Account,
-    parts: PartsInput,
+    parts: PartsOrNow,
     utxos?: () => Promise<UTxO[]>,
     seed?: { utxo: UTxO; what: string },
   ): Promise<string> => {
@@ -2249,13 +2251,14 @@ export async function deployTreasury(
       hash = await landTx(
         provider,
         label,
-        async () => {
+        async (nowMs) => {
           if (seed !== undefined) await requireSeed(seed.utxo, seed.what);
           return buildWith(
             provider,
             payer,
-            parts,
+            await partsAt(parts, nowMs),
             utxos === undefined ? await reservable() : await utxos(),
+            nowMs,
           );
         },
         [payer],

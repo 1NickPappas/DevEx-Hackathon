@@ -17,10 +17,9 @@
  * library build publishes it and the UI imports it directly.
  */
 
-import type { PartsInput } from "@meshsdk/core";
-
-import { accountOf, buildWith, chainFor, landTx, spendableUtxos } from "./chain.js";
-import type { Account, ChainContext } from "./context.js";
+import { accountOf, accepting, chainFor, spendableUtxos } from "./chain.js";
+import type { Accepted } from "./chain.js";
+import type { ChainContext } from "./context.js";
 import { decodeSettingsDatum } from "./chain-recover.js";
 import { defaultPoolHex, delegationRound, poolHexOf } from "./delegate.js";
 import {
@@ -97,29 +96,14 @@ export async function fundTreasury(
 }
 
 /** What every entry point below builds its transactions with. */
-async function lander(
-  ctx: ChainContext,
-  txIds: string[],
-): Promise<(label: string, payer: Account, parts: PartsInput) => Promise<string>> {
+function lander(ctx: ChainContext, txIds: string[]): Accepted {
   const provider = chainFor(ctx);
-  const log = ctx.log ?? ((): void => {});
-  return async (label, payer, parts) => {
-    const hash = await landTx(
-      provider,
-      label,
-      async () =>
-        buildWith(
-          provider,
-          payer,
-          parts,
-          spendableUtxos(await payer.wallet.getUtxos()),
-        ),
-      [payer],
-      log,
-    );
-    txIds.push(hash);
-    return hash;
-  };
+  return accepting({
+    provider,
+    log: ctx.log,
+    utxos: async (payer) => spendableUtxos(await payer.wallet.getUtxos()),
+    onTx: (hash) => txIds.push(hash),
+  });
 }
 
 /**

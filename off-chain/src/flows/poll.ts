@@ -27,14 +27,13 @@
 import { proposeParts, SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
 import {
   type Data,
-  type PartsInput,
   type PlutusScript,
   resolveScriptHash,
   type UTxO,
 } from "@meshsdk/core";
 
 import { type SettingsDatumValue, toMeshData } from "./chain-recover.js";
-import { type Account, type ChainProvider } from "./chain.js";
+import { type Accepted, type Account, type ChainProvider } from "./chain.js";
 import {
   type DaoStack,
   registerScriptCredential,
@@ -80,7 +79,7 @@ export interface TermsRoundParams {
    */
   closer: Account;
   /** Builds, signs and lands one transaction; returns its hash. */
-  accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
+  accepted: Accepted;
   /** How far ahead of the tip the proposal's `start_time` sits, in ms. */
   createWindowMs?: number;
   /** The `Propose`'s own validity window, in ms. */
@@ -123,26 +122,28 @@ export async function termsPollRound(p: TermsRoundParams): Promise<string> {
     `close the poll (winner = the bounds effect ${effectHash.slice(0, 12)}...) ` +
       `and Propose a ${p.terms.rateBps} -> ${p.nextRateBps} bps fee rate`,
     p.closer,
-    await poll.closure(effect, (from) => [
-      proposeParts({
-        script: p.settings.script,
-        settingsUtxo: p.settings.utxo,
-        datum: {
-          current: toMeshData(p.settingsDatum.current),
-          next: null,
-          nextApply: null,
-        },
-        newValue: newTerms,
-        validFrom: from,
-        // The instance pins `propose_auth = the deploying key`, so the signature
-        // this transaction already carries is what authorises it.
-        proposeAuth: { kind: "key", hash: p.terms.beneficiary },
-        applyDelay: p.settings.applyDelayMs,
-        // The library's default window (30 s) is a block and a half on a public
-        // network - a rebuild cannot help a transaction whose own range expired.
-        ttlMs: p.ttlMs,
-      }),
-    ]),
+    // Re-derived per attempt, the `Propose`'s own finite window included.
+    (nowMs) =>
+      poll.closure(effect, (from) => [
+        proposeParts({
+          script: p.settings.script,
+          settingsUtxo: p.settings.utxo,
+          datum: {
+            current: toMeshData(p.settingsDatum.current),
+            next: null,
+            nextApply: null,
+          },
+          newValue: newTerms,
+          validFrom: from,
+          // The instance pins `propose_auth = the deploying key`, so the signature
+          // this transaction already carries is what authorises it.
+          proposeAuth: { kind: "key", hash: p.terms.beneficiary },
+          applyDelay: p.settings.applyDelayMs,
+          // The library's default window (30 s) is a block and a half on a public
+          // network - a rebuild cannot help a transaction whose own range expired.
+          ttlMs: p.ttlMs,
+        }),
+        ], nowMs),
   );
   return effectHash;
 }

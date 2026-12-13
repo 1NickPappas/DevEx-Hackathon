@@ -57,7 +57,6 @@ import {
   deserializeAddress,
   MeshWallet,
   output,
-  type PartsInput,
   pubKeyAddress,
   resolveScriptHash,
   serializeAddressObj,
@@ -91,6 +90,7 @@ import {
   type YaciProvider
 } from "./lib/devnet.js";
 import {
+  accepting,
   type Account,
   buildWith,
   devnetEpochMs,
@@ -462,27 +462,13 @@ async function routePropose(
   }
   const deployed = await adopt(record);
   const txIds: string[] = [];
-  const accepted = async (
-    label: string,
-    payer: Account,
-    parts: PartsInput,
-  ): Promise<string> => {
-    const hash = await landTx(
-      PROVIDER,
-      label,
-      async () =>
-        buildWith(
-          PROVIDER,
-          payer,
-          parts,
-          spendableUtxos(await PROVIDER.fetchAddressUTxOs(payer.address)),
-        ),
-      [payer],
-      (message) => console.log(`[${record.id}] ${message}`),
-    );
-    txIds.push(hash);
-    return hash;
-  };
+  const accepted = accepting({
+    provider: PROVIDER,
+    log: (message) => console.log(`[${record.id}] ${message}`),
+    utxos: async (payer) =>
+      spendableUtxos(await PROVIDER.fetchAddressUTxOs(payer.address)),
+    onTx: (hash) => txIds.push(hash),
+  });
 
   const subject =
     kind === "venue"
@@ -562,27 +548,13 @@ async function routeDelegate(
   const deployed = await adopt(record);
   const funder = await funderAccount();
   const txIds: string[] = [];
-  const accepted = async (
-    label: string,
-    payer: Account,
-    parts: PartsInput,
-  ): Promise<string> => {
-    const hash = await landTx(
-      PROVIDER,
-      label,
-      async () =>
-        buildWith(
-          PROVIDER,
-          payer,
-          parts,
-          spendableUtxos(await PROVIDER.fetchAddressUTxOs(payer.address)),
-        ),
-      [payer],
-      (message) => console.log(`[${record.id}] ${message}`),
-    );
-    txIds.push(hash);
-    return hash;
-  };
+  const accepted = accepting({
+    provider: PROVIDER,
+    log: (message) => console.log(`[${record.id}] ${message}`),
+    utxos: async (payer) =>
+      spendableUtxos(await PROVIDER.fetchAddressUTxOs(payer.address)),
+    onTx: (hash) => txIds.push(hash),
+  });
 
   const requestedPool = body.poolId;
   if (requestedPool !== undefined && typeof requestedPool !== "string") {

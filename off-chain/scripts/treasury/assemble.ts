@@ -90,7 +90,9 @@ import {
   NETWORK_ID,
   scriptOutputOf,
   spendableUtxos,
-  waitForTx
+  waitForTx,
+  partsAt,
+  type PartsOrNow,
 } from "../../src/flows/chain.js";
 import {
   type DaoConfig,
@@ -338,11 +340,15 @@ export async function runAssemble(): Promise<Report> {
   async function accepted(
     label: string,
     payer: Account,
-    parts: PartsInput,
+    parts: PartsOrNow,
   ): Promise<string> {
     let hash: string;
     try {
-      const tx = await buildWith(provider, payer, parts);
+      const tx = await buildWith(
+        provider,
+        payer,
+        await partsAt(parts, await chainNowMs(provider)),
+      );
       hash = await signAndSubmit(payer, tx);
       await waitForTx(provider, hash);
     } catch (err) {

@@ -148,7 +148,9 @@ import {
   landTx,
   NETWORK_ID,
   scriptOutputOf,
-  spendableUtxos
+  spendableUtxos,
+  partsAt,
+  type PartsOrNow,
 } from "../../src/flows/chain.js";
 import {
   ALWAYS_TRUE
@@ -933,7 +935,7 @@ export async function runDelegate(): Promise<Report> {
     async function acceptedTx(
       label: string,
       who: Account,
-      build: () => Promise<string>,
+      build: (nowMs: number) => Promise<string>,
     ): Promise<string> {
       let hash: string;
       try {
@@ -949,8 +951,14 @@ export async function runDelegate(): Promise<Report> {
       return hash;
     }
 
-    const accepted = (label: string, who: Account, parts: PartsInput): Promise<string> =>
-      acceptedTx(label, who, () => buildWith(provider, who, parts));
+    const accepted = (
+      label: string,
+      who: Account,
+      parts: PartsOrNow,
+    ): Promise<string> =>
+      acceptedTx(label, who, async (nowMs) =>
+        buildWith(provider, who, await partsAt(parts, nowMs), undefined, nowMs),
+      );
 
     // ----- 1. the registration, for real -----------------------------------
     if (before.registered === true) {

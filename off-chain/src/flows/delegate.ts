@@ -13,12 +13,12 @@
 
 import {
   deserializePoolId,
-  type PartsInput,
   serializePoolId,
   validity,
 } from "@meshsdk/core";
 
 import {
+  type Accepted,
   type Account,
   type ChainProvider,
   describeError,
@@ -135,7 +135,7 @@ export interface DelegationRoundParams {
   /** Casts the one vote. */
   voter: Account;
   /** Builds, signs and lands one transaction; returns its hash. */
-  accepted: (label: string, payer: Account, parts: PartsInput) => Promise<string>;
+  accepted: Accepted;
   createWindowMs?: number;
 }
 
@@ -192,10 +192,16 @@ export async function delegationRound(
   await p.accepted(
     `close the poll with the delegation certificate (pool ${poolId})`,
     p.payer,
-    await poll.closure(effect, (from) => [
-      delegationCertificate({ stake: stakeCredential, pool: poolHex }),
-      validity({ from }),
-    ]),
+    // Re-derived per attempt: the certificate's window is the poll's own.
+    (nowMs) =>
+      poll.closure(
+        effect,
+        (from) => [
+          delegationCertificate({ stake: stakeCredential, pool: poolHex }),
+          validity({ from }),
+        ],
+        nowMs,
+      ),
   );
 
   // 4. The acceptance read: the account route, not this run's own word.

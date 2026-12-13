@@ -90,7 +90,8 @@ import {
   landTx,
   NETWORK_ID,
   newTxBuilder,
-  spendableUtxos
+  spendableUtxos,
+  partsAt,
 } from "../../src/flows/chain.js";
 import {
   adoptTreasury,
@@ -650,7 +651,7 @@ async function main(): Promise<void> {
    */
   const submit = (
     label: string,
-    build: () => Promise<string>,
+    build: (nowMs: number) => Promise<string>,
     signers: Account[],
   ): Promise<string> =>
     landTx(provider, label, build, signers, (message) => console.log(`  ${message}`));
@@ -1205,12 +1206,13 @@ async function main(): Promise<void> {
         accepted: async (label, payer, parts) => {
           const hash = await submit(
             label,
-            async () =>
+            async (nowMs) =>
               buildWith(
                 provider,
                 payer,
-                parts,
+                await partsAt(parts, nowMs),
                 payer === funder ? await spendable() : undefined,
+                nowMs,
               ),
             [payer],
           );
