@@ -40,7 +40,8 @@ just test-on-chain        # 182 checks
 **Lean - the compiled bytecode, proved.** Aiken compiles to UPLC; Lean-Blaster loads that
 bytecode into Lean 4, runs it through the CEK machine on a concrete `ScriptContext`, and
 Z3 discharges the goal - the handler accepts what it should and rejects what it should.
-Ten of the fourteen validators have a module, and its 146 theorems are paired the same way
+Every one of the fourteen validators has a module - 13 modules cover them, `Venue` serving
+two - and the suite reports 194 proved and 0 falsified. The theorems are paired the same way
 the Aiken tests are: an acceptance on an in-bounds context, and a rejection on the same
 fixture with one field moved - `ada_fee_within_rate_accepts` next to
 `ada_fee_over_rate_rejected`, `before_cutoff_accepts` next to `at_the_boundary_rejects`.
