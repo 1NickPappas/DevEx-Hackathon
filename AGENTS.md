@@ -23,6 +23,23 @@ These invariants are what let the components compose. Preserve them in any chang
 4. **Every component is standalone and composable.** Each component `Justfile` exposes `build`, `test`, `clean` and must succeed on its own. `dev` is **optional and per-component** (only where a real watch/daemon/devnet mode exists) and is **never** aggregated at the top level.
 5. **Components talk to the contract, not to each other.** There is no direct dependency between, say, `off-chain/` and `on-chain/` — only through `blueprint/` and `.env`.
 
+### `.env` across the steps
+
+One file, `.env` (gitignored), is the connection seam for every component. Which of
+its keys matter — and which are only *created* along the way — depends on where you are:
+
+| step | what to do |
+|---|---|
+| **a fresh clone** | `cp .env.example .env`. Blank is a valid state: a blank `INDEXER_URL` means "use the provider below", i.e. preprod over Demeter. |
+| **run a local devnet** | `just -f devnet/Justfile dev` writes `INDEXER_URL`, `INDEXER_PORT`, `NODE_SOCKET_PATH` and `YACI_ADMIN_URL` for you; `just -f devnet/Justfile clean` blanks them again. The file flips between the two modes without being edited. |
+| **go to preprod** | fill the `DEMETER_*` block — Blockfrost alone is enough for the flows — and `MNEMONIC`, the throwaway wallet that signs and pays. |
+| **deploy anything** | the scripts write their results *back* into `.env`: `TREASURY_<NETWORK>_*` (a DAO's addresses, its id, its tx) and, for the demo, `DEMO_DAOS` / `DEMO_PRESET`. They exist only after a deployment, the next command reads them back rather than taking them on its command line, and a fresh clone has none. Never hand-edit them. |
+| **build the UI for publishing** | its `VITE_*` values are inlined at build time, so they are public and must be treated as such. The workflow takes `VITE_BLOCKFROST_URL` / `VITE_BLOCKFROST_KEY` from repository secrets, and `VITE_DEPLOY_URL` is deliberately **unset** there — it is the gate that stops the published page calling a local service. |
+| **add a shared key** | update [`.env.example`](.env.example), never `.env`. |
+
+Two rules that do not bend: never commit `.env`, and never hand-wire a value another
+component is meant to provide — react to a key being present, not to who set it.
+
 ## Layout
 
 ```
