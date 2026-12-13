@@ -275,6 +275,42 @@ export function decodeWalletSpenders(
   return spenders;
 }
 
+/**
+ * The same Plutus data in the spelling a builder **writes**.
+ *
+ * `deserializeDatum` reads a datum into MeshJS's *JSON* schema - `{int: 30n}`,
+ * `{bytes: 'abcd'}`, `{list: []}`, `{map: [{k, v}]}`, `{constructor, fields}` -
+ * while a builder part serializes it from the *Mesh* schema, where a number (or
+ * bigint) is an integer, a string is bytes, an array is a list, a `Map` is a
+ * map, and a constructor is `{alternative, fields}`. So a datum that is read off
+ * the chain and written back into a transaction has to pass through here - which
+ * is exactly what a deposit into the treasury's wallet does, since the datum it
+ * leaves behind has to be the one it just read.
+ */
+export function toBuilderData(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(toBuilderData);
+  const json = value as Record<string, unknown>;
+  if ("int" in json) return json.int;
+  if ("bytes" in json) return json.bytes;
+  if ("list" in json) return (json.list as unknown[]).map(toBuilderData);
+  if ("map" in json) {
+    return new Map(
+      (json.map as { k: unknown; v: unknown }[]).map(({ k, v }) => [
+        toBuilderData(k),
+        toBuilderData(v),
+      ]),
+    );
+  }
+  if ("constructor" in json) {
+    return {
+      alternative: Number(json.constructor),
+      fields: (json.fields as unknown[]).map(toBuilderData),
+    };
+  }
+  return Object.fromEntries(Object.entries(json).map(([key, entry]) => [key, toBuilderData(entry)]));
+}
+
 /** The `(period, acc_spend)` a period-limit bound's own `Data` stores. */
 export function decodePeriodState(
   data: unknown,

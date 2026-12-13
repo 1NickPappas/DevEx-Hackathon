@@ -45,6 +45,7 @@ import {
   certificate,
   type Data,
   deserializeAddress,
+  guard,
   mConStr0,
   mint,
   output,
@@ -57,11 +58,13 @@ import {
   serializeAddressObj,
   serializePlutusScript,
   type SlotConfig,
-  spend,
-  stringToHex,
-  type TxInput,
+    spend,
+    stringToHex,
+    type TxInput,
   unixTimeToEnclosingSlot,
   type UTxO,
+  validity,
+  withdrawal,
 } from "@meshsdk/core";
 import {
   assetAllowListScript,
@@ -85,6 +88,7 @@ import {
   walletConfigToData,
   walletDatumToData,
   type WalletDatum,
+  walletSpendRedeemer,
 } from "@contracts-library/meshjs";
 
 import { bundledBlueprint, findValidator, type Blueprint } from "../contract.js";
@@ -1051,6 +1055,98 @@ export function walletMintPartsWithReferences(p: {
     }),
     ...p.spenders.map((ref) => referenceInput({ utxo: ref.utxo })),
   ];
+}
+
+/** Whether a script witness rides inlined in the transaction or by reference. */
+export type ScriptMode = "reference" | "inline";
+
+/**
+ * Mirror of the library's `walletSpendParts`, with one difference: the wallet's
+ * own script and every spender's withdraw-0 invocation are witnessed by
+ * **reference script**, so the transaction carries no script bytes. Every
+ * referenced UTxO is a reference input; the settings UTxO (the M-of-N config)
+ * is read the same way. `mode: "inline"` reproduces the library's shape exactly,
+ * which is how the run measures what the reference form saves.
+ *
+ * Coverage is checked as the library's `assertScriptsCover` does: a spender in
+ * the datum with no published script fails here, before anything is submitted.
+ *
+ * Lives here rather than in a script because the venue's own order flow spends
+ * the treasury's wallet the same way: the flagship's six bounds do not fit
+ * inlined under the ledger's 16384-byte limit, so any real spend of that wallet
+ * has to be built exactly this way.
+ */
+export function walletSpendPartsWithReferences(p: {
+  wallet: RefScript;
+  walletUtxo: UTxO;
+  settingsUtxo: UTxO;
+  datum: WalletDatum;
+  payoutAddress: string;
+  payoutAmount: Asset[];
+  /** The payout's inline datum, for a payout that composes with another protocol. */
+  payoutDatum?: Data;
+  changeAmount: Asset[];
+  signers: string[];
+  spenders: Spender[];
+  validFrom: number;
+  validUntil: number;
+  mode: ScriptMode;
+}): PartsInput {
+  const covered = new Set(p.spenders.map((s) => s.ref.hash));
+  for (const { scriptHash } of p.datum.spenders) {
+    if (!covered.has(scriptHash)) {
+      throw new Error(
+        `Missing spender script for ${scriptHash}: every script in the wallet ` +
+          `datum must be published as a reference script so it can run.`,
+      );
+    }
+  }
+
+  const walletWitness =
+    p.mode === "reference"
+      ? refSource(p.wallet)
+      : { code: p.wallet.script.code, version: p.wallet.script.version };
+  return [
+    p.signers.map((keyHash) => guard.pubKey({ keyHash })),
+    p.spenders.map((s) =>
+      withdrawal.plutus({
+        script:
+          p.mode === "reference"
+            ? refSource(s.ref)
+            : { code: s.script.code, version: s.script.version },
+        redeemer: { data: mConStr0([]) },
+        amount: 0n,
+        // Named so a rejection names the bound that refused it.
+        label: s.tag,
+      }),
+    ),
+    validity({ from: p.validFrom, until: p.validUntil }),
+    spend.plutus({
+      utxo: p.walletUtxo,
+      script: walletWitness,
+      redeemer: { data: walletSpendRedeemer() },
+    }),
+    referenceInput({ utxo: p.settingsUtxo }),
+    ...(p.mode === "reference"
+      ? [
+          referenceInput({ utxo: p.wallet.utxo }),
+          ...p.spenders.map((s) => referenceInput({ utxo: s.ref.utxo })),
+        ]
+      : []),
+    output({
+      address: p.payoutAddress,
+      value: p.payoutAmount,
+      ...(p.payoutDatum === undefined
+        ? {}
+        : { datum: { type: "inline", data: p.payoutDatum } }),
+    }),
+    output({
+      label: WALLET_OUTPUT,
+      address: p.walletUtxo.output.address,
+      value: p.changeAmount,
+      datum: { type: "inline", data: walletDatumToData(p.datum) },
+    }),
+  ] as PartsInput;
 }
 
 // ------------------------------------------------------------------ the deploy

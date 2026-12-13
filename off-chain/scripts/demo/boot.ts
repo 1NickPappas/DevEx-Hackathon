@@ -122,10 +122,8 @@ import {
   mintTestTokenParts
 } from "../../src/flows/fixtures.js";
 import { ENV_PATH, recordPrefix, treasuryKeys, writeEnv } from "../lib/treasury-env.js";
-import {
-  payerAddresses,
-  walletSpendPartsWithReferences,
-} from "../treasury/assemble.js";
+import { walletSpendPartsWithReferences } from "../../src/flows/deploy.js";
+import { payerAddresses } from "../treasury/assemble.js";
 
 // ------------------------------------------------------------------ constants
 

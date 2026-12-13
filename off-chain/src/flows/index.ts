@@ -1,13 +1,14 @@
 /**
- * The four flows a browser driver calls, and the contract it meets them at.
+ * The entry points a browser driver calls, and the contract it meets them at.
  *
- * Everything under `src/flows/` is one implementation of every treasury
- * transaction, and it is driven two ways: the Node scripts hand the low-level
- * functions a mnemonic-backed `MeshWallet` and a `YaciProvider`, and the browser
- * hands these entry points a `ChainContext` built from the visitor's own CIP-30
- * wallet and a `BlockfrostProvider`. The entry points are thin: they unpack the
- * context into the payer, the provider and the log the flows below take, and
- * every transaction they build is built by those flows.
+ * Everything under `src/flows/` is one implementation of every transaction the
+ * treasury builds - its own flows and the DeFi venue's stages alike - and it is
+ * driven two ways: the Node scripts hand the low-level functions a
+ * mnemonic-backed `MeshWallet` and a `YaciProvider`, and the browser hands these
+ * entry points a `ChainContext` built from the visitor's own CIP-30 wallet and a
+ * `BlockfrostProvider`. The entry points are thin: they unpack the context into
+ * the payer, the provider and the log the flows below take, and every
+ * transaction they build is built by those flows.
  *
  * They exist for the published site, where the visitor's wallet pays every fee
  * and signs every transaction. Nothing here signs for them: the `wallet` in the
@@ -33,6 +34,17 @@ import {
 import { depositInto } from "./deposit.js";
 import { termsPollRound } from "./poll.js";
 import { venueProfileOf } from "./venues.js";
+
+export {
+  supplyVenueLiquidity,
+  watchVenueSettlement,
+  type VenueBlueprint,
+  type VenueDeployment,
+  type VenuePosition,
+  type VenueSettlement,
+  type VenueStage,
+  type VenueSupply,
+} from "./venue/index.js";
 
 export type { Account, ChainContext, ChainProvider, ChainWallet } from "./context.js";
 export { chainFor, describeError } from "./chain.js";

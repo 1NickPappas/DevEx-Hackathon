@@ -117,7 +117,7 @@ import {
   type RefusalExpectation
 } from "../../src/flows/refusal.js";
 import { readEnv, recordPrefix } from "../lib/treasury-env.js";
-import { walletSpendPartsWithReferences } from "../treasury/assemble.js";
+import { walletSpendPartsWithReferences } from "../../src/flows/deploy.js";
 import {
   ADA_CAP,
   FEE_BPS,
