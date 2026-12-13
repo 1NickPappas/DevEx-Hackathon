@@ -51,8 +51,17 @@ export const CHAIN_IS_DEVNET: boolean =
   typeof import.meta.env.VITE_BLOCKFROST_URL !== "string" ||
   import.meta.env.VITE_BLOCKFROST_URL.length === 0;
 
-/** Where a tx id can be looked at on the chain these reads come from. */
-export const PREPROD_EXPLORER = "https://preprod.cardanoscan.io/transaction/";
+/**
+ * The explorer every link on this site points at. One origin, so a transaction
+ * link and an address link can never end up on different hosts.
+ */
+const EXPLORER = "https://preprod.cardanoscan.io";
+
+/** A transaction's page there. */
+export const PREPROD_EXPLORER = `${EXPLORER}/transaction/`;
+
+/** The same explorer's page for an address - the treasury a card shows. */
+export const PREPROD_EXPLORER_ADDRESS = `${EXPLORER}/address/`;
 
 /** One Blockfrost UTxO, as `/addresses/{address}/utxos` returns it. */
 export type ChainUtxo = {

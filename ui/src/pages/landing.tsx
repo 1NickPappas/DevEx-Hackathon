@@ -4,6 +4,7 @@ import {
   ArrowRight,
   CircleCheck,
   Coins,
+  ExternalLink,
   Landmark,
   Loader2,
   Scale,
@@ -22,15 +23,17 @@ import {
   type ChainState,
   type DirectoryState,
 } from "@/lib/dao-directory";
-import { CHAIN_URL } from "@/lib/chain";
+import { CHAIN_URL, PREPROD_EXPLORER_ADDRESS } from "@/lib/chain";
 import type { ChainDao } from "@/lib/dao-read";
 import {
   asList,
   asNumber,
+  asText,
   DEPLOY_CONFIGURED,
   DEPLOY_URL,
   type CreatedDao,
 } from "@/lib/deploy-service";
+import { useWallet } from "@/lib/wallet-context";
 import { daos, isActive, type Dao } from "@/mock/daos";
 import { fmt } from "@/mock/treasury";
 import { cn } from "@/lib/utils";
@@ -177,23 +180,53 @@ function MockRow({ dao }: { dao: Dao }) {
 }
 
 /**
+ * The explorer's page for a treasury, from the one explorer base every link on
+ * this site uses. The card shows the address it links to, so what the link goes
+ * to is never in doubt.
+ */
+function ExplorerLink({ address }: { address: string }) {
+  return (
+    <a
+      href={`${PREPROD_EXPLORER_ADDRESS}${address}`}
+      target="_blank"
+      rel="noreferrer"
+      className="inline-flex shrink-0 items-center gap-1 hover:underline"
+    >
+      explorer
+      <ExternalLink className="size-3" />
+    </a>
+  );
+}
+
+/**
  * A treasury read from the chain. Every number on the row is the chain's own —
  * the directory entry named the wallet, the wallet's UTxOs hold the balance and
  * the config instance holds the operators — and the badge says where it came
  * from. No mock field is borrowed to fill a gap.
  *
- * `highlight` marks a treasury this session created: it is a row a visitor has
- * been told to click, so it carries the same accent and pulse as the "Create a
- * DAO" affordance. `newest` says whether it is the last one created, which is
- * the one the post-deployment modal points at. Both facts come from the session
- * store the deployment already records into — never from a second copy.
+ * Three facts about the visitor can mark a row, and each is read from the chain
+ * or the session store rather than guessed:
+ *
+ * - `operator` — the connected wallet's key hash is one of the treasury's
+ *   operators, compared against the operator set the config instance carries.
+ *   Those rows lead the list and take the accent, because they are the ones the
+ *   visitor can actually move money in. It comes from the chain, not from the
+ *   count on the card and not from this browser's memory.
+ * - `highlight` — this session created it, so it is the row the post-deployment
+ *   modal just pointed at; it keeps the "create" accent and pulse.
+ * - `newest` — of the created ones, the last.
+ *
+ * The card is a `div` rather than one big link so the address can carry its own
+ * explorer link: an anchor inside an anchor is not a thing.
  */
 function ChainRow({
   dao,
+  operator,
   highlight,
   newest,
 }: {
   dao: ChainDao;
+  operator: boolean;
   highlight: boolean;
   newest: boolean;
 }) {
@@ -201,60 +234,82 @@ function ChainRow({
   const held = dao.assets[0];
 
   return (
-    <Link
-      // `dao.id` is the entry's asset name; `dao-read.ts` names the one case
-      // where two entries share it.
-      to={`/dao/${dao.id}`}
+    <div
       className={cn(
-        "group flex flex-wrap items-center justify-between gap-4 rounded-lg border p-4 transition-colors",
+        "relative flex flex-col rounded-lg border transition-colors",
         highlight
-          ? "relative border-amber-300 bg-amber-50/60 hover:bg-amber-50"
-          : "border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50/60",
+          ? "border-amber-300 bg-amber-50/60"
+          : operator
+            ? "border-primary/50 bg-primary/5"
+            : "border-emerald-200 bg-emerald-50/30",
       )}
     >
       {highlight ? <LoudRing /> : null}
-      <div className="flex min-w-[240px] flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="font-medium group-hover:underline">{dao.name}</h3>
-          <Badge variant="accepted" className="gap-1 font-normal">
-            <CircleCheck className="size-3" />
-            read from the chain
-          </Badge>
-          {highlight ? (
-            <Badge className="animate-pulse gap-1 border-transparent bg-amber-500 font-normal text-white">
-              {newest ? "the DAO you just created" : "created in this browser"}
+      <Link
+        // `dao.id` is the entry's asset name; `dao-read.ts` names the one case
+        // where two entries share it.
+        to={`/dao/${dao.id}`}
+        className={cn(
+          "group flex flex-wrap items-center justify-between gap-4 p-4 transition-colors",
+          highlight
+            ? "hover:bg-amber-50"
+            : operator
+              ? "hover:bg-primary/10"
+              : "hover:bg-emerald-50/60",
+        )}
+      >
+        <div className="flex min-w-[240px] flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-medium group-hover:underline">{dao.name}</h3>
+            <Badge variant="accepted" className="gap-1 font-normal">
+              <CircleCheck className="size-3" />
+              read from the chain
             </Badge>
-          ) : null}
+            {operator ? (
+              <Badge className="gap-1 font-normal">
+                <Users className="size-3" />
+                you are one of its operators
+              </Badge>
+            ) : null}
+            {highlight ? (
+              <Badge className="animate-pulse gap-1 border-transparent bg-amber-500 font-normal text-white">
+                {newest ? "the DAO you just created" : "created in this browser"}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-sm text-muted-foreground">{dao.tagline}</p>
         </div>
-        <p className="text-sm text-muted-foreground">{dao.tagline}</p>
-        {dao.address.length > 0 ? (
-          <p className="font-mono text-xs break-all text-muted-foreground">{dao.address}</p>
-        ) : null}
-      </div>
 
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        {held ? (
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          {held ? (
+            <div className="flex flex-col">
+              <span className="text-xs text-muted-foreground">holds</span>
+              <span className="text-sm tabular-nums">
+                {fmt(held.amount)} {held.asset}
+                {dao.assets.length > 1 ? ` +${dao.assets.length - 1}` : ""}
+              </span>
+            </div>
+          ) : null}
           <div className="flex flex-col">
-            <span className="text-xs text-muted-foreground">holds</span>
+            <span className="text-xs text-muted-foreground">operators</span>
             <span className="text-sm tabular-nums">
-              {fmt(held.amount)} {held.asset}
-              {dao.assets.length > 1 ? ` +${dao.assets.length - 1}` : ""}
+              {dao.operators.threshold} of {dao.operators.total}
             </span>
           </div>
-        ) : null}
-        <div className="flex flex-col">
-          <span className="text-xs text-muted-foreground">operators</span>
-          <span className="text-sm tabular-nums">
-            {dao.operators.threshold} of {dao.operators.total}
-          </span>
+          <div className="flex flex-col">
+            <span className="text-xs text-muted-foreground">active proposals</span>
+            <span className="text-sm tabular-nums">{active}</span>
+          </div>
+          <ArrowRight className="size-4 text-muted-foreground" />
         </div>
-        <div className="flex flex-col">
-          <span className="text-xs text-muted-foreground">active proposals</span>
-          <span className="text-sm tabular-nums">{active}</span>
-        </div>
-        <ArrowRight className="size-4 text-muted-foreground" />
-      </div>
-    </Link>
+      </Link>
+      {dao.address.length > 0 ? (
+        <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t px-4 py-2 text-xs text-muted-foreground">
+          <span className="font-mono break-all">{dao.address}</span>
+          <ExplorerLink address={dao.address} />
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -269,58 +324,70 @@ function CreatedRow({ dao }: { dao: CreatedDao }) {
   const operators = asList(dao.params.operators);
   const feeBps = asNumber(dao.params.feeBps);
   const adaCap = asNumber(dao.params.adaCap);
+  // The service reports the treasury's own address under the role the deployment
+  // record already uses for it (`addresses.wallet`), as text — a response that
+  // does not carry one gets no link rather than a broken one.
+  const treasuryAddress = asText(dao.addresses.wallet);
 
   return (
-    <Link
-      to={`/dao/${dao.id}`}
-      className="group flex flex-wrap items-center justify-between gap-4 rounded-lg border border-emerald-200 bg-emerald-50/30 p-4 transition-colors hover:bg-emerald-50/60"
-    >
-      <div className="flex min-w-[240px] flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="font-medium group-hover:underline">
-            Treasury <span className="font-mono text-sm">{dao.id}</span>
-          </h3>
-          <Badge variant="accepted" className="gap-1 font-normal">
-            <CircleCheck className="size-3" />
-            created here — real deployment
-          </Badge>
-          {dao.network.length > 0 ? (
-            <Badge variant="outline" className="font-normal">
-              {dao.network}
+    <div className="flex flex-col rounded-lg border border-emerald-200 bg-emerald-50/30 transition-colors">
+      <Link
+        to={`/dao/${dao.id}`}
+        className="group flex flex-wrap items-center justify-between gap-4 p-4 transition-colors hover:bg-emerald-50/60"
+      >
+        <div className="flex min-w-[240px] flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="font-medium group-hover:underline">
+              Treasury <span className="font-mono text-sm">{dao.id}</span>
+            </h3>
+            <Badge variant="accepted" className="gap-1 font-normal">
+              <CircleCheck className="size-3" />
+              created here — real deployment
             </Badge>
-          ) : null}
+            {dao.network.length > 0 ? (
+              <Badge variant="outline" className="font-normal">
+                {dao.network}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="text-sm text-muted-foreground">
+            Deployed to {dao.network.length > 0 ? dao.network : "the service's network"} from this
+            browser; every number here comes from that deployment's response.
+          </p>
+          <p className="font-mono break-all text-xs text-muted-foreground">tx {dao.txId}</p>
         </div>
-        <p className="text-sm text-muted-foreground">
-          Deployed to {dao.network.length > 0 ? dao.network : "the service's network"} from this
-          browser; every number here comes from that deployment's response.
-        </p>
-        <p className="font-mono text-xs break-all text-muted-foreground">tx {dao.txId}</p>
-      </div>
 
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        {operators.length > 0 ? (
-          <div className="flex flex-col">
-            <span className="text-xs text-muted-foreground">operators</span>
-            <span className="text-sm tabular-nums">
-              {threshold ?? "M"} of {operators.length}
-            </span>
-          </div>
-        ) : null}
-        {adaCap !== undefined ? (
-          <div className="flex flex-col">
-            <span className="text-xs text-muted-foreground">ADA epoch cap (lovelace)</span>
-            <span className="text-sm tabular-nums">{fmt(adaCap)}</span>
-          </div>
-        ) : null}
-        {feeBps !== undefined ? (
-          <div className="flex flex-col">
-            <span className="text-xs text-muted-foreground">service fee</span>
-            <span className="text-sm tabular-nums">{feeBps} bps</span>
-          </div>
-        ) : null}
-        <ArrowRight className="size-4 text-muted-foreground" />
-      </div>
-    </Link>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+          {operators.length > 0 ? (
+            <div className="flex flex-col">
+              <span className="text-xs text-muted-foreground">operators</span>
+              <span className="text-sm tabular-nums">
+                {threshold ?? "M"} of {operators.length}
+              </span>
+            </div>
+          ) : null}
+          {adaCap !== undefined ? (
+            <div className="flex flex-col">
+              <span className="text-xs text-muted-foreground">ADA epoch cap (lovelace)</span>
+              <span className="text-sm tabular-nums">{fmt(adaCap)}</span>
+            </div>
+          ) : null}
+          {feeBps !== undefined ? (
+            <div className="flex flex-col">
+              <span className="text-xs text-muted-foreground">service fee</span>
+              <span className="text-sm tabular-nums">{feeBps} bps</span>
+            </div>
+          ) : null}
+          <ArrowRight className="size-4 text-muted-foreground" />
+        </div>
+      </Link>
+      {treasuryAddress.startsWith("addr") ? (
+        <p className="flex flex-wrap items-baseline gap-x-2 gap-y-1 border-t px-4 py-2 text-xs text-muted-foreground">
+          <span className="font-mono break-all">{treasuryAddress}</span>
+          <ExplorerLink address={treasuryAddress} />
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -458,11 +525,33 @@ export function Landing() {
         })
       : [];
   const chainDaos = chain.status === "ready" ? chain.daos : [];
+  // The treasuries the connected wallet is an operator of, by address. The
+  // operator set comes from the chain — the config instance each entry names —
+  // and the comparison is against the wallet's own key hash, never against the
+  // count on the card and never against this browser's record of a deployment.
+  // With no wallet connected the set is empty, so nothing is marked and the
+  // order below is the one it always had.
+  const { state: wallet } = useWallet();
+  const keyHash = wallet.status === "connected" ? wallet.read.keyHash.toLowerCase() : "";
+  const operatorRows = new Set(
+    keyHash.length === 0
+      ? []
+      : chainDaos
+          .filter((dao) =>
+            dao.operators.members.some((member) => member.credential.toLowerCase() === keyHash),
+          )
+          .map((dao) => dao.address),
+  );
   // A directory holds every entry ever written to it, and a devnet keeps the
   // throwaways earlier runs left. The deployment's own names are the rows it
   // ships, so those lead; the rest still render, named by their id.
   const shown = [...chainDaos].sort((a, b) => {
-    // What this session created leads — the newest first, so the one just made
+    // What the connected wallet can move money in leads: it is the row the
+    // visitor can act on.
+    const oa = Number(!operatorRows.has(a.address));
+    const ob = Number(!operatorRows.has(b.address));
+    if (oa !== ob) return oa - ob;
+    // Then what this session created — the newest first, so the one just made
     // is the first row the visitor sees.
     const ra = createdRank.get(a.address);
     const rb = createdRank.get(b.address);
@@ -523,12 +612,13 @@ export function Landing() {
             ))}
             {showChain
               ? shown.map((dao) => (
-            <ChainRow
-              key={dao.id}
-              dao={dao}
-              highlight={createdRank.has(dao.address)}
-              newest={dao.address === newestAddress}
-            />
+                  <ChainRow
+                    key={dao.id}
+                    dao={dao}
+                    operator={operatorRows.has(dao.address)}
+                    highlight={createdRank.has(dao.address)}
+                    newest={dao.address === newestAddress}
+                  />
                 ))
               : daos.map((dao) => <MockRow key={dao.id} dao={dao} />)}
           </div>
