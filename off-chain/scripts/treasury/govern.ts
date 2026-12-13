@@ -943,7 +943,12 @@ export async function runGovern(): Promise<Report> {
       datum: countedDatum,
       validFrom,
       winnerEffect: { script: effect },
-    }).filter((part) => part.kind !== "validity");
+    }).filter((part) => {
+      // `PartEntry` also carries `false`/`null`/`undefined` and nested lists;
+      // only a `TxPart` has a `kind`, and only `validity` is dropped here.
+      if (part === null || part === undefined || part === false) return false;
+      return !("kind" in part) || part.kind !== "validity";
+    });
     const timing = proposalTiming({ validFrom, applyDelay: APPLY_DELAY });
     const propose = proposeParts({
       script: termsScript,

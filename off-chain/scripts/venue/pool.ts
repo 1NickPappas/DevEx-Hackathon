@@ -190,7 +190,7 @@ export async function runVenuePool(): Promise<Report> {
     // ----- the inputs: every spendable UTxO of the funder, smallest first
     const reserved = new Set([
       ...record.treasury.spenders.map((spender) => refKey(spender.ref)),
-      outRefKey(record.treasury.walletRef),
+      refKey(record.treasury.walletRef.input),
       refKey(record.pool.ref),
     ]);
     const spendable = spendableUtxos(await provider.fetchAddressUTxOs(funder.address)).filter(

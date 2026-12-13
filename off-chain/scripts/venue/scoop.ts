@@ -64,6 +64,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   applyParamsToScript,
+  type Asset,
   certificate,
   customNetwork,
   type Data,
@@ -90,7 +91,7 @@ import {
   spendableUtxos,
   type YaciProvider,
 } from "../lib/devnet.js";
-import { KEY_DEPOSIT, outRefKey } from "../lib/deploy.js";
+import { outRefKey } from "../lib/deploy.js";
 import { script, sortsBefore, venueValidator } from "./sundae.js";
 
 const RECORD = "./.venue/deployment.json";
@@ -99,7 +100,6 @@ const RECORD = "./.venue/deployment.json";
 const VENUE_KIND_DEX = 0;
 
 type OutRef = { txHash: string; outputIndex: number };
-type Asset = { unit: string; quantity: bigint };
 
 /** `txHash#index`, the same key `outRefKey` builds - for a record's out-ref. */
 const refKey = (ref: OutRef): string => `${ref.txHash.toLowerCase()}#${ref.outputIndex}`;
@@ -332,7 +332,7 @@ type Plutus = {
   bytes?: string;
 };
 
-const node = (value: Plutus | undefined): Plutus => value ?? {};
+const node = (value: Plutus | undefined): Plutus => value ?? ({} as Plutus);
 const hex = (value: Plutus | undefined): string => node(value).bytes ?? "";
 const alt = (value: Plutus | undefined): number => Number(node(value).constructor ?? -1);
 const num = (value: Plutus | undefined): bigint => BigInt(String(node(value).int ?? 0));
@@ -370,7 +370,6 @@ async function registerPoolStake(
         const { tx } = await builder.build(
           certificate.legacyStakeRegistration({
             stake: serializeRewardAddress(stakeHash, true, NETWORK_ID),
-            deposit: KEY_DEPOSIT,
           }),
           {
             payer: {
@@ -674,7 +673,7 @@ export async function runVenueScoop(options?: { fold?: "deposit" | "withdrawal" 
     // the venue keeps both.
     const treasuryAddress = record.settings.treasuryAddress;
     const treasuryAdmin = record.settings.treasuryAdminKeyHash;
-    const scriptSize = poolScript.code.length / 2;
+    const scriptSize = (poolScript.code.length / 2).toString();
     const rewardAddress = serializeRewardAddress(stakeHash, true, NETWORK_ID);
 
     const poolValue: Asset[] = [

@@ -78,6 +78,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   applyParts,
+  nftNameOf,
   proposalTiming,
   proposeParts,
   type ProposalThresholds,
@@ -136,6 +137,7 @@ import {
   NETWORK_ID,
   NETWORK_NAME,
   ON_DEVNET,
+  scriptOutputOf,
   spendableUtxos,
   STORE_URL,
   type YaciProvider,
@@ -711,8 +713,13 @@ export async function runDelegate(): Promise<Report> {
           "it out) before running this flow, which proposes a value of its own",
       );
     }
-    const terms = decodeDaoTerms(settingsDatum);
-    if (terms === null) throw new Error("the DAO settings datum does not decode as a DaoSettings");
+    const decodedTerms = decodeDaoTerms(settingsDatum);
+    if (decodedTerms === null)
+      throw new Error("the DAO settings datum does not decode as a DaoSettings");
+    // Re-bound so the narrowed, non-null terms stay narrowed inside the
+    // `restorePhases` closure below (control-flow narrowing is not carried into
+    // nested functions).
+    const terms = decodedTerms;
     const liveTimings = terms.timings;
     console.log("");
     console.log(`DAO settings: ${outRefKey(dao.settingsUtxo)} at ${dao.settingsAddr}`);
@@ -1139,7 +1146,15 @@ export async function runDelegate(): Promise<Report> {
         accepted,
         createWindowMs: CREATE_WINDOW_MS,
       });
-      console.log(`  poll ${poll.proposalId} voted; voting ends ${asDate(poll.votingEnd)}`);
+      // `Poll` carries the tallied UTxO and its `ProposalDatum`, not the round's
+      // own `proposalId`/`votingEnd`: the NFT name is read off the proposal the
+      // tally left, and voting ends a draft and a voting phase after `start_time`.
+      const pollId = nftNameOf(poll.tallied, dao.proposalPolicy);
+      const votingEnd =
+        poll.datum.startTime +
+        poll.datum.timingConfig.draftLength +
+        poll.datum.timingConfig.votingLength;
+      console.log(`  poll ${pollId} voted; voting ends ${asDate(votingEnd)}`);
       delegateHash = await accepted(
         `close the poll with the delegation certificate (pool ${pool.bech32})`,
         funder,

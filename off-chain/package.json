@@ -20,7 +20,7 @@
     "prebuild": "npm run bundle-blueprint",
     "build": "tsc",
     "pretypecheck": "npm run bundle-blueprint",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.scripts.json",
     "pretest": "npm run bundle-blueprint",
     "test": "vitest run --passWithNoTests"
   },

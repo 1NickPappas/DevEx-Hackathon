@@ -37,10 +37,12 @@ import {
   MeshWallet,
   type PartsInput,
   pubKeyAddress,
+  resolveDataHash,
   resolveTxHash,
   type SlotConfig,
   serializeAddressObj,
   TxBuilder,
+  type TxInput,
   type UTxO,
   YaciProvider,
 } from "@meshsdk/core";
@@ -231,6 +233,30 @@ export function makeProvider(): YaciProvider {
         }
       }
       throw lastError;
+    };
+  }
+
+  // Yaci Store's own `data_hash` column is not always the hash of the
+  // `inline_datum` it reports beside it: the wallet UTxO `deployTreasury` mints
+  // is one where the two disagree (the store re-encodes some datums, the column
+  // holds the ledger's). MeshJS's transaction serializer then refuses the UTxO
+  // outright - "its dataHash, 64 hex digits, is not the hash of its
+  // plutusData" - before anything is built. An inline datum never enters the
+  // witness set, so for an **input** the hash column is not part of what is
+  // submitted, and the datum that matters is the one the script reads; dropping
+  // a column that disagrees with the datum beside it therefore repairs the
+  // UTxO rather than hiding a problem.
+  for (const method of ["fetchAddressUTxOs", "fetchUTxOs"] as const) {
+    const original = patch[method]?.bind(provider);
+    if (original === undefined) continue;
+    patch[method] = async (...args: unknown[]) => {
+      const utxos = (await original(...args)) as UTxO[];
+      return utxos.map((utxo) => {
+        const { dataHash, plutusData } = utxo.output;
+        if (dataHash === undefined || plutusData === undefined) return utxo;
+        if (resolveDataHash(plutusData) === dataHash.toLowerCase()) return utxo;
+        return { ...utxo, output: { ...utxo.output, dataHash: undefined } };
+      });
     };
   }
 

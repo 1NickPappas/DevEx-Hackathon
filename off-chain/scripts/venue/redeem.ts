@@ -414,6 +414,13 @@ export async function runVenueRedeem(): Promise<Report> {
      */
     async function buildRedeem(p: { delegate: boolean; sendTo: string }): Promise<string> {
       const authorizer: ScriptAuthorizer = { scriptCbor: delegateScript.code };
+      // The outer guards already threw if any of these is absent; re-state it
+      // here so the narrowed UTxOs reach the parts builder inside this closure.
+      if (registryUtxo === undefined || collateralUtxo === undefined || payerUtxo === undefined) {
+        throw new Error(
+          "the registry, collateral and payer UTxOs must all be on-chain to build the redeem",
+        );
+      }
       const parts: PartsInput = [
         ...(p.delegate
           ? authorizationParts(scriptCred(delegateHash), authorizer)

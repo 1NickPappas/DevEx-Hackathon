@@ -62,7 +62,12 @@ export const MINISWAP_V2_PREPROD: VenueProfile = {
     "token back, so both units belong in the asset allow-list",
 };
 
-const VENUES: readonly VenueProfile[] = [MINISWAP_V2_PREPROD];
+/**
+ * Every venue the repo knows, in the order a deployment that names none picks
+ * from: the first is the default profile the deployment service's `kind:
+ * "venue"` poll adopts.
+ */
+export const VENUES: readonly VenueProfile[] = [MINISWAP_V2_PREPROD];
 
 /** The venue a deployment named, refused when it is not one we know. */
 export function venueProfile(id: string): VenueProfile {

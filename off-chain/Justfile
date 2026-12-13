@@ -26,11 +26,19 @@ _blueprint:
     @npm run --silent bundle-blueprint
 
 # Build the importable library into dist/ (JS + type declarations).
-build: _install
+build: _install typecheck
     @npm run --silent build
 
-test: _install
+test: _install typecheck
     @npm run --silent test
+
+# Type-check BOTH graphs: the importable library (`src`, via tsconfig.json) and
+# the flow graph (`scripts`, via tsconfig.scripts.json). The flow graph went
+# unchecked until 2026-12-13 — the flows run through tsx, which strips types
+# without checking them — and that hid 42 errors, including a helper used without
+# being imported and a post-condition comparing a field its type did not have.
+typecheck: _install
+    @npm run --silent typecheck
 
 # Run ONE treasury flow as its vitest file (flow selection = file selection):
 #   just -f off-chain/Justfile test-flow registry

@@ -47,6 +47,9 @@ interface Deployment {
   testAsset: { policy: string; name: string; unit: string };
   treasury: {
     walletAddress: string;
+    /** The wallet's own hash, and its code so a later stage can witness it inline. */
+    walletHash: string;
+    walletScript: { code: string; version: string };
     walletUtxo: { input: OutRef };
     walletRef: { input: OutRef };
     spenders: { tag: string; scriptHash: string; ref: OutRef }[];

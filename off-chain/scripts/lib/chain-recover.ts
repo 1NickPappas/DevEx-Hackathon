@@ -19,6 +19,7 @@
  * Demeter's preprod port.
  */
 
+import { type ProposalTimingConfig } from "@contracts-library/meshjs";
 import { type Data, deserializeDatum, type TxInput, type UTxO } from "@meshsdk/core";
 
 import { describeError, STORE_URL } from "./devnet.js";
@@ -184,6 +185,35 @@ export function decodeSettingsDatum(plutusData: string | undefined): SettingsDat
         ? asInt(applyConstr.fields[0])
         : null,
   };
+}
+
+/**
+ * The phase lengths a launched DAO settings instance enforces, off its
+ * `SettingsDatum` (`current` -> `DaoSettings.timings`).
+ *
+ * They are part of the **deployed configuration**: the proposal validator
+ * compares the `timing_config` a round hands it against the settings it reads,
+ * so a round rebuilt from the chain must use the ones the instance carries
+ * rather than whatever the local environment would default to. `dao-round.ts`
+ * is where the two must agree.
+ */
+export function daoTimingsOf(
+  settingsDatum: string | undefined,
+): ProposalTimingConfig | null {
+  const datum = decodeSettingsDatum(settingsDatum);
+  const settings = datum === null ? null : asConstr(datum.current);
+  if (settings === null || settings.constructor !== 0 || settings.fields.length !== 5) {
+    return null;
+  }
+  const timings = asConstr(settings.fields[1]);
+  if (timings === null || timings.constructor !== 0 || timings.fields.length !== 3) {
+    return null;
+  }
+  const [draftLength, votingLength, tallyLength] = timings.fields.map((field) =>
+    asInt(field),
+  );
+  if (draftLength == null || votingLength == null || tallyLength == null) return null;
+  return { draftLength, votingLength, tallyLength };
 }
 
 /** A `WalletConfig`: `Constr 0 [members: [VKeyHash], threshold: Int]`. */

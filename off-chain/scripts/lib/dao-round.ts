@@ -108,6 +108,36 @@ const PUBLIC_PHASES: ProposalTimingConfig = {
 };
 
 /**
+ * The demo default: the **smallest phases a full round actually closes in**.
+ *
+ * The library imposes no floor of its own: `ProposalTimingConfig` is three
+ * `Int`s, and no validator checks them (`dao/proposal/{mint,spend}.ak` only
+ * ever *adds* them to `start_time`). What bounds them is the ledger, and there
+ * is no on-chain rule to read a number off - so this is read off the *flow*,
+ * and the flow's own constants are what the numbers have to clear:
+ *
+ *  - the create transaction's validity upper bound **is** `start_time`, and the
+ *    ledger forces that bound to cover the inclusion slot, so a phase's
+ *    transactions only fit if the phase window is longer than the block that
+ *    lands them (`acceptDraftParts` is valid until `start_time + draft_length`,
+ *    `voteParts` until `start_time + draft_length + voting_length`);
+ *  - `runPollRound` waits each phase out with `PHASE_SLACK` past its end before
+ *    the transaction that crosses it is built.
+ *
+ * A public network produces a block every ~20 s, so 60 s per phase is the
+ * smallest that reliably fits two blocks in every window - and it is exactly
+ * what `preprod/delegate.ts` already runs its own preprod round with. Three
+ * minutes of phases, plus the waits and eight block confirmations, is a round
+ * that finishes in minutes rather than days. A deployment may name its own
+ * (`DaoConfig.phases`); this is only what a body that names none gets.
+ */
+export const DEMO_PHASES: ProposalTimingConfig = {
+  draftLength: 60_000,
+  votingLength: 60_000,
+  tallyLength: 60_000,
+};
+
+/**
  * The DAO's phase durations (POSIX ms).
  *
  * One source of truth: `launchDao` writes them into the settings instance's
@@ -153,6 +183,19 @@ export function proposalTimings(
 
 /** Milliseconds of slack taken past a phase boundary before acting. */
 const PHASE_SLACK = 3_000;
+
+/**
+ * Headroom added to a phase wait's own budget, on top of the distance to the
+ * phase boundary.
+ *
+ * `waitUntilChainTimeMs`'s default (two minutes) is sized for the devnet's 15 s
+ * phases. Phase lengths are a deployment parameter, so a round with longer ones
+ * would wait past that budget and be reported as a stalled devnet while it is
+ * simply still inside its own timeline. Each wait is therefore bounded by the
+ * distance to its target plus this headroom: a phase that never arrives still
+ * fails, and a long one is waited out.
+ */
+const PHASE_WAIT_HEADROOM_MS = 120_000;
 
 /** The pre-deadline cancel lock our vote fork carries (ms before voting ends). */
 const CANCEL_CUTOFF = 2_000;
@@ -394,9 +437,18 @@ export interface DaoStackParts {
  * the admin key. The settings instance is one-shot-seeded, so this is where the
  * stack's identity comes from; everything else (stake, proposal, our vote fork)
  * is parameterized by the instance's own hash.
+ *
+ * `timings` is the poll's phase lengths, and it is **not** part of that
+ * identity: the settings instance's hash depends on its seed, auths and token
+ * name, never on the `DaoSettings` value the launch writes into its datum. A
+ * caller that names none gets `proposalTimings()` (the `DEMO_PROPOSAL_PHASES_MS`
+ * override, else the network's default).
  */
-export function daoStackParts(seedUtxo: TxInput, admin: Credential): DaoStackParts {
-  const timings = proposalTimings();
+export function daoStackParts(
+  seedUtxo: TxInput,
+  admin: Credential,
+  timings: ProposalTimingConfig = proposalTimings(),
+): DaoStackParts {
   const stakePolicy = stakeTokenPolicy();
   const stakeTokenUnit = stakePolicy + STAKE_TOKEN_NAME;
 
@@ -454,9 +506,16 @@ export function daoStackFrom(p: {
   seedUtxo: TxInput;
   admin: Credential;
   settingsUtxo: UTxO;
+  /**
+   * The phase lengths the settings instance carries in its own datum. They are
+   * **read off the chain**, not defaulted: the proposal validator compares the
+   * `timing_config` a round hands it against the settings it reads, so a round
+   * run against a rebuilt stack must use the deployed ones (`daoTimingsOf`).
+   */
+  timings: ProposalTimingConfig;
 }): DaoStack {
   return {
-    ...daoStackParts(p.seedUtxo, p.admin),
+    ...daoStackParts(p.seedUtxo, p.admin, p.timings),
     settingsUtxo: p.settingsUtxo,
     thresholds: THRESHOLDS,
   };
@@ -489,6 +548,14 @@ export async function launchDao(p: {
    * payer's first spendable UTxO.
    */
   seed?: UTxO;
+  /**
+   * The poll phase lengths the settings instance is launched with. They are
+   * written into its `DaoSettings` datum - the DAO's `proposal` validator then
+   * enforces them - so they are part of the *deployed configuration*: a round
+   * that `openProposalRound`/`runPollRound` runs against this stack reads them
+   * back off `DaoStack.timings`. Defaults to `proposalTimings()`.
+   */
+  timings?: ProposalTimingConfig;
 }): Promise<DaoStack> {
   const { provider, payer, accepted, utxos, seed: chosen } = p;
   // Read from the chain, not the wallet's cache: this is the deployment's first
@@ -505,7 +572,7 @@ export async function launchDao(p: {
         `parameter of the script it launches)`,
     );
   }
-  const parts = daoStackParts(seed.input, keyCred(payer));
+  const parts = daoStackParts(seed.input, keyCred(payer), p.timings);
 
   const daoSettings: DaoSettings = {
     thresholds: THRESHOLDS,
@@ -834,7 +901,11 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
   } = await openProposalRound(p);
 
   // Voting -> Tally, then count the vote.
-  await waitUntilChainTimeMs(votingEnd + PHASE_SLACK);
+  const endVotingFrom = votingEnd + PHASE_SLACK;
+  await waitUntilChainTimeMs(
+    endVotingFrom,
+    endVotingFrom - Date.now() + PHASE_WAIT_HEADROOM_MS,
+  );
   // The status carries one count per option, and the validator insists the
   // continuation's list has exactly `length(results)` entries: a poll that
   // committed a delegation (two results) needs two zeroes, not one.
@@ -892,7 +963,11 @@ export async function runPollRound(p: PollRoundParams): Promise<Poll> {
   // The tally window must have closed before an `EndProposal` can land, so wait
   // it out here: the returned closure is ready to submit.
   const tallyEnd = votingEnd + dao.timings.tallyLength;
-  await waitUntilChainTimeMs(tallyEnd + PHASE_SLACK);
+  const closeFrom = tallyEnd + PHASE_SLACK;
+  await waitUntilChainTimeMs(
+    closeFrom,
+    closeFrom - Date.now() + PHASE_WAIT_HEADROOM_MS,
+  );
 
   return {
     tallied,

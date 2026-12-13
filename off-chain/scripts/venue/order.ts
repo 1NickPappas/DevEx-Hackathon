@@ -90,6 +90,7 @@ import {
   mConStr1,
   mConStr2,
   output,
+  type PartEntry,
   type PartsInput,
   type PlutusScript,
   pubKeyAddress,
@@ -233,15 +234,19 @@ function refKey(input: OutRef): string {
  * credential is `None`.
  */
 function scriptAddressData(address: string): Data {
-  const { scriptHash, stakeCredential } = deserializeAddress(address);
+  // `DeserializedAddress` names the stake credential's hash directly, and gives
+  // a script address's stake half in `stakeScriptCredentialHash` ("" when none).
+  const { scriptHash, stakeScriptCredentialHash } = deserializeAddress(address);
   return mConStr0([
     mConStr1([scriptHash]), // Credential::Script
-    stakeCredential === undefined ? mConStr1([]) : mConStr0([mConStr1([stakeCredential.hash])]),
+    stakeScriptCredentialHash === ""
+      ? mConStr1([]) // None
+      : mConStr0([mConStr1([stakeScriptCredentialHash])]), // Some(Script hash)
   ]);
 }
 
 /** `SingletonValue = (PolicyId, AssetName, Int)` - a tuple, so a bare list. */
-function singletonValue(unit: string, quantity: bigint): Data {
+function singletonValue(unit: string, quantity: bigint | string): Data {
   const policy = unit === "lovelace" ? "" : unit.slice(0, 56);
   const name = unit === "lovelace" ? "" : unit.slice(56);
   return [policy, name, Number(quantity)];
@@ -261,7 +266,7 @@ type Plutus = {
   int?: number | bigint | string;
 };
 
-const node = (v: Plutus | undefined): Plutus => v ?? {};
+const node = (v: Plutus | undefined): Plutus => v ?? ({} as Plutus);
 const hex = (v: Plutus | undefined): string => node(v).bytes ?? "";
 const alt = (v: Plutus | undefined): number => Number(node(v).constructor ?? -1);
 const num = (v: Plutus | undefined): number => Number(node(v).int ?? Number.NaN);
@@ -290,7 +295,7 @@ function orderDatumData(p: {
   adapterAddress: string;
   venueHash: string;
   positionPolicy: string;
-  assets: { unit: string; quantity: bigint }[];
+  assets: Asset[];
   openedAt: number;
 }): Data {
   return mConStr0([
@@ -1065,8 +1070,8 @@ export async function runVenueOrder(): Promise<Report> {
      * reference input, and the fee actually charged as an output. The cap
      * measures the charge against the governed rate applied to what moved.
      */
-    const withFeeTerms = (parts: unknown) => [
-      ...(parts as unknown[]),
+    const withFeeTerms = (parts: PartsInput): PartEntry[] => [
+      ...(parts as readonly PartEntry[]),
       referenceInput({ utxo: feeTerms! }),
       output({
         address: beneficiaryAddress,

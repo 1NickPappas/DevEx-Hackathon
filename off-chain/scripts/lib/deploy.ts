@@ -90,6 +90,7 @@ import { bundledBlueprint, findValidator } from "../../src/contract.js";
 import {
   decodePeriodState,
   decodeSettingsDatum,
+  daoTimingsOf,
   decodeTreasurySettings,
   decodeWalletConfig,
   decodeWalletSpenders,
@@ -104,6 +105,7 @@ import {
   type Checks,
 } from "./checks.js";
 import {
+  DEMO_PHASES,
   daoStackFrom,
   daoStackParts,
   delegationEffect,
@@ -219,6 +221,14 @@ export interface DaoConfig {
   feeBeneficiary: string;
   /** The mandatory timelock before a settings change applies, in seconds. */
   applyDelaySecs: number;
+  /**
+   * The poll's phase lengths, in milliseconds. Written into the DAO settings
+   * instance's `DaoSettings` datum at launch, so they are part of the deployed
+   * configuration - the proposal validator enforces them on every round. Omitted,
+   * the deployment uses `proposalTimings()`: the `DEMO_PROPOSAL_PHASES_MS`
+   * override when it is set, else the network's own default (`dao-round.ts`).
+   */
+  phases?: { draft: number; voting: number; tally: number };
 }
 
 /** The addresses a deployment publishes, in the shape the API reports them. */
@@ -239,8 +249,13 @@ export interface DeploymentAddresses {
   registry: string;
 }
 
+/**
+ * A `POST /api/daos` body, parsed: only the fields it actually named, each one
+ * checked structurally. `{}` parses - every field is optional, and the demo
+ * defaults fill the rest (`demoDaoConfig`).
+ */
 export type ConfigParse =
-  | { ok: true; config: DaoConfig }
+  | { ok: true; config: Partial<DaoConfig> }
   | { ok: false; error: string; detail?: string };
 
 const HEX = /^[0-9a-fA-F]*$/;
@@ -257,10 +272,12 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 /**
  * Validate a `POST /api/daos` body **structurally** and nothing more.
  *
- * This deliberately does *not* police the settings validator's own rules: a
- * zero or sub-floor apply delay, a fee rate outside the band, or a non-positive
- * cap are all let through to the chain, which refuses them with the script hash
- * that refused (the API surfaces that as a 502). A refused deployment is the
+ * Every field is optional, and only the fields the body names come back: `{}`
+ * is a valid body (the demo defaults fill the rest, see `demoDaoConfig`). This
+ * deliberately does *not* police the settings validator's own rules: a zero or
+ * sub-floor apply delay, a fee rate outside the band, or a non-positive cap are
+ * all let through to the chain, which refuses them with the script hash that
+ * refused (the API surfaces that as a 502). A refused deployment is the
  * contract doing its job, not a malformed request.
  */
 export function parseDaoConfig(body: unknown): ConfigParse {
@@ -273,107 +290,232 @@ export function parseDaoConfig(body: unknown): ConfigParse {
     return fail("the body must be a JSON object", `got ${JSON.stringify(body)}`);
   }
 
-  const { threshold, operators, recipients, adaCap, assets, feeBps, feeBeneficiary, applyDelaySecs } =
+  const { threshold, operators, recipients, adaCap, assets, feeBps, feeBeneficiary, applyDelaySecs, phases } =
     body;
+  const config: Partial<DaoConfig> = {};
 
-  if (!Array.isArray(operators) || operators.length === 0) {
-    return fail("operators must be a non-empty array of payment key hashes");
-  }
-  const operatorHashes: string[] = [];
-  for (const operator of operators) {
-    if (typeof operator !== "string" || !HASH_28.test(operator)) {
-      return fail(
-        "every operator must be a 28-byte payment key hash, hex",
-        `got ${JSON.stringify(operator)}`,
-      );
+  if (operators !== undefined) {
+    if (!Array.isArray(operators) || operators.length === 0) {
+      return fail("operators must be a non-empty array of payment key hashes");
     }
-    operatorHashes.push(operator.toLowerCase());
+    const operatorHashes: string[] = [];
+    for (const operator of operators) {
+      if (typeof operator !== "string" || !HASH_28.test(operator)) {
+        return fail(
+          "every operator must be a 28-byte payment key hash, hex",
+          `got ${JSON.stringify(operator)}`,
+        );
+      }
+      operatorHashes.push(operator.toLowerCase());
+    }
+    config.operators = operatorHashes;
   }
 
-  if (!isInteger(threshold) || threshold < 1) {
-    return fail("threshold must be an integer of at least 1", `got ${JSON.stringify(threshold)}`);
+  if (threshold !== undefined) {
+    if (!isInteger(threshold) || threshold < 1) {
+      return fail("threshold must be an integer of at least 1", `got ${JSON.stringify(threshold)}`);
+    }
+    config.threshold = threshold;
   }
-  if (threshold > operatorHashes.length) {
+  // The floor is relative, so it is only checkable when both sides are named;
+  // a body that names one and defaults the other is checked after the merge.
+  if (
+    config.threshold !== undefined &&
+    config.operators !== undefined &&
+    config.threshold > config.operators.length
+  ) {
     return fail(
       "threshold cannot exceed the number of operators",
-      `threshold ${threshold} of ${operatorHashes.length} operators`,
+      `threshold ${config.threshold} of ${config.operators.length} operators`,
     );
   }
 
-  if (!Array.isArray(recipients)) {
-    return fail("recipients must be an array");
+  if (recipients !== undefined) {
+    if (!Array.isArray(recipients)) {
+      return fail("recipients must be an array");
+    }
+    for (const recipient of recipients) {
+      if (typeof recipient !== "string" || (!HASH_28.test(recipient) && !ADDRESS.test(recipient))) {
+        return fail(
+          "every recipient must be a 28-byte credential hash (hex) or a bech32 address",
+          `got ${JSON.stringify(recipient)}`,
+        );
+      }
+    }
+    config.recipients = recipients as string[];
   }
-  for (const recipient of recipients) {
-    if (typeof recipient !== "string" || (!HASH_28.test(recipient) && !ADDRESS.test(recipient))) {
+
+  if (adaCap !== undefined) {
+    if (!isInteger(adaCap)) {
+      return fail("adaCap must be an integer number of lovelace", `got ${JSON.stringify(adaCap)}`);
+    }
+    config.adaCap = adaCap;
+  }
+
+  if (assets !== undefined) {
+    if (!Array.isArray(assets)) {
+      return fail("assets must be an array of { unit, cap }");
+    }
+    const assetCaps: { unit: string; cap: number }[] = [];
+    for (const asset of assets) {
+      if (!isObject(asset)) {
+        return fail("every asset must be an object { unit, cap }", `got ${JSON.stringify(asset)}`);
+      }
+      const { unit, cap } = asset;
+      if (
+        typeof unit !== "string" ||
+        unit.length < 56 ||
+        unit.length % 2 !== 0 ||
+        !HEX.test(unit)
+      ) {
+        return fail(
+          "every asset unit must be a policy id (28 bytes) plus an optional asset name, hex",
+          `got ${JSON.stringify(unit)}`,
+        );
+      }
+      if (!isInteger(cap)) {
+        return fail(
+          "every asset cap must be an integer in that asset's smallest unit",
+          `${unit}: got ${JSON.stringify(cap)}`,
+        );
+      }
+      assetCaps.push({ unit: unit.toLowerCase(), cap });
+    }
+    config.assets = assetCaps;
+  }
+
+  if (feeBps !== undefined) {
+    if (!isInteger(feeBps) || feeBps < 0) {
+      return fail("feeBps must be a non-negative integer", `got ${JSON.stringify(feeBps)}`);
+    }
+    config.feeBps = feeBps;
+  }
+  if (feeBeneficiary !== undefined) {
+    if (typeof feeBeneficiary !== "string" || !HASH_28.test(feeBeneficiary)) {
       return fail(
-        "every recipient must be a 28-byte credential hash (hex) or a bech32 address",
-        `got ${JSON.stringify(recipient)}`,
+        "feeBeneficiary must be a 28-byte key hash, hex",
+        `got ${JSON.stringify(feeBeneficiary)}`,
       );
     }
+    config.feeBeneficiary = feeBeneficiary.toLowerCase();
   }
-
-  if (!isInteger(adaCap)) {
-    return fail("adaCap must be an integer number of lovelace", `got ${JSON.stringify(adaCap)}`);
-  }
-
-  if (!Array.isArray(assets)) {
-    return fail("assets must be an array of { unit, cap }");
-  }
-  const assetCaps: { unit: string; cap: number }[] = [];
-  for (const asset of assets) {
-    if (!isObject(asset)) {
-      return fail("every asset must be an object { unit, cap }", `got ${JSON.stringify(asset)}`);
-    }
-    const { unit, cap } = asset;
-    if (
-      typeof unit !== "string" ||
-      unit.length < 56 ||
-      unit.length % 2 !== 0 ||
-      !HEX.test(unit)
-    ) {
+  if (applyDelaySecs !== undefined) {
+    if (!isInteger(applyDelaySecs) || applyDelaySecs < 0) {
       return fail(
-        "every asset unit must be a policy id (28 bytes) plus an optional asset name, hex",
-        `got ${JSON.stringify(unit)}`,
+        "applyDelaySecs must be a non-negative integer",
+        `got ${JSON.stringify(applyDelaySecs)}`,
       );
     }
-    if (!isInteger(cap)) {
-      return fail(
-        "every asset cap must be an integer in that asset's smallest unit",
-        `${unit}: got ${JSON.stringify(cap)}`,
-      );
+    config.applyDelaySecs = applyDelaySecs;
+  }
+
+  if (phases !== undefined) {
+    if (!isObject(phases)) {
+      return fail("phases must be an object { draft, voting, tally }", `got ${JSON.stringify(phases)}`);
     }
-    assetCaps.push({ unit: unit.toLowerCase(), cap });
+    const parsed: Partial<NonNullable<DaoConfig["phases"]>> = {};
+    for (const field of ["draft", "voting", "tally"] as const) {
+      const value = phases[field];
+      if (value === undefined) continue;
+      if (!isInteger(value) || value <= 0) {
+        return fail(
+          `phases.${field} must be a positive number of milliseconds`,
+          `got ${JSON.stringify(value)}`,
+        );
+      }
+      parsed[field] = value;
+    }
+    config.phases = parsed as DaoConfig["phases"];
   }
 
-  if (!isInteger(feeBps) || feeBps < 0) {
-    return fail("feeBps must be a non-negative integer", `got ${JSON.stringify(feeBps)}`);
-  }
-  if (typeof feeBeneficiary !== "string" || !HASH_28.test(feeBeneficiary)) {
-    return fail(
-      "feeBeneficiary must be a 28-byte key hash, hex",
-      `got ${JSON.stringify(feeBeneficiary)}`,
-    );
-  }
-  if (!isInteger(applyDelaySecs) || applyDelaySecs < 0) {
-    return fail(
-      "applyDelaySecs must be a non-negative integer",
-      `got ${JSON.stringify(applyDelaySecs)}`,
-    );
-  }
+  return { ok: true, config };
+}
 
+// ------------------------------------------------------------- the demo defaults
+
+/** Lovelace the demo default lets one epoch move out of the treasury. */
+export const DEMO_ADA_CAP = 50_000_000;
+/** The demo default's governed service-fee rate, in basis points. */
+export const DEMO_FEE_BPS = 200;
+/**
+ * The demo default's apply delay, in seconds: the **legal floor** the settings
+ * validator enforces (`on-chain/lib/treasury/settings.ak`'s `min_apply_delay`,
+ * 60 000 ms). A shorter one is refused by the chain at launch.
+ */
+export const DEMO_APPLY_DELAY_SECS = 60;
+
+/**
+ * The demo defaults a body that names nothing gets: a working treasury, from
+ * the funder's own key alone.
+ *
+ * Everything is derived from the key the service already holds, so nothing is
+ * hardcoded and the treasury is operable by whoever holds that key:
+ *
+ *  - **1-of-1 operators** - the funder's own payment key hash, so the funder
+ *    meets the wallet's signature floor alone;
+ *  - the **recipient allow-list** names the funder's own addresses, in both
+ *    spellings its key hash expands to (the script address and the enterprise
+ *    address, `recipientAddresses`) *plus* its base address: a strict
+ *    allow-list has to admit the payer's own change, and the service-fee output
+ *    is paid to the beneficiary's enterprise address;
+ *  - the **fee beneficiary** is that same key hash, and the rate is the
+ *    in-band 200 bps the fee-rate cap admits;
+ *  - `applyDelaySecs` is the 60 s floor, and the phases are `DEMO_PHASES` (the
+ *    smallest a full round closes in), so a round finishes in minutes.
+ *
+ * One property to know before spending against it: the fee-rate cap counts
+ * *everything* the beneficiary receives, the payer's own change included, so a
+ * treasury whose beneficiary is also the payer refuses every spend
+ * (`treasury/fee_cap.fee_within_rate`). The walkthrough's own steps - a deposit
+ * (no spender runs), a poll and a delegation - are unaffected; a spend wants a
+ * beneficiary distinct from whoever pays it.
+ */
+export function demoDaoConfig(p: { keyHash: string; address: string }): DaoConfig {
   return {
-    ok: true,
-    config: {
-      threshold,
-      operators: operatorHashes,
-      recipients: recipients as string[],
-      adaCap,
-      assets: assetCaps,
-      feeBps,
-      feeBeneficiary: feeBeneficiary.toLowerCase(),
-      applyDelaySecs,
+    threshold: 1,
+    operators: [p.keyHash.toLowerCase()],
+    recipients: [p.keyHash.toLowerCase(), p.address],
+    adaCap: DEMO_ADA_CAP,
+    assets: [],
+    feeBps: DEMO_FEE_BPS,
+    feeBeneficiary: p.keyHash.toLowerCase(),
+    applyDelaySecs: DEMO_APPLY_DELAY_SECS,
+    phases: {
+      draft: DEMO_PHASES.draftLength,
+      voting: DEMO_PHASES.votingLength,
+      tally: DEMO_PHASES.tallyLength,
     },
   };
+}
+
+/**
+ * A parsed body on top of a complete configuration, **field by field**: a field
+ * the body named wins, everything else keeps the default. `phases` merges one
+ * key at a time, so a body may name only the tally window.
+ *
+ * The relative floor is re-checked here because the two sides can come from
+ * different places (`{threshold: 2}` over a 1-operator default).
+ */
+export function mergeDaoConfig(
+  defaults: DaoConfig,
+  provided: Partial<DaoConfig>,
+): { ok: true; config: DaoConfig } | { ok: false; error: string; detail?: string } {
+  const config: DaoConfig = {
+    ...defaults,
+    ...provided,
+    phases:
+      defaults.phases === undefined && provided.phases === undefined
+        ? undefined
+        : { ...defaults.phases, ...provided.phases } as DaoConfig["phases"],
+  };
+  if (config.threshold > config.operators.length) {
+    return {
+      ok: false,
+      error: "threshold cannot exceed the number of operators",
+      detail: `threshold ${config.threshold} of ${config.operators.length} operators`,
+    };
+  }
+  return { ok: true, config };
 }
 
 // --------------------------------------------------------------- small helpers
@@ -826,7 +968,7 @@ export function walletMintPartsWithReferences(p: {
   /** The wallet's address: the deployment's base address, not the library's. */
   walletAddress: string;
   /** The directory entry this deployment publishes; see `treasury_index`. */
-  index: { script: PlutusScript; address: string; datum: string };
+  index: { script: PlutusScript; address: string; datum: Data };
 }): PartsInput {
   const policyId = resolveScriptHash(p.script.code, p.script.version);
   // The entry's asset name is the seed's transaction id, which satisfies the
@@ -1483,10 +1625,21 @@ export async function adoptTreasury(
   if (daoSettingsUtxo?.output.plutusData === undefined) {
     throw new RecoveryError(`the DAO settings instance at ${daoSettingsAddr} is not on-chain`);
   }
+  // The phases are the deployment's, not this process's: a round that ran on
+  // the local default against a settings instance launched with others would be
+  // refused by the proposal validator, which compares the datum's
+  // `timing_config` against the settings it reads.
+  const daoTimings = daoTimingsOf(daoSettingsUtxo.output.plutusData);
+  if (daoTimings === null) {
+    throw new RecoveryError(
+      `the DAO settings instance at ${daoSettingsAddr} carries no phase lengths`,
+    );
+  }
   const dao = daoStackFrom({
     seedUtxo: daoSettingsSeed,
     admin: funderCred,
     settingsUtxo: daoSettingsUtxo,
+    timings: daoTimings,
   });
   if (registryHits.length === 0) {
     throw new RecoveryError(
@@ -1828,6 +1981,18 @@ export async function deployTreasury(
     accepted,
     utxos: reservableWith(daoSettingsSeed),
     seed: daoSettingsSeed,
+    // The phases are part of the deployed configuration (they are hashed into
+    // the settings instance's datum), so a deployment that named them - or the
+    // `DEMO_PROPOSAL_PHASES_MS` override - decides the round's timeline here.
+    ...(config.phases === undefined
+      ? {}
+      : {
+          timings: {
+            draftLength: config.phases.draft,
+            votingLength: config.phases.voting,
+            tallyLength: config.phases.tally,
+          },
+        }),
   });
   const delegation = delegationEffect(dao.proposalPolicy);
   const delegationEffectHash = resolveScriptHash(delegation.code, delegation.version);
