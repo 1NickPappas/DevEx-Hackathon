@@ -414,14 +414,12 @@ path
 
 Not run, with the reason:
 
-- **a poll round on preprod.** The same route runs to completion on a local
-devnet - twice, eight transactions each, closing with a winner and applying the
-governed fee change - but against preprod it stalls: it funds its own poll
-accounts (the funder's balance drops) and then produces no transaction and no
-log line, past a fifteen-minute wait. The code path is the same
-`runPollRound` in both cases, so the difference is the environment, and it is
-unresolved as of this run. The guide's steps 3 and 4 are therefore proven on a
-devnet; bringing them up on preprod is the next thing to do
+- **a poll round on preprod** was unresolved when this list was first written:
+the route ran on a devnet but stalled against preprod, funding its own poll
+accounts and then producing nothing. It now completes - see the verified list
+above for the run - after the two defects it exposed were fixed: a closing
+settings `Propose` that needed the admin's witness, and a rebuilt transaction
+that kept a validity bound already in the past.
 
 - **a deployment of our own, this session** was true when this list was first
   written - the preprod DAOs then were deployed earlier and *adopted* here. It is
@@ -436,15 +434,15 @@ devnet; bringing them up on preprod is the next thing to do
   caused nor timed by us. Our own SundaeSwap V3 instance on preprod would be
   scoopable by our own code - its settings can set `authorized_scoopers: None` -
   at the cost of a ~1220 ADA deployment.
-- **a delegation on preprod**, though not for want of a flow: the library forces
-  a poll's timeline from `settings.timings`, and this DAO declares 1 d draft +
-  3 d voting + 1 d tally, so the `EndProposal` a delegation certificate needs is
-  at least five days away - and `start_time` cannot be backdated, because it
-  *is* the create transaction's validity upper bound. `preprod-delegate` builds
-  the legitimate route (the DAO's own settings-change path: shorten the phases,
-  wait out the 1 h apply delay, apply, run the poll, restore), but it is a
-  multi-hour round, not a demo step. The credential is therefore **not
-  registered** on preprod - `/accounts/…` reports `active: false`.
+- **a delegation on preprod** is now registered - the same list records the run,
+  8 transaction ids and the chain reporting `registered: true`, `active: true`
+  and the pool. What made it a demo step is the demo DAO's 60-second phases; the
+  library forces a poll's timeline from `settings.timings`, so on a DAO that
+  declares day-long timings (1 d draft + 3 d voting + 1 d tally, as the flagship
+  does) the `EndProposal` a delegation certificate needs is days away, and
+  `preprod-delegate` must take the legitimate multi-hour route instead: shorten
+  the phases, wait out the apply delay, apply, run the poll, restore. `start_time`
+  cannot be backdated - it *is* the create transaction's validity upper bound.
 - **Ogmios, Kupo and UTxO RPC**, beyond the key being present in the
   environment: nothing on this path calls them.
 - **deliberate recovery**: nothing sweeps those reference-script UTxOs into one
