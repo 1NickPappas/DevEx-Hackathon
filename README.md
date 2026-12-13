@@ -1,5 +1,17 @@
 # DevEx-Hackathon
 
+**A treasury a community owns, and operators who can act inside bounds they cannot break.**
+
+Idle funds in a DAO treasury keep earning native staking rewards, while the people who hold
+the governance token decide the *policy*: which venues are allowed, how much may move per
+epoch, what a service fee may cost. They do not vote on every trade. The treasury is a
+script whose spending rules are enforced on-chain, so an elected operator can rebalance
+inside those bounds without asking - and a phished key can do no more than the bounds
+allow. Governance itself is a poll (propose, vote, tally, close), and a settings change
+takes effect through a timelock rather than immediately.
+
+Participant: **Nick Pappas**
+
 A Cardano protocol project, scaffolded with [cardano-init](https://github.com/input-output-hk/cardano-init).
 
 | Role | Tool | Directory |
@@ -8,6 +20,34 @@ A Cardano protocol project, scaffolded with [cardano-init](https://github.com/in
 | Off-chain | MeshJS (TypeScript) | `off-chain/` |
 | Devnet | Yaci DevKit | `devnet/` |
 | Formal methods | Lean-Blaster (Lean 4 + Z3) | `formal-methods/` |
+
+## The code
+
+Two things carry the weight of correctness here.
+
+**Aiken tests - 182 checks, and they are scenarios, not unit tests.** Each validator is
+exercised the way the ledger exercises it: a whole transaction built and run against the
+compiled handler, accepted where it should be, and rejected by the *same* fixture with
+exactly one field changed where it should not be. Alongside those are the attempts to
+cheat - a transaction that pays an unapproved recipient, spends past an epoch cap, names a
+venue that is not on the allow-list, or slips a timelock - each asserted to fail, and each
+paired with a twin asserted to pass, so a rejection can never be vacuous.
+
+```bash
+just test-on-chain        # 182 checks
+```
+
+**Lean - the compiled bytecode, proved.** Aiken compiles to UPLC; Lean-Blaster loads that
+bytecode into Lean 4, runs it through the CEK machine on a concrete `ScriptContext`, and
+Z3 discharges the goal - the handler accepts what it should and rejects what it should.
+Ten of the fourteen validators have a module, and its 146 theorems are paired the same way
+the Aiken tests are: an acceptance on an in-bounds context, and a rejection on the same
+fixture with one field moved - `ada_fee_within_rate_accepts` next to
+`ada_fee_over_rate_rejected`, `before_cutoff_accepts` next to `at_the_boundary_rejects`.
+
+```bash
+just verify               # the Lean proofs, via Lean-Blaster and Z3
+```
 
 ## Architecture
 
