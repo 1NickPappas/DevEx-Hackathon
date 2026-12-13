@@ -16,14 +16,20 @@
  *    state ("nothing happened, try again"), never as an error and never as a
  *    success. A success is shown only when a flow returned the transaction ids
  *    it submitted.
- *  - **only the deploying wallet can drive a treasury.** A round and a delegation
- *    rebuild the treasury's configuration from the chain, but its settings seed is
- *    a script parameter that lives in the deploying account's history. On a
- *    treasury this session did not create, those two steps are named and explained
- *    rather than offered as a button that cannot work; the flows' own
- *    `RecoveryError` is surfaced as that same explanation.
+ * - **the gate is the admin the treasury's settings name, checked on the chain.**
+ * A round and a delegation both start a poll, and the transaction that closes one
+ * is a settings change, which the settings instance authorises by its own
+ * `propose_auth` credential - not by an operator's signature. That credential is
+ * a script parameter, so it cannot be read out; `adminAmong` proves which one it
+ * is by rebuilding the treasury's wallet script from the chain entry and
+ * comparing hashes. Those two steps are offered exactly to the wallet that
+ * credential names, and where it is a different wallet the panel says so - and
+ * says whether the wallet is at least one of the operators, whose signatures move
+ * funds but do not close a poll. The session's record of the deployment is a
+ * *hint* about the visitor's own history - never this gate, which has to survive
+ * a reload. The flows' own `RecoveryError` is still surfaced as its own outcome.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CircleCheck,
@@ -43,10 +49,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { PREPROD_EXPLORER } from "@/lib/chain";
 import { deployedHere } from "@/lib/created-treasuries";
+import type { ChainDao } from "@/lib/dao-read";
 import { preferredCip30Wallet } from "@/lib/devnet";
 import { classifyStepError, type StepOutcome } from "@/lib/wallet-step";
 import { contextFor, delegate, fund, propose, type TreasuryHandle } from "@/lib/wallet-flows";
 import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
+import type { Dao } from "@/mock/daos";
 
 type Step = "fund" | "propose" | "delegate";
 
@@ -95,11 +103,23 @@ const stepShape: Record<
 const ORDER: Step[] = ["fund", "propose", "delegate"];
 
 /**
- * The steps that rebuild a treasury's own configuration — its settings instance
- * and the delegation round — and so need the wallet that deployed it. `fund` is
- * not one: a deposit is open, and the flow needs nothing but the address.
+ * The steps that end in a settings change - the poll round and the delegation.
+ * `fund` is not one: a deposit is open, and the flow needs nothing but the
+ * address, so it is offered on every treasury.
  */
-const NEEDS_DEPLOYER: Step[] = ["propose", "delegate"];
+const NEEDS_ADMIN: Step[] = ["propose", "delegate"];
+
+/**
+ * What the panel knows about the connected wallet's standing in this treasury.
+ * `checking` is momentary - the check is a local script rebuild - and is never
+ * rendered as a verdict; `none` is "no CIP-30 wallet connected", where the steps
+ * are shown disabled with the connect prompt instead of being explained away.
+ */
+type AdminStanding =
+  | { status: "none" }
+  | { status: "checking" }
+  | { status: "admin" }
+  | { status: "not-admin"; admin: string | null; checked: boolean };
 
 /**
  * A step in flight. It carries what the flow has said so far and when it started,
@@ -251,25 +271,92 @@ function StepOutcomeView({ outcome, now }: { outcome: Outcome; now: number }) {
   );
 }
 
+/** A key hash, short enough to read and long enough to recognise. */
+function shortHash(hash: string): string {
+  return hash.length > 20 ? `${hash.slice(0, 12)}…${hash.slice(-6)}` : hash;
+}
+
 /**
- * What the panel says where a step's button would be, on a treasury this session
- * did not create. The step is named and the reason it cannot run from here is
- * stated — that reason is part of how the treasury works, not an excuse.
+ * What the panel says where a step's button would be, when the connected wallet
+ * is not the admin this treasury's settings name.
+ *
+ * The reason is the treasury's own rule, so the panel states it in the treasury's
+ * terms: the credential a settings change needs, and the one the connected wallet
+ * reports. Because the two are easy to confuse, it also says whether that wallet
+ * is at least one of the operators — whose signatures move funds inside the
+ * bounds, and are not what closes a poll. `createdHere` is the session hint, used
+ * only to explain a treasury whose admin is not the wallet that made it, never to
+ * decide whether a step is offered.
  */
-function OwnTreasuryOnly({ label }: { label: string }) {
+function NotAdmin({
+  label,
+  operators,
+  keyHash,
+  admin,
+  checked,
+  createdHere,
+}: {
+  label: string;
+  operators: Dao["operators"];
+  keyHash: string;
+  admin: string | null;
+  checked: boolean;
+  createdHere: boolean;
+}) {
+  const isOperator = operators.members.some(
+    (member) => member.credential.toLowerCase() === keyHash.toLowerCase(),
+  );
   return (
-    <div className="flex flex-col gap-1 rounded-md border border-dashed p-3">
+    <div className="flex flex-col gap-1.5 rounded-md border border-dashed p-3">
       <span className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
         <Info className="size-4 shrink-0" />
-        {label} — only the wallet that deployed this treasury can run this
+        {label} — not offered to the wallet you have connected
       </span>
       <p className="text-xs text-muted-foreground">
-        The round and the delegation rebuild this treasury's configuration from the chain, and the
-        one piece the chain does not carry — its settings seed — lives in the deploying account's
-        own history. This browser session has not created this treasury with the wallet you have
-        connected, so the flow would refuse before building anything. Create a treasury here and
-        this panel becomes live for it; everything on this page can still be read.
+        Both of these steps start a poll, and the transaction that closes one is a settings change.
+        This treasury's settings instance authorises that change by its own{" "}
+        <span className="font-mono">propose_auth</span> credential — one credential, fixed when the
+        treasury was deployed — and a signature is the only thing that satisfies it. It is a script
+        parameter rather than a datum, so the panel proves which credential it is by rebuilding this
+        treasury's wallet script from its entry on the chain and comparing hashes.
       </p>
+      <p className="text-xs text-muted-foreground">
+        {checked ? (
+          admin !== null ? (
+            <>
+              The credential it expects is{" "}
+              <span className="font-mono break-all">{shortHash(admin)}</span>.
+            </>
+          ) : (
+            "The credential it expects is not one this page can read — it is neither the connected wallet nor any of the operators."
+          )
+        ) : (
+          "The panel could not rebuild the wallet script to check which credential it expects, so it does not offer a button it cannot vouch for."
+        )}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        The connected wallet reports{" "}
+        {keyHash.length > 0 ? (
+          <span className="font-mono break-all">{shortHash(keyHash)}</span>
+        ) : (
+          "a key hash it could not read from the address it gives"
+        )}
+        , which is not it — so this button could not authorise the change. Everything on this page
+        can still be read.
+      </p>
+      {isOperator ? (
+        <p className="text-xs text-muted-foreground">
+          That wallet <span className="font-medium text-foreground">is</span> one of this treasury's
+          operators ({operators.threshold} of {operators.total} signatures move funds, inside the
+          bounds) — but an operator's signature is not what a settings change needs.
+        </p>
+      ) : null}
+      {createdHere ? (
+        <p className="text-xs text-muted-foreground">
+          This browser session did deploy this treasury — but its admin is not the wallet connected
+          now.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -311,12 +398,24 @@ function ConnectPrompt() {
 
 /**
  * The walkthrough's three steps for one treasury, signed by the visitor's wallet.
- * `handle.address` is the treasury's own base address, read from the chain.
+ * `handle.address` is the treasury's own base address, `operators` its operator
+ * set and `chain` the entry it was read from — all three come from the chain, and
+ * `chain` is what `adminAmong` rebuilds the wallet script out of to decide which
+ * wallet may authorise a step.
  */
-export function WalletActions({ handle }: { handle: TreasuryHandle }) {
+export function WalletActions({
+  handle,
+  operators,
+  chain,
+}: {
+  handle: TreasuryHandle;
+  operators: Dao["operators"];
+  chain: ChainDao["chain"];
+}) {
   const { state } = useWallet();
   const [outcomes, setOutcomes] = useState<Record<Step, Outcome>>(idleOutcomes);
   const [busy, setBusy] = useState<Step | null>(null);
+  const [standing, setStanding] = useState<AdminStanding>({ status: "none" });
   // A clock for the elapsed-time line, running only while a step is in flight.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -327,10 +426,53 @@ export function WalletActions({ handle }: { handle: TreasuryHandle }) {
 
   const walletKey =
     state.status === "connected" && state.read.via === "cip30" ? state.read.walletKey : undefined;
-  // Only meaningful once a wallet is connected: before that, nothing is known
-  // about who deployed this treasury, and the steps are shown (disabled) with the
-  // connect prompt rather than pre-emptively explained away.
-  const foreign = walletKey !== undefined && !deployedHere(handle.address, walletKey);
+  const keyHash = state.status === "connected" ? state.read.keyHash : "";
+  const operatorHashes = useMemo(
+    () => operators.members.map((member) => member.credential),
+    [operators],
+  );
+  // The gate: is the connected wallet the admin this treasury's settings name?
+  // Answered from the chain by rebuilding the wallet script with the connected
+  // key hash and comparing hashes, so it survives a reload and says nothing about
+  // this browser's memory of the deployment. The operators are tried too, so a
+  // withheld step can name the credential the treasury expects.
+  useEffect(() => {
+    if (walletKey === undefined || keyHash.length === 0) {
+      setStanding({ status: "none" });
+      return;
+    }
+    let live = true;
+    setStanding({ status: "checking" });
+    void (async () => {
+      try {
+        const { adminAmong } = await import("@/lib/dao-read");
+        const admin = await adminAmong(chain, [keyHash, ...operatorHashes]);
+        if (!live) return;
+        setStanding(
+          admin === keyHash.toLowerCase()
+            ? { status: "admin" }
+            : { status: "not-admin", admin, checked: true },
+        );
+      } catch {
+        if (live) setStanding({ status: "not-admin", admin: null, checked: false });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [chain, keyHash, operatorHashes, walletKey]);
+  // The hint: did *this* browser session create this treasury with the wallet
+  // connected now? It colours the copy and never decides a step.
+  const createdHere = walletKey !== undefined && deployedHere(handle.address, walletKey);
+  const withheld = standing.status === "not-admin";
+  const hint =
+    standing.status === "checking"
+      ? "Checking the connected wallet against this treasury's entry on the chain…"
+      : standing.status !== "admin"
+        ? null
+        : createdHere
+          ? "This browser session created this treasury with the wallet you have connected."
+          : "This treasury was not created in this browser session — the steps below are offered because the connected wallet is the admin its settings name, which is checked against the chain and not remembered by this browser.";
 
   const run = async (step: Step) => {
     if (walletKey === undefined) return;
@@ -378,10 +520,16 @@ export function WalletActions({ handle }: { handle: TreasuryHandle }) {
           They act on the treasury at <span className="font-mono break-all">{handle.address}</span>.{" "}
           <span className="font-medium text-foreground">Fund</span> works on any treasury — deposits
           are open. <span className="font-medium text-foreground">Propose</span> and{" "}
-          <span className="font-medium text-foreground">Stake &amp; delegate</span> need one your own
-          wallet deployed here, and where they do not, the panel says why instead of offering a
-          button that cannot work.
+          <span className="font-medium text-foreground">Stake &amp; delegate</span> both start a poll,
+          and closing one is a settings change that the treasury's own{" "}
+          <span className="font-mono">propose_auth</span> credential must sign — so they are offered
+          only to the wallet that credential names, checked against the chain rather than remembered
+          by this browser. Where the connected wallet is a different one, the panel names the
+          credential the treasury expects.
         </p>
+        {hint !== null ? (
+          <p className="max-w-3xl text-xs text-muted-foreground">{hint}</p>
+        ) : null}
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
         {walletKey === undefined ? <ConnectPrompt /> : null}
@@ -389,8 +537,23 @@ export function WalletActions({ handle }: { handle: TreasuryHandle }) {
           const shape = stepShape[step];
           const outcome = outcomes[step];
           const Icon = shape.icon;
-          if (foreign && NEEDS_DEPLOYER.includes(step)) {
-            return <OwnTreasuryOnly key={step} label={shape.label} />;
+          // A step that ends in a settings change stays disabled until the check
+          // above has settled on the connected wallet — never offered on the
+          // strength of a check that has not finished. `fund` is open to anyone.
+          const unverified = NEEDS_ADMIN.includes(step) && standing.status !== "admin";
+          if (withheld && NEEDS_ADMIN.includes(step)) {
+            const denied = standing as Extract<AdminStanding, { status: "not-admin" }>;
+            return (
+              <NotAdmin
+                key={step}
+                label={shape.label}
+                operators={operators}
+                keyHash={keyHash}
+                admin={denied.admin}
+                checked={denied.checked}
+                createdHere={createdHere}
+              />
+            );
           }
           return (
             <div key={step} className="flex flex-col gap-2">
@@ -398,7 +561,7 @@ export function WalletActions({ handle }: { handle: TreasuryHandle }) {
                 <Button
                   size="sm"
                   variant={step === "fund" ? "default" : "outline"}
-                  disabled={busy !== null || walletKey === undefined}
+                  disabled={busy !== null || walletKey === undefined || unverified}
                   onClick={() => void run(step)}
                 >
                   {busy === step ? <Loader2 className="animate-spin" /> : <Icon />}

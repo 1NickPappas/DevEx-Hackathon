@@ -21,8 +21,10 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Shell } from "@/components/shell";
 import { Textarea } from "@/components/ui/textarea";
-import { FlowProgress } from "@/components/flow-progress";
+import { DeployProgress } from "@/components/deploy-progress";
+import { Modal } from "@/components/ui/modal";
 import { addressLabels, AddressesCard, DeploymentCard } from "@/components/deployment-record";
+import type { DeployEvent } from "@/lib/deploy-steps";
 import { PREPROD_EXPLORER } from "@/lib/chain";
 import { useDaoDirectory } from "@/lib/dao-directory";
 import { rememberTreasury } from "@/lib/created-treasuries";
@@ -226,9 +228,15 @@ function DeployFailureCard({ failure }: { failure: DeployFailure }) {
 
 type WalletDeployState =
   | { status: "idle" }
-  | { status: "pending"; startedAt: number; lines: string[] }
-  | { status: "created"; addresses: DeploymentAddresses; txIds: string[] }
-  | { status: "failed"; outcome: StepFailure };
+  | { status: "pending"; startedAt: number; events: DeployEvent[] }
+  | {
+      status: "created";
+      addresses: DeploymentAddresses;
+      txIds: string[];
+      events: DeployEvent[];
+      startedAt: number;
+    }
+  | { status: "failed"; outcome: StepFailure; events: DeployEvent[]; startedAt: number };
 
 /** The tx ids a wallet deployment confirmed, linked to the explorer. */
 function WalletTxLinks({ txIds }: { txIds: string[] }) {
@@ -262,6 +270,8 @@ function WalletDeployCard() {
   const wallets = useCip30Wallets();
   const { refreshChain } = useDaoDirectory();
   const [outcome, setOutcome] = useState<WalletDeployState>({ status: "idle" });
+  // The modal that tells the visitor where the DAO they just made now sits.
+  const [createdOpen, setCreatedOpen] = useState(false);
   // A clock for the elapsed-time line, running only while the deployment is in
   // flight. The flow is allowed to run for tens of minutes; nothing bounds it.
   const running = outcome.status === "pending";
@@ -280,15 +290,30 @@ function WalletDeployCard() {
     if (walletKey === undefined) return;
     const startedAt = Date.now();
     setNow(startedAt);
-    setOutcome({ status: "pending", startedAt, lines: [] });
+    setOutcome({ status: "pending", startedAt, events: [] });
+    // Every line and every submitted transaction, in order: the step list is
+    // derived from this, so a step's explorer link appears the moment its
+    // transaction id does — never at the end of the deployment.
+    const push = (event: DeployEvent) =>
+      setOutcome((prev) =>
+        prev.status === "pending" ? { ...prev, events: [...prev.events, event] } : prev,
+      );
+    const keptEvents = (prev: WalletDeployState): DeployEvent[] =>
+      prev.status === "pending" ? prev.events : [];
     try {
-      const ctx = await contextFor(walletKey, (line) => {
-        setOutcome((prev) =>
-          prev.status === "pending" ? { ...prev, lines: [...prev.lines, line] } : prev,
-        );
-      });
+      const ctx = await contextFor(
+        walletKey,
+        (line) => push({ kind: "line", line }),
+        (txId) => push({ kind: "tx", txId }),
+      );
       const result = await deployWithWallet(ctx, {});
-      setOutcome({ status: "created", ...result });
+      setOutcome((prev) => ({
+        status: "created",
+        ...result,
+        events: keptEvents(prev),
+        startedAt,
+      }));
+      setCreatedOpen(true);
       // The later steps rebuild this treasury from the chain, and only the wallet
       // that deployed it can — so this session records which treasury is whose,
       // and the panel on its page is live from here.
@@ -298,10 +323,16 @@ function WalletDeployCard() {
         txIds: result.txIds,
       });
       // The deployment wrote the DAO's directory entry, so the chain's list is
-      // re-read and the new treasury appears in it.
-      void refreshChain();
+      // re-read - skipping the session's read cache, which holds the list from
+      // before that transaction - and the new treasury appears in it.
+      void refreshChain(true);
     } catch (err) {
-      setOutcome({ status: "failed", outcome: classifyStepError(err) });
+      setOutcome((prev) => ({
+        status: "failed",
+        outcome: classifyStepError(err),
+        events: keptEvents(prev),
+        startedAt,
+      }));
     }
   };
 
@@ -362,8 +393,13 @@ function WalletDeployCard() {
           </div>
         )}
 
-        {outcome.status === "pending" ? (
-          <FlowProgress startedAt={outcome.startedAt} lines={outcome.lines} now={now} />
+        {outcome.status === "pending" || outcome.status === "created" ? (
+          <DeployProgress
+            events={outcome.events}
+            startedAt={outcome.startedAt}
+            now={now}
+            status={outcome.status}
+          />
         ) : null}
 
         {outcome.status === "created" ? (
@@ -397,6 +433,15 @@ function WalletDeployCard() {
         ) : null}
 
         {outcome.status === "failed" ? (
+          <DeployProgress
+            events={outcome.events}
+            startedAt={outcome.startedAt}
+            now={now}
+            status="failed"
+          />
+        ) : null}
+
+        {outcome.status === "failed" ? (
           outcome.outcome.status === "declined" ? (
             <div className="flex flex-col gap-1 rounded-md border border-amber-200 bg-amber-50/60 p-3 text-xs">
               <span className="flex items-center gap-1.5 font-medium text-amber-900">
@@ -427,6 +472,26 @@ function WalletDeployCard() {
           )
         ) : null}
       </CardContent>
+
+      {createdOpen ? (
+        <Modal title="Your DAO is live" onClose={() => setCreatedOpen(false)}>
+          <p className="text-sm text-muted-foreground">
+            Your DAO is deployed. Find it in the DAOs list and click it to carry on with the
+            walkthrough — it is the one highlighted for you.
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button asChild onClick={() => setCreatedOpen(false)}>
+              <Link to="/">
+                Find your DAO
+                <ArrowRight />
+              </Link>
+            </Button>
+            <Button variant="ghost" onClick={() => setCreatedOpen(false)}>
+              Dismiss
+            </Button>
+          </div>
+        </Modal>
+      ) : null}
     </Card>
   );
 }

@@ -23,7 +23,13 @@
  *
  * Everything is pinned to the Mesh version the off-chain pins: `@meshsdk/core` 2.0.1.
  */
-import { BrowserWallet, MeshWallet, YaciProvider, type Asset } from "@meshsdk/core";
+import {
+  BrowserWallet,
+  deserializeAddress,
+  MeshWallet,
+  YaciProvider,
+  type Asset,
+} from "@meshsdk/core";
 
 import { DEVNET_MNEMONIC, DEVNET_NETWORK_ID, INDEXER_URL, YACI_ADMIN_URL } from "@/lib/devnet";
 
@@ -38,6 +44,12 @@ export type WalletRead = {
   /** The exact endpoint (or extension) it came from. */
   endpoint: string;
   via: "devnet-mnemonic" | "cip30";
+  /**
+   * The payment key hash of `address`. A treasury authorises a step by the key
+   * hash that signs it, so this is the wallet's identity in a treasury's operator
+   * set — and what decides whether a write step may be offered at all.
+   */
+  keyHash: string;
   /**
    * The CIP-30 key this read came from (`window.cardano.<key>`), on that path
    * only. It is what a later write step re-enables to sign, so the wallet the
@@ -155,6 +167,7 @@ export async function connectToDevnet(): Promise<WalletRead> {
     address,
     networkId,
     balance,
+    keyHash: deserializeAddress(address).pubKeyHash,
     source: `derived from the devnet's standard throwaway mnemonic (devnet/.yaci-devnet.log, Default Addresses); read through a MeshJS YaciProvider against the local Yaci Store indexer at ${INDEXER_URL}, and checked against that indexer's own UTxO answer for the address (GET ${INDEXER_URL}addresses/${address}/utxos)`,
     endpoint: INDEXER_URL,
     via: "devnet-mnemonic",
@@ -209,6 +222,7 @@ export async function connectWithCip30(
       address,
       networkId,
       balance,
+      keyHash: deserializeAddress(address).pubKeyHash,
       source: `read from the "${displayName}" CIP-30 extension installed in this browser (window.cardano.${walletName}), which itself decides which chain it is on; there is no second endpoint to check it against, so this figure is the extension's answer as given`,
       endpoint: `window.cardano.${walletName}`,
       via: "cip30",

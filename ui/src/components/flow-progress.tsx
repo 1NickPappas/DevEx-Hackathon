@@ -11,10 +11,23 @@
 import { Loader2 } from "lucide-react";
 
 /** How long a step has been running: `40s`, `12m 05s`. */
-function elapsed(ms: number): string {
+export function elapsed(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const minutes = Math.floor(total / 60);
   return minutes === 0 ? `${total}s` : `${minutes}m ${String(total % 60).padStart(2, "0")}s`;
+}
+
+/**
+ * The honest wait, shared by both progress panels: it is the chain that is slow,
+ * and nothing here times out while it is.
+ */
+export function FlowWaitNote() {
+  return (
+    <p className="text-muted-foreground">
+      On preprod each transaction waits for its own block and the index can lag behind it, so this
+      can take tens of minutes. It is not timed out: the step runs until the chain answers.
+    </p>
+  );
 }
 
 export function FlowProgress({
@@ -36,10 +49,7 @@ export function FlowProgress({
         Working — {elapsed(now - startedAt)} elapsed. Nothing is shown as done until the flow returns
         a transaction id.
       </span>
-      <p className="text-muted-foreground">
-        On preprod each transaction waits for its own block and the index can lag behind it, so this
-        can take tens of minutes. It is not timed out: the step runs until the chain answers.
-      </p>
+      <FlowWaitNote />
       {lines.length > 0 ? (
         <pre className="max-h-40 overflow-auto rounded border bg-background/60 p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap">
           {lines.join("\n")}

@@ -11,10 +11,12 @@ import {
   Users,
 } from "lucide-react";
 
+import { LoudRing } from "@/components/loud-create";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Shell } from "@/components/shell";
+import { useCreatedTreasuries } from "@/lib/created-treasuries";
 import {
   useDaoDirectory,
   type ChainState,
@@ -31,6 +33,7 @@ import {
 } from "@/lib/deploy-service";
 import { daos, isActive, type Dao } from "@/mock/daos";
 import { fmt } from "@/mock/treasury";
+import { cn } from "@/lib/utils";
 
 const principles = [
   {
@@ -178,8 +181,22 @@ function MockRow({ dao }: { dao: Dao }) {
  * the directory entry named the wallet, the wallet's UTxOs hold the balance and
  * the config instance holds the operators — and the badge says where it came
  * from. No mock field is borrowed to fill a gap.
+ *
+ * `highlight` marks a treasury this session created: it is a row a visitor has
+ * been told to click, so it carries the same accent and pulse as the "Create a
+ * DAO" affordance. `newest` says whether it is the last one created, which is
+ * the one the post-deployment modal points at. Both facts come from the session
+ * store the deployment already records into — never from a second copy.
  */
-function ChainRow({ dao }: { dao: ChainDao }) {
+function ChainRow({
+  dao,
+  highlight,
+  newest,
+}: {
+  dao: ChainDao;
+  highlight: boolean;
+  newest: boolean;
+}) {
   const active = dao.proposals.filter(isActive).length;
   const held = dao.assets[0];
 
@@ -188,8 +205,14 @@ function ChainRow({ dao }: { dao: ChainDao }) {
       // `dao.id` is the entry's asset name; `dao-read.ts` names the one case
       // where two entries share it.
       to={`/dao/${dao.id}`}
-      className="group flex flex-wrap items-center justify-between gap-4 rounded-lg border border-emerald-200 bg-emerald-50/30 p-4 transition-colors hover:bg-emerald-50/60"
+      className={cn(
+        "group flex flex-wrap items-center justify-between gap-4 rounded-lg border p-4 transition-colors",
+        highlight
+          ? "relative border-amber-300 bg-amber-50/60 hover:bg-amber-50"
+          : "border-emerald-200 bg-emerald-50/30 hover:bg-emerald-50/60",
+      )}
     >
+      {highlight ? <LoudRing /> : null}
       <div className="flex min-w-[240px] flex-col gap-1">
         <div className="flex flex-wrap items-center gap-2">
           <h3 className="font-medium group-hover:underline">{dao.name}</h3>
@@ -197,6 +220,11 @@ function ChainRow({ dao }: { dao: ChainDao }) {
             <CircleCheck className="size-3" />
             read from the chain
           </Badge>
+          {highlight ? (
+            <Badge className="animate-pulse gap-1 border-transparent bg-amber-500 font-normal text-white">
+              {newest ? "the DAO you just created" : "created in this browser"}
+            </Badge>
+          ) : null}
         </div>
         <p className="text-sm text-muted-foreground">{dao.tagline}</p>
         {dao.address.length > 0 ? (
@@ -414,6 +442,12 @@ function ChainNote({ chain, shown }: { chain: ChainState; shown: boolean }) {
 
 export function Landing() {
   const { state, chain } = useDaoDirectory();
+  // The treasuries this session created, by address — the same record the
+  // deployment writes and the panel reads. The store is newest-first, so its
+  // index is also the order those rows lead in.
+  const createdHere = useCreatedTreasuries();
+  const createdRank = new Map(createdHere.map((entry, index) => [entry.address, index]));
+  const newestAddress = createdHere[0]?.address;
   const created =
     state.status === "ready"
       ? [...state.daos].sort((a, b) => {
@@ -427,9 +461,18 @@ export function Landing() {
   // A directory holds every entry ever written to it, and a devnet keeps the
   // throwaways earlier runs left. The deployment's own names are the rows it
   // ships, so those lead; the rest still render, named by their id.
-  const shown = [...chainDaos].sort(
-    (a, b) => Number(b.name !== b.id) - Number(a.name !== a.id),
-  );
+  const shown = [...chainDaos].sort((a, b) => {
+    // What this session created leads — the newest first, so the one just made
+    // is the first row the visitor sees.
+    const ra = createdRank.get(a.address);
+    const rb = createdRank.get(b.address);
+    if (ra !== rb) {
+      if (ra === undefined) return 1;
+      if (rb === undefined) return -1;
+      return ra - rb;
+    }
+    return Number(b.name !== b.id) - Number(a.name !== a.id);
+  });
   const showChain = shown.length > 0;
 
   return (
@@ -479,7 +522,14 @@ export function Landing() {
               <CreatedRow key={dao.id} dao={dao} />
             ))}
             {showChain
-              ? shown.map((dao) => <ChainRow key={dao.id} dao={dao} />)
+              ? shown.map((dao) => (
+            <ChainRow
+              key={dao.id}
+              dao={dao}
+              highlight={createdRank.has(dao.address)}
+              newest={dao.address === newestAddress}
+            />
+                ))
               : daos.map((dao) => <MockRow key={dao.id} dao={dao} />)}
           </div>
         </section>

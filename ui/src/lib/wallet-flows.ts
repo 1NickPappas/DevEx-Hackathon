@@ -40,14 +40,18 @@ function loadFlows() {
   return import("../../../off-chain/src/flows/index.js");
 }
 
-/** Build the browser context for a connected wallet key. */
+/**
+ * Build the browser context for a connected wallet key. `onTx` is told every
+ * transaction id the wallet submits, in order, as it is submitted.
+ */
 export async function contextFor(
   walletKey: string,
   log?: (line: string) => void,
+  onTx?: (txId: string) => void,
 ): Promise<ChainContext> {
   // Its own chunk: MeshJS plus the bundled blueprint, reached only from a click.
   const { buildChainContext, consoleLogger } = await import("@/lib/chain-context");
-  return buildChainContext(walletKey, log ?? consoleLogger("walkthrough"));
+  return buildChainContext(walletKey, log ?? consoleLogger("walkthrough"), onTx);
 }
 
 /**

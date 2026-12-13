@@ -56,8 +56,8 @@ type DirectoryValue = {
   chain: ChainState;
   /** Re-read the directory from the service. */
   refresh: () => Promise<void>;
-  /** Re-read the directory from the chain. */
-  refreshChain: () => Promise<void>;
+  /** Re-read the directory from the chain; `fresh` skips the read cache. */
+  refreshChain: (fresh?: boolean) => Promise<void>;
 };
 
 const DirectoryContext = createContext<DirectoryValue | null>(null);
@@ -76,14 +76,14 @@ export function DaoDirectoryProvider({ children }: { children: ReactNode }) {
     else setState({ status: "unreachable", message: failureMessage(result.failure) });
   }, []);
 
-  const refreshChain = useCallback(async () => {
+  const refreshChain = useCallback(async (fresh = false) => {
     setChain({ status: "loading" });
     try {
       // The reader pulls MeshJS in (datum decoding). Loading it on demand keeps
       // it out of the first chunk, so the mock pages never download it - the
       // same reason `mesh-read.ts` is loaded this way.
       const { readDirectory } = await import("@/lib/dao-read");
-      const read = await readDirectory();
+      const read = await readDirectory(fresh);
       setChain({ status: "ready", daos: read.daos, skipped: read.skipped });
     } catch (err) {
       setChain({

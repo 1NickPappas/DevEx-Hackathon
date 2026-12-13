@@ -928,7 +928,13 @@ function ChainDaoDetail({ dao }: { dao: ChainDao }) {
         {/* The published path: every step built and signed by the visitor's own
             wallet. The service-backed panel below renders only in a build that
             opted into the local service. */}
-        {dao.address.length > 0 ? <WalletActions handle={{ address: dao.address }} /> : null}
+        {dao.address.length > 0 ? (
+          <WalletActions
+            handle={{ address: dao.address }}
+            operators={dao.operators}
+            chain={dao.chain}
+          />
+        ) : null}
         <TreasuryActions daoId={dao.id} />
         <DaoBody dao={dao} boundsCard={<ChainTreasury dao={dao} />} controlRoom={false} />
         <LedgerVerdicts dao={dao} />

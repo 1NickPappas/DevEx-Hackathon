@@ -1,6 +1,7 @@
 import { Wallet } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
+import { LoudCreateLink, useNeedsCreate } from "@/components/loud-create";
 import { preferredCip30Wallet, truncateAddress } from "@/lib/devnet";
 import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
 import { cn } from "@/lib/utils";
@@ -103,6 +104,8 @@ function WalletControl() {
 
 export function TopNav() {
   const { pathname } = useLocation();
+  const { state } = useWallet();
+  const needsCreate = useNeedsCreate();
   const daoArea = pathname === "/" || pathname.startsWith("/dao");
 
   return (
@@ -133,6 +136,9 @@ export function TopNav() {
           );
         })}
         <div className="ml-auto flex items-center gap-2">
+          {/* Keeps drawing the eye after the connect modal is dismissed, until a
+              DAO exists — the same session store the list marks its rows from. */}
+          {state.status === "connected" && needsCreate ? <LoudCreateLink /> : null}
           <WalletControl />
         </div>
       </div>

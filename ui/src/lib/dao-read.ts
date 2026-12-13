@@ -82,6 +82,12 @@ export type ChainDao = Dao & {
     /** The label the deployment wrote into the entry's datum. */
     entryId: string;
     treasuryHash: string;
+    /**
+     * The wallet-config settings instance's script hash. Not a number the page
+     * shows: it is one of the wallet script's own parameters, so `adminAmong`
+     * needs it to rebuild that script and test a credential against its hash.
+     */
+    settingsPolicy: string;
     bounds: ChainBound[];
   };
 };
@@ -456,6 +462,7 @@ async function readDao(utxo: ChainUtxo, policy: string): Promise<ChainDao | null
       entryName,
       entryId: entry.id,
       treasuryHash: entry.treasury,
+      settingsPolicy: entry.config,
       bounds,
     },
   };
@@ -467,14 +474,20 @@ async function readDao(utxo: ChainUtxo, policy: string): Promise<ChainDao | null
  * Discovery is one call. An entry that fails to decode — an older deployment's
  * five-field datum, say — is skipped and counted rather than throwing, so one
  * stale entry never hides the rest.
+ *
+ * `fresh` skips the session's read cache on the discovery call. A page that has
+ * just written a directory entry is the case for it: the cache holds the list
+ * from before that transaction, so the new DAO would otherwise be missing from
+ * the very list it was just told to appear in. The per-DAO reads below are left
+ * alone — a new entry's own addresses were never cached.
  */
-export async function readDirectory(): Promise<DirectoryRead> {
+export async function readDirectory(fresh = false): Promise<DirectoryRead> {
   if (INDEX_ADDRESS === null || INDEX_POLICY === null) {
     throw new Error(
       "The DAO directory address is not built in — run `npm run bundle-blueprint` (or `just -f ui/Justfile test`).",
     );
   }
-  const entries = await addressUtxos(INDEX_ADDRESS);
+  const entries = await addressUtxos(INDEX_ADDRESS, 1, fresh);
   const daos: ChainDao[] = [];
   let skipped = 0;
   for (const entry of entries) {
@@ -485,7 +498,67 @@ export async function readDirectory(): Promise<DirectoryRead> {
   return { daos, skipped };
 }
 
-/** `readDaos()` — the directory, without the skip count. */
-export async function readDaos(): Promise<ChainDao[]> {
-  return (await readDirectory()).daos;
+/** `readDaos()` - the directory, without the skip count. */
+export async function readDaos(fresh = false): Promise<ChainDao[]> {
+  return (await readDirectory(fresh)).daos;
+}
+
+/**
+ * Which of `candidates` is the admin this treasury was built with, or `null`.
+ *
+ * The Propose and Stake & delegate buttons both start a poll, and the transaction
+ * that closes one is a settings change: it is authorised by the settings
+ * instance's `propose_auth`, which a deployment sets to one credential - the same
+ * one the wallet script carries as its `admin`. Neither is in a datum. Both are
+ * script *parameters*, and a parameter cannot be read back out of a hash.
+ *
+ * It can be *checked*, though, and that is what this does. The wallet script's
+ * hash is a pure function of its parameters, the chain carries that hash (the
+ * directory entry's `treasury` field), and every other parameter is on the entry
+ * - so rebuilding the script with a candidate credential and comparing the two
+ * hashes is a proof that the candidate is the admin, not a guess. It is the same
+ * test the flows' own `treasuryAt` makes before they will build anything, and the
+ * rebuild is the contracts library's own `smartWalletScript`, so this is the
+ * deployment's parameterisation rather than a copy of it.
+ *
+ * `null` means the admin is a credential no part of the entry names - not that
+ * the treasury has none.
+ */
+export async function adminAmong(
+  chain: ChainDao["chain"],
+  candidates: readonly string[],
+): Promise<string | null> {
+  const unique = [
+    ...new Set(
+      candidates.filter((hash) => hash.length > 0).map((hash) => hash.toLowerCase()),
+    ),
+  ];
+  if (unique.length === 0) return null;
+  // The seed is the entry's own label, `"<txHash>#<index>"`. Anything else means
+  // this entry is not one the wallet script can be rebuilt from.
+  const [txHash = "", index = ""] = chain.entryId.split("#");
+  const outputIndex = Number(index);
+  if (!/^[0-9a-f]{64}$/i.test(txHash) || !Number.isInteger(outputIndex) || outputIndex < 0) {
+    return null;
+  }
+  // Loaded on demand: this pulls the contracts library and MeshJS in, and only a
+  // page that has both a treasury and a connected wallet ever needs it.
+  const [{ SETTINGS_TOKEN_NAME, smartWalletScript }, { resolveScriptHash }] = await Promise.all([
+    import("@contracts-library/meshjs"),
+    import("@meshsdk/core"),
+  ]);
+  const walletHash = chain.treasuryHash.toLowerCase();
+  for (const candidate of unique) {
+    const script = smartWalletScript({
+      seedUtxo: { txHash, outputIndex },
+      settingsPolicy: chain.settingsPolicy,
+      settingsTokenName: SETTINGS_TOKEN_NAME,
+      walletTokenName: TREASURY_NFT_NAME,
+      admin: { kind: "key", hash: candidate },
+    });
+    if (resolveScriptHash(script.code, script.version).toLowerCase() === walletHash) {
+      return candidate;
+    }
+  }
+  return null;
 }

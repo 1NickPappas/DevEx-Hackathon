@@ -56,9 +56,20 @@ function providerOf(target: ProviderTarget): BlockfrostProvider {
  * `chain.ts`, pointed at the same port with the same key. Which constructor call
  * that is (and why) is decided in `chain-provider-url.ts`.
  */
-function chainTarget(): { provider: ChainProvider; storeUrl: string } {
+function chainTarget(onTx?: (txId: string) => void): { provider: ChainProvider; storeUrl: string } {
   const plan = providerPlan(CHAIN_URL, CHAIN_KEY);
   const provider: ChainProvider = providerOf(plan.provider);
+  if (onTx !== undefined) {
+    // The flows submit through the provider (a browser wallet only signs), so this
+    // is where every transaction id the deployment produces can be seen — and
+    // reported the moment it exists, rather than when the whole flow returns.
+    const submit = provider.submitTx.bind(provider);
+    provider.submitTx = async (tx: string) => {
+      const hash = await submit(tx);
+      onTx(hash);
+      return hash;
+    };
+  }
   // A devnet is a different chain *shape* to the flows - one registered pool, a
   // faucet, second-long blocks - and `devnet` is how a driver states it. Unset
   // means a public network (preprod), where the pool list and minutes-long
@@ -89,10 +100,11 @@ function blueprintOrThrow(): Blueprint {
 export async function buildChainContext(
   walletKey: string,
   log?: (line: string) => void,
+  onTx?: (txId: string) => void,
 ): Promise<ChainContext> {
   const browserWallet = await BrowserWallet.enable(walletKey);
   const networkId = await browserWallet.getNetworkId();
-  const { provider, storeUrl } = chainTarget();
+  const { provider, storeUrl } = chainTarget(onTx);
   return {
     wallet: {
       getUsedAddresses: () => browserWallet.getUsedAddresses(),

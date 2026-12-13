@@ -1,5 +1,6 @@
 import { Route, Routes } from "react-router-dom";
 
+import { ConnectWelcome } from "@/components/connect-welcome";
 import { Shell } from "@/components/shell";
 import { TreasuryHeader } from "@/components/treasury-header";
 import { DaoDirectoryProvider } from "@/lib/dao-directory";
@@ -41,6 +42,8 @@ export default function App() {
           />
           <Route path="*" element={<Landing />} />
         </Routes>
+        {/* App-level, so a wallet that connects anywhere is greeted. */}
+        <ConnectWelcome />
       </DaoDirectoryProvider>
     </WalletProvider>
   );
