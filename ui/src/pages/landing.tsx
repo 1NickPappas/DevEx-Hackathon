@@ -25,6 +25,7 @@ import {
 } from "@/lib/dao-directory";
 import { CHAIN_URL, PREPROD_EXPLORER_ADDRESS } from "@/lib/chain";
 import type { ChainDao } from "@/lib/dao-read";
+import { isOperatorOf } from "@/lib/operators";
 import {
   asList,
   asNumber,
@@ -534,13 +535,7 @@ export function Landing() {
   const { state: wallet } = useWallet();
   const keyHash = wallet.status === "connected" ? wallet.read.keyHash.toLowerCase() : "";
   const operatorRows = new Set(
-    keyHash.length === 0
-      ? []
-      : chainDaos
-          .filter((dao) =>
-            dao.operators.members.some((member) => member.credential.toLowerCase() === keyHash),
-          )
-          .map((dao) => dao.address),
+    chainDaos.filter((dao) => isOperatorOf(dao.operators, keyHash)).map((dao) => dao.address),
   );
   // A directory holds every entry ever written to it, and a devnet keeps the
   // throwaways earlier runs left. The deployment's own names are the rows it

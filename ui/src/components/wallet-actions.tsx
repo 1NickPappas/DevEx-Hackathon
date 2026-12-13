@@ -28,12 +28,24 @@
  * funds but do not close a poll. The session's record of the deployment is a
  * *hint* about the visitor's own history - never this gate, which has to survive
  * a reload. The flows' own `RecoveryError` is still surfaced as its own outcome.
+ * - **the liquidity step is gated differently, because it is a different
+ *   action.** It is a treasury *spend*: it moves funds out of the treasury into
+ *   the venue, through the wallet's own M-of-N and its bounds. So it is offered
+ *   to a wallet whose key hash is one of the treasury's **operators** - not the
+ *   admin - and only on a treasury that has **adopted a venue**, since the step
+ *   needs the instance the flow takes as data and there is nothing to supply to
+ *   without one. Both refusals are stated in the treasury's own terms. What the
+ *   step reports afterwards is the flow's own `stage`: a devnet's own scooper
+ *   folds the order and it finishes, while off a devnet the settlement belongs to
+ *   a *listed* scooper and `awaiting-scooper` is rendered as its own honest state
+ *   - never a failure, and never a finish the flow did not see.
  */
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CircleCheck,
   Coins,
+  Droplets,
   ExternalLink,
   Info,
   Landmark,
@@ -51,12 +63,21 @@ import { PREPROD_EXPLORER } from "@/lib/chain";
 import { deployedHere } from "@/lib/created-treasuries";
 import type { ChainDao } from "@/lib/dao-read";
 import { preferredCip30Wallet } from "@/lib/devnet";
+import { isOperatorOf } from "@/lib/operators";
+import { adoptedVenue, VENUE_ADOPTED_TREASURY } from "@/lib/venue-record";
 import { classifyStepError, type StepOutcome } from "@/lib/wallet-step";
-import { contextFor, delegate, fund, propose, type TreasuryHandle } from "@/lib/wallet-flows";
+import {
+  contextFor,
+  delegate,
+  fund,
+  propose,
+  supplyLiquidity,
+  type TreasuryHandle,
+} from "@/lib/wallet-flows";
 import { useCip30Wallets, useWallet } from "@/lib/wallet-context";
 import type { Dao } from "@/mock/daos";
 
-type Step = "fund" | "propose" | "delegate";
+type Step = "fund" | "propose" | "liquidity" | "delegate";
 
 /** The ADA a Fund deposits — the same demo amount the local service uses. */
 const FUND_ADA = 5;
@@ -90,6 +111,14 @@ const stepShape: Record<
       "a devnet: a few minutes · preprod: 10–20 minutes — three sixty-second phases, every transaction waiting for its own block",
     hint: "Put the worked-example proposal (a SundaeSwap venue) to the poll and run the whole round to completion. What the round applies is the treasury's service-fee rate, through its governed, timelocked path.",
   },
+  liquidity: {
+    label: "Provide liquidity",
+    icon: Droplets,
+    confirmations: "1–3 wallet confirmations",
+    duration:
+      "a devnet: a minute or two — the order, our own scooper, and the exit, each waiting for its own block · off a devnet: the order is minutes, but the settlement is a listed scooper's to make — the flow watches for a listed scooper for up to five minutes and then reports exactly what it saw, rather than waiting on a settlement that may never come",
+    hint: "Place the treasury's liquidity order at the adopted venue's order script and drive the leg to a position at the treasury's adapter. On a devnet the flow's own scooper folds it and the position is redeemed home; off a devnet the settlement belongs to a listed scooper, so there is no finish to fake — and whether the public instance's scooper accepts our adapter as a script receiver is unverified until a preprod run.",
+  },
   delegate: {
     label: "Stake & delegate",
     icon: Landmark,
@@ -100,7 +129,7 @@ const stepShape: Record<
   },
 };
 
-const ORDER: Step[] = ["fund", "propose", "delegate"];
+const ORDER: Step[] = ["fund", "propose", "liquidity", "delegate"];
 
 /**
  * The steps that end in a settings change - the poll round and the delegation.
@@ -108,6 +137,14 @@ const ORDER: Step[] = ["fund", "propose", "delegate"];
  * address, so it is offered on every treasury.
  */
 const NEEDS_ADMIN: Step[] = ["propose", "delegate"];
+
+/**
+ * The step that is a treasury **spend** rather than a settings change. It goes
+ * through the wallet's own M-of-N and its bounds, so its gate is the treasury's
+ * operators - not the admin that closes a poll - and it is offered only where a
+ * venue has been adopted for that treasury.
+ */
+const NEEDS_OPERATOR: Step[] = ["liquidity"];
 
 /**
  * What the panel knows about the connected wallet's standing in this treasury.
@@ -129,11 +166,23 @@ type AdminStanding =
  */
 type Pending = { status: "pending"; startedAt: number; lines: string[] };
 
-type Outcome = { status: "idle" } | Pending | StepOutcome;
+/**
+ * The venue flow's own non-finite end: the order is placed and sits at the
+ * venue's order script, and its settlement belongs to a *listed* scooper, which
+ * the flow can neither cause nor time. Reported as its own state — not a
+ * failure, and never as a finish.
+ */
+type AwaitingScooper = { status: "awaiting-scooper"; txIds: string[]; note: string };
+
+type Outcome = { status: "idle" } | Pending | StepOutcome | AwaitingScooper;
+
+/** What a step answers with: the flow's own outcome, or the honest reason there is none. */
+type StepAnswer = StepOutcome | AwaitingScooper;
 
 const idleOutcomes: Record<Step, Outcome> = {
   fund: { status: "idle" },
   propose: { status: "idle" },
+  liquidity: { status: "idle" },
   delegate: { status: "idle" },
 };
 
@@ -141,18 +190,22 @@ const idleOutcomes: Record<Step, Outcome> = {
  * Run one step through the flows and map its result or error to an outcome.
  *
  * `log` is the flow's own progress sink: every line it writes goes straight to the
- * panel. Nothing here bounds the call — no `AbortController`, no fetch timeout,
- * no race — so a step runs until the chain (or the visitor's wallet) answers,
- * however many blocks that takes.
+ * panel, and so does every transaction id the wallet submits, as it is submitted
+ * — the context reports each one the moment it exists, rather than waiting for
+ * the whole flow to return. Nothing here bounds the call — no `AbortController`,
+ * no fetch timeout, no race — so a step runs until the chain (or the visitor's
+ * wallet) answers, however many blocks that takes. (The venue flow does watch for
+ * a listed scooper in bounded rounds, and says so; that is the flow's own rule,
+ * not a timeout this panel imposes.)
  */
 async function runStep(
   step: Step,
   walletKey: string,
   handle: TreasuryHandle,
   log: (line: string) => void,
-): Promise<StepOutcome> {
+): Promise<StepAnswer> {
   try {
-    const ctx = await contextFor(walletKey, log);
+    const ctx = await contextFor(walletKey, log, (txId) => log(`submitted ${txId}`));
     if (step === "fund") {
       const { txId } = await fund(ctx, handle, FUND_ADA);
       return { status: "done", txIds: [txId], note: `deposited ${FUND_ADA} ADA into this treasury` };
@@ -163,6 +216,31 @@ async function runStep(
         status: "done",
         txIds,
         note: `the round closed as ${status}; the winner is ${winner} — the change it applied is the treasury's service-fee rate, through its governed, timelocked path`,
+      };
+    }
+    if (step === "liquidity") {
+      const adopted = await adoptedVenue();
+      if (adopted === null) {
+        return {
+          status: "refused",
+          message: "this build carries no venue instance, so there is nothing to supply",
+        };
+      }
+      const supply = await supplyLiquidity(ctx, adopted);
+      if (supply.stage === "awaiting-scooper") {
+        // The flow's own stage and note, as they came: the order is placed and a
+        // listed scooper owes it. Not a finish, and not a failure.
+        return { status: "awaiting-scooper", txIds: supply.txIds, note: supply.note };
+      }
+      const { position } = supply;
+      return {
+        status: "done",
+        txIds: supply.txIds,
+        note:
+          position === undefined
+            ? supply.note
+            : `${supply.note} — the treasury's position is ${position.lp} LP ` +
+              `(${position.lpUnit.slice(0, 12)}…) at ${position.utxo.txHash.slice(0, 12)}…`,
       };
     }
     const { txIds, stakeAddress, poolId } = await delegate(ctx, handle);
@@ -204,6 +282,31 @@ function StepOutcomeView({ outcome, now }: { outcome: Outcome; now: number }) {
   if (outcome.status === "pending") {
     return (
       <FlowProgress startedAt={outcome.startedAt} lines={outcome.lines} now={now} />
+    );
+  }
+
+  if (outcome.status === "awaiting-scooper") {
+    // The flow's own stage, rendered as what it is: the order is placed, its
+    // settlement is the venue's, and nothing here claims it happened.
+    return (
+      <div className="flex flex-col gap-1 rounded-md border border-sky-200 bg-sky-50/50 p-2 text-xs">
+        <span className="flex items-center gap-1.5 font-medium text-sky-900">
+          <Info className="size-3.5 shrink-0" />
+          The order is placed — its settlement belongs to the venue's listed scoopers.
+        </span>
+        <span className="text-sky-900">{outcome.note}</span>
+        <TxLinks txIds={outcome.txIds} />
+        <span className="text-muted-foreground">
+          This is not a finish and not a failure: the treasury's order sits at the venue's order
+          script, and the LP a scooper would pay the adapter is not there yet. Waiting is the
+          venue's scooper's to end, so the step can be driven again to watch a little longer.
+        </span>
+        <span className="text-muted-foreground">
+          One thing is unverified, and only a preprod run settles it: whether the public instance's
+          scooper accepts this treasury's adapter as a <em>script</em> receiver. The venue's own
+          order datum allows it and the flow builds it, but it has not been seen to settle.
+        </span>
+      </div>
     );
   }
 
@@ -303,9 +406,7 @@ function NotAdmin({
   checked: boolean;
   createdHere: boolean;
 }) {
-  const isOperator = operators.members.some(
-    (member) => member.credential.toLowerCase() === keyHash.toLowerCase(),
-  );
+  const isOperator = isOperatorOf(operators, keyHash);
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-dashed p-3">
       <span className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
@@ -361,6 +462,116 @@ function NotAdmin({
   );
 }
 
+/**
+ * What the panel says where the liquidity step would be, on a treasury that has
+ * not adopted a venue.
+ *
+ * The step hands the flow the venue instance as *data* - the deployment record a
+ * local boot wrote, plus the venue's own compiled blueprint - and a treasury has
+ * one only once a venue instance has been deployed against it; the chain does not
+ * spell the pool's hash or the adapter's address out anywhere. Where there is
+ * none, the panel names the state rather than offering a button that cannot work,
+ * and says which treasury the record it does carry belongs to.
+ */
+function NoAdoptedVenue({ elsewhere, treasury }: { elsewhere: boolean; treasury: string | null }) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-dashed p-3">
+      <span className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
+        <Info className="size-4 shrink-0" />
+        Provide liquidity — no adopted venue to supply to
+      </span>
+      <p className="text-xs text-muted-foreground">
+        This step needs the venue instance this treasury has adopted: the venue's order script it
+        pays, the pool it joins, and the adapter that receives the position. The flow takes that
+        instance as data, and this page carries it only when the build bundled a venue record a
+        local boot wrote (<span className="font-mono text-xs">off-chain/.venue/deployment.json</span>
+        , via <span className="font-mono text-xs">just -f off-chain/Justfile venue-boot</span>).
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {elsewhere ? (
+          <>
+            The record this build carries was deployed against a{" "}
+            <span className="font-medium text-foreground">different treasury</span> —{" "}
+            <span className="font-mono break-all">{treasury === null ? "(unnamed)" : treasury}</span>{" "}
+            — so this treasury has not adopted it and there is nothing to supply.
+          </>
+        ) : (
+          "This build carries no venue record, so no treasury on it has an adopted venue to supply to."
+        )}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        A treasury has an adopted venue once a venue instance has been deployed against it — on a
+        local devnet, venue-boot does that and writes the record — and a treasury never creates a
+        venue itself. Only the treasury the record names is offered the step.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * What the panel says where the liquidity step's button would be, when the
+ * connected wallet is not one of the treasury's operators.
+ *
+ * The reason is the treasury's own rule, and it is a different rule from the
+ * admin gate above: a settings change is authorised by the settings instance's
+ * one `propose_auth` credential, while moving funds is authorised by the wallet's
+ * own M-of-N over its operators. So the panel names the operators the treasury
+ * expects, the way the admin refusal names the credential it expects — and where
+ * the connected wallet happens to be the admin instead, it says so, which is the
+ * mirror of the case in `NotAdmin`.
+ */
+function NotOperator({
+  operators,
+  keyHash,
+  isAdmin,
+}: {
+  operators: Dao["operators"];
+  keyHash: string;
+  isAdmin: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-dashed p-3">
+      <span className="flex items-center gap-1.5 text-sm font-medium text-muted-foreground">
+        <Info className="size-4 shrink-0" />
+        Provide liquidity — not offered to the wallet you have connected
+      </span>
+      <p className="text-xs text-muted-foreground">
+        This step is a treasury <em>spend</em>: it builds the treasury's own liquidity order and
+        spends the treasury's funds through its wallet, inside the wallet's own M-of-N and its
+        bounds. The signatures that move funds are the{" "}
+        <span className="font-mono">operators</span> this treasury's config names on the chain, so
+        it is offered only to a wallet whose key hash is one of them.
+      </p>
+      <p className="text-xs text-muted-foreground">
+        The operators it expects are{" "}
+        {operators.members.map((member, index) => (
+          <span key={member.credential}>
+            {index > 0 ? ", " : ""}
+            <span className="font-mono break-all">{shortHash(member.credential)}</span>
+          </span>
+        ))}{" "}
+        ({operators.threshold} of {operators.total} signatures move funds, inside the bounds).
+      </p>
+      <p className="text-xs text-muted-foreground">
+        The connected wallet reports{" "}
+        {keyHash.length > 0 ? (
+          <span className="font-mono break-all">{shortHash(keyHash)}</span>
+        ) : (
+          "a key hash it could not read from the address it gives"
+        )}
+        , which is not among them — so this button could not authorise the spend.
+      </p>
+      {isAdmin ? (
+        <p className="text-xs text-muted-foreground">
+          That wallet <span className="font-medium text-foreground">is</span> the admin this
+          treasury's settings name, which is what closes a poll — but an admin's signature is not
+          what an operator set requires in order to move funds.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /** The connect prompt shown when no wallet is connected yet. */
 function ConnectPrompt() {
   const { connectCip30 } = useWallet();
@@ -397,11 +608,13 @@ function ConnectPrompt() {
 }
 
 /**
- * The walkthrough's three steps for one treasury, signed by the visitor's wallet.
+ * The walkthrough's steps for one treasury, signed by the visitor's wallet.
  * `handle.address` is the treasury's own base address, `operators` its operator
  * set and `chain` the entry it was read from — all three come from the chain, and
  * `chain` is what `adminAmong` rebuilds the wallet script out of to decide which
- * wallet may authorise a step.
+ * wallet may authorise a settings-changing step. The liquidity step's gate is a
+ * different one: the operator set above, plus an adopted venue (see the module
+ * header).
  */
 export function WalletActions({
   handle,
@@ -464,6 +677,16 @@ export function WalletActions({
   // The hint: did *this* browser session create this treasury with the wallet
   // connected now? It colours the copy and never decides a step.
   const createdHere = walletKey !== undefined && deployedHere(handle.address, walletKey);
+  // The liquidity gate: is the connected wallet one of the treasury's operators?
+  // The same comparison the directory marks its rows by (see `isOperatorOf`): the
+  // credential the wallet reports against the operator set the chain carries —
+  // no script rebuild, and no memory of this browser's own deployment.
+  const isOperator = isOperatorOf(operators, keyHash);
+  // Only the treasury the bundled venue record was deployed against has adopted
+  // that venue; every other treasury has none to supply to.
+  const adoptedHere =
+    VENUE_ADOPTED_TREASURY !== null &&
+    VENUE_ADOPTED_TREASURY.toLowerCase() === handle.address.toLowerCase();
   const withheld = standing.status === "not-admin";
   const hint =
     standing.status === "checking"
@@ -508,7 +731,8 @@ export function WalletActions({
           Each button below builds real transactions for this treasury and asks{" "}
           <span className="font-medium text-foreground">your own wallet</span> to sign them. Nothing
           is signed for you, and every fee comes out of your wallet's own balance. These are the
-          walkthrough's steps — fund it, propose something, stake and delegate it.
+          walkthrough's steps — fund it, propose something, provide liquidity to its adopted
+          venue, and stake and delegate it.
         </p>
         <p className="max-w-3xl text-xs text-muted-foreground">
           The durations below are given for both chains, and they differ by an order of magnitude: on
@@ -524,7 +748,11 @@ export function WalletActions({
           and closing one is a settings change that the treasury's own{" "}
           <span className="font-mono">propose_auth</span> credential must sign — so they are offered
           only to the wallet that credential names, checked against the chain rather than remembered
-          by this browser. Where the connected wallet is a different one, the panel names the
+          by this browser. <span className="font-medium text-foreground">Provide liquidity</span> is
+          different: it is a treasury <em>spend</em> that moves funds through the wallet's own M-of-N
+          and its bounds, so it is offered only to a wallet that is one of the treasury's{" "}
+          <span className="font-medium text-foreground">operators</span>, and only on a treasury that
+          has adopted a venue. Where the connected wallet is a different one, the panel names the
           credential the treasury expects.
         </p>
         {hint !== null ? (
@@ -537,6 +765,31 @@ export function WalletActions({
           const shape = stepShape[step];
           const outcome = outcomes[step];
           const Icon = shape.icon;
+          // The liquidity step needs an adopted venue before it is offered at all,
+          // and then — because it is a spend — one of the treasury's operators.
+          // Both refusals replace the button and state the reason; neither is a
+          // disabled button with nothing to say.
+          if (NEEDS_OPERATOR.includes(step)) {
+            if (!adoptedHere) {
+              return (
+                <NoAdoptedVenue
+                  key={step}
+                  elsewhere={VENUE_ADOPTED_TREASURY !== null}
+                  treasury={VENUE_ADOPTED_TREASURY}
+                />
+              );
+            }
+            if (walletKey !== undefined && !isOperator) {
+              return (
+                <NotOperator
+                  key={step}
+                  operators={operators}
+                  keyHash={keyHash}
+                  isAdmin={standing.status === "admin"}
+                />
+              );
+            }
+          }
           // A step that ends in a settings change stays disabled until the check
           // above has settled on the connected wallet — never offered on the
           // strength of a check that has not finished. `fund` is open to anyone.

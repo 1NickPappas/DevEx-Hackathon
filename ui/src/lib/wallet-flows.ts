@@ -21,10 +21,15 @@
 import type {
   ChainContext,
   TreasuryParams,
+  VenueBlueprint,
+  VenueDeployment,
 } from "../../../off-chain/src/flows/index.js";
 
 /** The addresses a deployment published, as the flow returned them. */
 export type { DeploymentAddresses } from "../../../off-chain/src/flows/index.js";
+
+/** What the venue leg did, end to end, as the flow reports it. */
+export type { VenueSupply } from "../../../off-chain/src/flows/index.js";
 
 /** How a treasury the visitor created is named back to the flows. */
 export type TreasuryHandle = {
@@ -86,4 +91,21 @@ export async function propose(ctx: ChainContext, handle: TreasuryHandle) {
 export async function delegate(ctx: ChainContext, handle: TreasuryHandle) {
   const { delegateStake } = await loadFlows();
   return await delegateStake(ctx, { treasuryAddress: handle.address });
+}
+
+/**
+ * Provide liquidity to the adopted venue, end to end, and report what the flow
+ * confirmed: the order is placed by the treasury's own spend; a devnet's own
+ * scooper folds it and the position is redeemed home, while off a devnet the
+ * settlement belongs to a *listed* scooper and the flow says so
+ * (`stage: "awaiting-scooper"`) rather than inventing a finish. The caller
+ * passes the instance `venue-record.ts` loaded, exactly as the Node driver hands
+ * the record in.
+ */
+export async function supplyLiquidity(
+  ctx: ChainContext,
+  adopted: { deployment: VenueDeployment; venue: VenueBlueprint },
+) {
+  const { supplyVenueLiquidity } = await loadFlows();
+  return await supplyVenueLiquidity(ctx, adopted);
 }
