@@ -10,7 +10,7 @@ inside those bounds without asking - and a phished key can do no more than the b
 allow. Governance itself is a poll (propose, vote, tally, close), and a settings change
 takes effect through a timelock rather than immediately.
 
-Participant: **Nick Pappas**
+Participant: **Nick Pappas** · [whitepaper (PDF)](whitepaper.pdf)
 
 A Cardano protocol project, scaffolded with [cardano-init](https://github.com/input-output-hk/cardano-init).
 

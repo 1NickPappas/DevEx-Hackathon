@@ -35,6 +35,9 @@ format:
     embed-resources: true
     theme: cosmo
   pdf:
+    # Quarto refuses an `output-file` containing a path, so the PDF renders
+    # here and `just whitepaper` moves it to the repository root, where the
+    # README links it.
     documentclass: article
     papersize: a4
     fontsize: 11pt

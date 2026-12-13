@@ -96,6 +96,16 @@ local: build
     @echo '  service: just -f off-chain/Justfile serve'
     @echo '  app:     just -f ui/Justfile dev'
 
+# --- Docs ---
+# The whitepaper is the pitch, and its PDF is a committed deliverable at the
+# repository root - so render it and move it there in one step. Quarto will not
+# write outside the source directory (`output-file` refuses a path), hence the
+# move rather than a configured output path.
+whitepaper:
+    @echo '{{BOLD + CYAN}} docs · whitepaper · Quarto{{NORMAL}}'
+    @quarto render docs/whitepaper/whitepaper.qmd
+    @mv docs/whitepaper/whitepaper.pdf whitepaper.pdf
+    @echo '{{BOLD + GREEN}}v whitepaper.pdf written to the repository root{{NORMAL}}'
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain build-ui
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
