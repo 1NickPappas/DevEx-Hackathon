@@ -306,22 +306,74 @@ Ran, this session:
   treasury's wallet UTxO and re-creating it with the same datum - the flagship
   treasury went from 115 to 117 ADA
 - `preprod-setup --venue minswap-v2 --check`: the order hash derived from
-  Minswap's own published `orderRef` UTxO (`8c98f053…#0`) is exactly the
-  profile's `324e1dfe…`; `--dry` printed the rules a deployment would carry,
-  without deploying
+  Minswap's own published `orderRef` UTxO (`8c98f053…#0`) is the ledger's own
+  answer for that UTxO, `da952546…`, and `--dry` derives the order address
+  `addr_test1wrdf2f2x8pq3wwk3yv936ksmt59rz94mm66yzge8zj9pk7s0kjph3` - the one
+  Minswap publishes in its SDK constants - without deploying. **This check used
+  to pass on a wrong value**: the derivation hashed the script's *flat* bytes
+  where a script hash is `blake2b_224(version || cbor(script))`, so it produced
+  `324e1dfe…`, a hash no script exists at (`/scripts/324e1dfe…` is a 404 on
+  preprod while `/scripts/da952546…` is a 200). A treasury deployed with that
+  venue in its recipient allow-list would have been permitted to pay an address
+  nothing can ever spend - the ada would have been stuck. Fixed in `venues.ts`;
+  the check agreeing with the chain is now the only reason to trust it
 - that a deployment's reference-script ADA is **not** stranded: `deploy.ts`
   addresses every published script's UTxO to the funder's own wallet
   (`payer.address`), so the 250 ADA is key-controlled money any later spend
   consumes - a deployment that fails partway leaves it in the funding wallet,
   not locked in a script
 
+**2026-12-13, the bounds on a real chain:**
+
+- `preprod-guardrails --submit` landed a governed rebalance on the flagship
+  (tx `203b7a97…`, then `f9bdb5fd…` with the final code), re-creating the wallet
+  at its own address and charging its ADA epoch accumulator 40 -> 90 ADA. The
+  service-fee charge is an output of that same transaction:
+  `1000000 = 200 bps x 50000000 moved`, bound `1000000`. Three refusals were
+  built from it, each one field different, and each reports the bound that
+  refused it with the ledger's own line: recipient allow-list `2418cb65…`, ADA
+  epoch cap `ba4651da…`, service-fee rate cap `913641ef…`. The flow rebuilds
+  every bound from the deployment record and **stops unless the rebuilt scripts
+  hash to what the wallet's datum names**, so it cannot prove a bound other than
+  the one deployed
+- the treasury's **stake credential**, against the live flagship:
+  `preprod-delegate` reports **13 held, 0 did not** - the credential rebuilds to
+  the reward account this file records, the treasury's base address carries it
+  as its stake half, and the vote fork, stake validator, proposal validator and
+  delegation effect all rebuild to the hashes the settings datum names. What it
+  proves is what it *refuses*: a delegation certificate with no poll behind it
+  ("a paying key is not a vote"), a registration-and-delegation, and a
+  deregistration
+- the invariant after both: `INDEXER_URL= just -f off-chain/Justfile demo-check`
+  still reports **12 held, 0 did not**, so no reference script was consumed -
+  the failure that would silently brick a wallet
+- read off the chain, not from a submission: the flagship's wallet UTxO is
+  `f9bdb5fd…#1` holding 117 ADA and both demo tokens, its datum reports
+  `50 ADA in period 1797552000000` (the accumulator charge above, in the new
+  period), a change is queued at its proposal script (`941ecf1f…`) and a
+  proposal sits in `Voting` at its vote script (`dfb3957b…`)
+
 Not run, with the reason:
 
 - **a deployment of our own, this session.** The preprod DAOs that exist were
   deployed earlier and are *adopted* here: re-running a deployment costs ~1220 ADA
   of parked reference scripts, so it is a spend, not a test.
-- **a liquidity order on preprod.** The venue's rules and its script are in place
-  (above); the order builder itself is the devnet venue's.
+- **a liquidity order on preprod**, for a reason that is not ours: Minswap V2's
+  order datum does carry a `success_receiver` we could point at our adapter, but
+  only a batcher listed in its `GlobalSetting` may *apply* an order, so the
+  transaction that pays the LP is Minswap's and the delivery can be neither
+  caused nor timed by us. Our own SundaeSwap V3 instance on preprod would be
+  scoopable by our own code - its settings can set `authorized_scoopers: None` -
+  at the cost of a ~1220 ADA deployment.
+- **a delegation on preprod**, though not for want of a flow: the library forces
+  a poll's timeline from `settings.timings`, and this DAO declares 1 d draft +
+  3 d voting + 1 d tally, so the `EndProposal` a delegation certificate needs is
+  at least five days away - and `start_time` cannot be backdated, because it
+  *is* the create transaction's validity upper bound. `preprod-delegate` builds
+  the legitimate route (the DAO's own settings-change path: shorten the phases,
+  wait out the 1 h apply delay, apply, run the poll, restore), but it is a
+  multi-hour round, not a demo step. The credential is therefore **not
+  registered** on preprod - `/accounts/…` reports `active: false`.
 - **the UI against preprod.** Follows from the deployment above; the service is
   the only thing the UI talks to, and it is verified.
 - **Ogmios, Kupo and UTxO RPC**, beyond the key being present in the

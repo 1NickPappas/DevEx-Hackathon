@@ -238,7 +238,7 @@ wallet cap.
 
 ## Verification
 
-Correctness is checked at three levels, because a treasury's failure mode is
+Correctness is checked at four levels, because a treasury's failure mode is
 silent misallocation rather than a crash:
 
 - **182 on-chain unit checks** in Aiken, 0 errors and 0 warnings, covering the
@@ -254,6 +254,19 @@ silent misallocation rather than a crash:
   rejected, an out-of-band fee rate rejected, and a vote cancelled inside its
   cutoff window rejected — with the boundary case asserted separately because
   the comparison is strict.
+- **The bounds themselves, on a public testnet.** Against a live preprod
+  deployment, a governed rebalance landed inside every bound and charged the
+  wallet's epoch accumulator; the service fee is an output of that same
+  transaction (`1000000 = 200 bps x 50000000 moved`). Three refusals were built
+  from it by changing one field each, and each reports the bound that refused it
+  with the ledger's own error — the recipient allow-list, the ADA epoch cap and
+  the service-fee rate cap. The flow rebuilds every bound from the deployment
+  record and stops unless the rebuilt scripts hash to what the wallet's datum
+  names, so it cannot prove a bound other than the one deployed.
+- **The stake credential's own rules, on the same deployment.** Registering it is
+  permissionless; delegating it is a DAO decision and nothing else. A delegation
+  certificate with no poll behind it is refused ("a paying key is not a vote"),
+  as is a registration that tries to smuggle a delegation past the vote.
 
 # Business model and market {#sec-business}
 
@@ -323,8 +336,8 @@ deployment, not a fork.
 
 | Horizon | What ships |
 |---|---|
-| **Now** | The bounded wallet, the DAO round, native staking, one DEX leg (SundaeSwap V3) proven end to end — supplying liquidity, redeeming the position, and converting it back to the pool's assets — plus a public-testnet reference deployment with its transaction report |
-| **Next** | A second DEX leg (Minswap V2, which documents preprod references and script-branch cancellers) and one lending leg (FluidTokens, whose pool may be owned by a script) |
+| **Now** | The bounded wallet, the DAO round, native staking, one DEX leg (SundaeSwap V3) proven end to end — supplying liquidity, redeeming the position, and converting it back to the pool's assets — plus a public-testnet reference deployment whose wallet bounds have been exercised on a real chain, each refusal attributed to the bound that refused it |
+| **Next** | One lending leg (FluidTokens, whose pool may be owned by a script). A Minswap V2 leg is not ours to finish: its order datum does name a `success_receiver` we could point at our adapter, but only a batcher on that venue's own whitelist may apply an order, so the delivery can be neither caused nor timed by us. The reachable second leg is a preprod instance of SundaeSwap V3, scoopable by our own code |
 | **Then** | The **service-fee capability** — a governed, capped, allow-listed management and performance fee charged to a beneficiary — so the treasury can pay for its own operation |
 | **Later** | Operator rotation as a first-class governed action; reporting and simulation as the paid surface; further venues as config |
 
@@ -343,13 +356,30 @@ necessarily skeptical.
 - **The market is small and shrank this year.** The business case rests on the
   primitive becoming the default as the ecosystem grows, not on today's TVL.
   Grants fund the core in the meantime.
-- **Two rules are specified but not yet wired into a deployment.** The wallet's
-  venue rule is built and unit-tested but no flow attaches it — and attaching it
-  as written would refuse the deposit path, because the position it demands
-  arrives in a *later* transaction than the one that spends the wallet. That is
-  a design decision to make before it is wired, not a bug to paper over. The
-  wallet's admin is likewise a plain key in every fixture, while the design calls
-  for a DAO decision to close or reconfigure a wallet.
+- **Two rules are specified but deliberately not wired into a deployment.** The
+  wallet's venue rule is built and unit-tested but no flow attaches it, and
+  attaching it as written would refuse the deposit path, because the position it
+  demands arrives in a *later* transaction than the one that spends the wallet.
+  Wiring it properly is a redesign — the rule belongs to the transaction that
+  *receives* the position — so we left it unwired and documented it instead of
+  papering over it. The position rules themselves are enforced today, by the
+  adapter's registered delegate, which the devnet proves in both directions: a
+  position returning to the wallet is accepted, one leaving for a key address is
+  refused. The wallet's admin is likewise a plain key in every deployment, a
+  deliberate simplification: a DAO-controlled admin forces a governed round
+  before every reconfiguration.
+- **Some venues cannot be reached without the venue's cooperation.** Minswap
+  V2's order script will pay a receiver we name, but only a batcher on the
+  venue's own whitelist may apply the order — so a treasury can *express* a
+  position it cannot *obtain*. That is an argument for this architecture rather
+  than against it, and a reason to prefer venues whose execution is
+  permissionless.
+- **A DAO's own calendar bounds what a session can prove.** The reference DAO
+  declares a day of drafting, three days of voting and a day of tallying, so a
+  delegation poll is at least five days away and cannot be backdated — the
+  timeline is the create transaction's validity bound. Delegation is structural
+  for this treasury, but no demo can *show* it earning without waiting out the
+  community's own schedule.
 - **One venue leg is complete; the rest are configuration.** The DEX path is
   proven including the exit. Lending is scoped from the venues' own published
   terms but not yet implemented.
