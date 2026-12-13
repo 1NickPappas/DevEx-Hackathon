@@ -388,9 +388,21 @@ path
 
 Not run, with the reason:
 
-- **a deployment of our own, this session.** The preprod DAOs that exist were
-  deployed earlier and are *adopted* here: re-running a deployment costs ~1220 ADA
-  of parked reference scripts, so it is a spend, not a test.
+- **a poll round on preprod.** The same route runs to completion on a local
+devnet - twice, eight transactions each, closing with a winner and applying the
+governed fee change - but against preprod it stalls: it funds its own poll
+accounts (the funder's balance drops) and then produces no transaction and no
+log line, past a fifteen-minute wait. The code path is the same
+`runPollRound` in both cases, so the difference is the environment, and it is
+unresolved as of this run. The guide's steps 3 and 4 are therefore proven on a
+devnet; bringing them up on preprod is the next thing to do
+
+- **a deployment of our own, this session** was true when this list was first
+  written - the preprod DAOs then were deployed earlier and *adopted* here. It is
+  no longer: a demo DAO was created in this round through the service's own API
+  (see the verified list above), which is the path the walkthrough uses. One
+  creation costs ~450 ADA, most of it parked reference scripts, so it stays a
+  deliberate spend rather than a test.
 - **a liquidity order on preprod**, for a reason that is not ours: Minswap V2's
   order datum does carry a `success_receiver` we could point at our adapter, but
   only a batcher listed in its `GlobalSetting` may *apply* an order, so the

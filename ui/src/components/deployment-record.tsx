@@ -50,8 +50,8 @@ export function DeploymentCard({ dao }: { dao: CreatedDao }) {
           </div>
         </dl>
         <p className="text-xs text-muted-foreground">
-          The funder is the account the deployment service paid from; it is a throwaway key on the
-          local test network, never a real one.
+          The funder is the account the deployment service paid from; it is a throwaway key on a
+          test network, never a real one.
         </p>
       </CardContent>
     </Card>

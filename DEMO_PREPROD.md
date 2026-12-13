@@ -447,7 +447,21 @@ What is done is marked done, and the acceptance is what "done" meant.
 
 ## The script a judge follows
 
-The page should walk a judge through this, but the plan is:
+Two paths, and the first is the one to hand a judge.
+
+**The walkthrough** (`Docs -> Walkthrough`, and the panel on any treasury this
+deployment created): five steps, no wallet, the deployment service signing every
+transaction. Create a treasury with the demo defaults (1-of-1 operators, a 60 s
+apply delay, 60 s poll phases), fund it, put the venue proposal to a poll that
+closes and applies a governed change, register and delegate the treasury's own
+stake credential, then watch the treasury's page change as each lands. It is
+real preprod: every step is a transaction on a public testnet, and the page
+links each one. Measured on this deployment: creation **4m52s**, a deposit
+**42s**, a poll round and the delegation **minutes each** (three 60-second
+phases plus a transaction per step).
+
+**The guardrail panel**, below - the money shot, because it puts the ledger's own
+refusals on screen. The plan for it:
 
 1. **Open the URL.** No wallet, no setup. The landing page lists the deployed DAOs.
    *Point at:* one query returned them all - that is the directory policy doing it.
